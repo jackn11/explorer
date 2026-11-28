@@ -23,8 +23,17 @@ forbid 'makeKeyAndOrderFront\(|orderFrontRegardless\(' 'window put on screen dir
 forbid 'NS(App|Application\.shared)\.activate\(' 'app activated directly'
 forbid 'popUpContextMenu\(|\.popUp\(positioning' 'menu popped up directly'
 forbid 'UserDefaults\b' 'user defaults used directly (use services.store)'
-if grep -nE '^\s*dependencies:\s*\[\s*\.package|\.package\(' Package.swift; then
-  echo "check-sources: Package.swift declares a package dependency; Explorer has none."
+# One package dependency only: Sparkle, which installs updates, used only in Services/Updates.swift.
+others=$(grep -nE '\.package\(' Package.swift | grep -v 'https://github.com/sparkle-project/Sparkle"' || true)
+if [ -n "$others" ]; then
+  echo "check-sources: Package.swift declares a package dependency other than Sparkle:"
+  echo "$others" | sed 's/^/  /'
+  status=1
+fi
+sparkle=$(grep -rln '^import Sparkle' Sources Tests --include='*.swift' | grep -vx 'Sources/ExplorerApp/Services/Updates.swift' || true)
+if [ -n "$sparkle" ]; then
+  echo "check-sources: Sparkle imported outside Sources/ExplorerApp/Services/Updates.swift:"
+  echo "$sparkle" | sed 's/^/  /'
   status=1
 fi
 exit $status

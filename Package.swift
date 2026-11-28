@@ -2,7 +2,8 @@
 import PackageDescription
 
 // Explorer: a native Finder-style file manager with a typeable address bar.
-// No dependencies. Build the app with scripts/build-app.sh; see docs/ARCHITECTURE.md.
+// One dependency: Sparkle, which installs updates (in ExplorerApp, used only by Services/Updates.swift).
+// Build the app with scripts/build-app.sh; see docs/ARCHITECTURE.md.
 //
 // Layers (each may use only the ones above it):
 //   ExplorerCore     model, paths, folder listing and watching, sorting, file operations. No UI.
@@ -18,6 +19,9 @@ import PackageDescription
 let package = Package(
     name: "Explorer",
     platforms: [.macOS(.v27)],
+    dependencies: [
+        .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
+    ],
     targets: [
         .target(name: "ExplorerCore"),
         .target(name: "CSharedFileList"),
@@ -25,7 +29,7 @@ let package = Package(
         .target(name: "ExplorerSearch", dependencies: ["ExplorerCore"]),
         .target(
             name: "ExplorerApp",
-            dependencies: ["ExplorerCore", "ExplorerSystem", "ExplorerSearch"],
+            dependencies: ["ExplorerCore", "ExplorerSystem", "ExplorerSearch", .product(name: "Sparkle", package: "Sparkle")],
             swiftSettings: [.defaultIsolation(MainActor.self)]
         ),
         .executableTarget(name: "Explorer", dependencies: ["ExplorerApp"]),

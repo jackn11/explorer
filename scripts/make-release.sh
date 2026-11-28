@@ -9,6 +9,10 @@
 #   EXPLORER_NOTARY_PROFILE=<profile made with `xcrun notarytool store-credentials`> scripts/make-release.sh
 # Without them the app is signed ad hoc: on another Mac it opens only after System Settings > Privacy &
 # Security > Open Anyway, and README.md says so.
+#
+# Copies of Explorer find a release through dist/appcast.xml (Sparkle's list of releases, named by SUFeedURL
+# in Info.plist), which is signed with the private half of SUPublicEDKey: a file holding that key, base64,
+# named by EXPLORER_SPARKLE_KEY. Upload appcast.xml with every release.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 scripts/build-app.sh
@@ -37,5 +41,38 @@ TZ=UTC ditto -c -k --keepParent "$APP" "$ZIP"
 # The same disk image under a name that stays the same from release to release: the README's download link
 # (releases/latest/download/Explorer.dmg) names it, so upload it with every release.
 cp "$DMG" dist/Explorer.dmg
+# The list of releases that copies of Explorer read (releases/latest/download/appcast.xml): this release, its
+# zip and the zip's signature. Sparkle compares the build number (CFBundleVersion) with its own.
+FEED=$(/usr/libexec/PlistBuddy -c "Print :SUFeedURL" "$APP/Contents/Info.plist" 2>/dev/null || true)
+rm -f dist/appcast.xml
+if [[ -n "$FEED" ]]; then
+  if [[ -z "${EXPLORER_SPARKLE_KEY:-}" || ! -f "$EXPLORER_SPARKLE_KEY" ]]; then
+    echo "EXPLORER_SPARKLE_KEY must name the file of the key that signs updates"; exit 1
+  fi
+  SIGN_UPDATE=$(find .build/artifacts -path '*Sparkle*/bin/sign_update' -type f | head -1)
+  [[ -x "$SIGN_UPDATE" ]] || { echo "Sparkle's sign_update was not found under .build/artifacts"; exit 1; }
+  SIGNATURE=$("$SIGN_UPDATE" -f "$EXPLORER_SPARKLE_KEY" "$ZIP")
+  BUILD=$(/usr/libexec/PlistBuddy -c "Print :CFBundleVersion" "$APP/Contents/Info.plist")
+  MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" "$APP/Contents/Info.plist")
+  REPOSITORY=${FEED%/releases/latest/download/appcast.xml}
+  cat > dist/appcast.xml <<APPCAST
+<?xml version="1.0" encoding="utf-8"?>
+<rss version="2.0" xmlns:sparkle="http://www.andymatuschak.org/xml-namespaces/sparkle">
+  <channel>
+    <title>Explorer</title>
+    <item>
+      <title>Explorer $VERSION</title>
+      <pubDate>$(LC_ALL=C date -u "+%a, %d %b %Y %H:%M:%S +0000")</pubDate>
+      <sparkle:version>$BUILD</sparkle:version>
+      <sparkle:shortVersionString>$VERSION</sparkle:shortVersionString>
+      <sparkle:minimumSystemVersion>$MINIMUM</sparkle:minimumSystemVersion>
+      <sparkle:fullReleaseNotesLink>$REPOSITORY/releases/tag/v$VERSION</sparkle:fullReleaseNotesLink>
+      <enclosure url="$REPOSITORY/releases/download/v$VERSION/Explorer-$VERSION.zip" $SIGNATURE type="application/octet-stream"/>
+    </item>
+  </channel>
+</rss>
+APPCAST
+  xmllint --noout dist/appcast.xml
+fi
 echo
-shasum -a 256 "$ZIP" "$DMG" dist/Explorer.dmg
+shasum -a 256 "$ZIP" "$DMG" dist/Explorer.dmg $([[ -f dist/appcast.xml ]] && echo dist/appcast.xml)

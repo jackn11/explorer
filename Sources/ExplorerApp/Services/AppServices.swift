@@ -58,6 +58,9 @@ public struct AppServices {
     /// Whether Explorer is the Mac's file viewer, and switching it. Nothing to tell and nothing changed unless
     /// the running app says otherwise (`live`): a test never changes the Mac's file viewer.
     public var fileViewer: any FileViewerSetting = NoFileViewerSetting()
+    /// Looking for a newer Explorer and installing it; nil where there is nothing to look for (tests, and a
+    /// copy built without a list of releases).
+    public var updates: (any AppUpdating)?
     /// Where the items Explorer moved to the Trash came from, for Put Back. The app's is a file of its own
     /// (`live()`); tests give one in a scratch folder, or none.
     public var trashJournal: TrashJournal?
@@ -158,6 +161,7 @@ public struct AppServices {
                                                       backups: SessionStore.defaultFile.deletingLastPathComponent()
                                                           .appendingPathComponent("Backups", isDirectory: true))
         services.heldModifiers = { NSEvent.modifierFlags }
+        services.updates = SparkleUpdates()
         services.trashFolders = { await Task.detached { TrashFolders.all() }.value }
         services.trashProbe = .system
         services.sidebarFavorites = finderLists

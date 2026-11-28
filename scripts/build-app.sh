@@ -48,6 +48,15 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 BUILD_NUMBER=${EXPLORER_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
 cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+# Sparkle, which installs updates: its framework (with the helpers that do the installing) goes in
+# Contents/Frameworks, where the app looks for it, and its licence beside the app's resources.
+SPARKLE="$(dirname "$BIN")/Sparkle.framework"
+[[ -d "$SPARKLE" ]] || { echo "Sparkle.framework is not beside the built app ($SPARKLE)"; exit 1; }
+mkdir -p "$APP/Contents/Frameworks"
+ditto "$SPARKLE" "$APP/Contents/Frameworks/Sparkle.framework"
+install_name_tool -add_rpath "@executable_path/../Frameworks" "$APP/Contents/MacOS/$NAME"
+SPARKLE_LICENSE=$(find .build/artifacts -path '*Sparkle*' -name LICENSE -type f | head -1)
+[[ -n "$SPARKLE_LICENSE" ]] && cp "$SPARKLE_LICENSE" "$APP/Contents/Resources/Sparkle LICENSE.txt"
 plutil -lint "$APP/Contents/Info.plist" > /dev/null
 
 # The linker leaves the path of every object file it read in the binary's debug entries (the folder the
@@ -56,6 +65,20 @@ step "strip debug paths"
 strip -S "$APP/Contents/MacOS/$NAME"
 
 step "sign"
+# Sparkle's parts first, from the inside out, each with the app's identity (Sparkle's own instructions).
+sign() {
+  if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --options runtime --timestamp "$@"
+  else
+    codesign --force --sign - "$@"
+  fi
+}
+PARTS="$APP/Contents/Frameworks/Sparkle.framework/Versions/B"
+sign "$PARTS/XPCServices/Installer.xpc"
+sign --preserve-metadata=entitlements "$PARTS/XPCServices/Downloader.xpc"
+sign "$PARTS/Autoupdate"
+sign "$PARTS/Updater.app"
+sign "$APP/Contents/Frameworks/Sparkle.framework"
 if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
   codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --options runtime --timestamp \
     --entitlements Resources/Explorer.entitlements "$APP"
