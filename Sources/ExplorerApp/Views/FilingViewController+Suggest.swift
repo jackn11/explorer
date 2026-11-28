@@ -80,14 +80,18 @@ extension FilingViewController {
         let work = Task.detached { [weak self] () -> FilingRun? in
             // Dropped on the page: only those are read and asked about.
             let only = files.isEmpty ? nil : Set(files.map { HomeSurvey.path(of: $0, home: asking.home) })
-            let survey = HomeSurvey.make(home: asking.home, extra: files, only: only, reading: asking.reading)
-            if Task.isCancelled { return nil }
-            // A run that would cost more than a little is the user's to confirm, with what it would cost.
-            let requests = FilingAssistant.requests(for: survey, only: only)
+            // A run that would cost more than a little is the user's to confirm, with what it would cost. That is
+            // told from the counts, before anything is read (reading a large folder of pictures takes a while).
+            let paths = only ?? Set(FilingAutopilot.looseItems(home: asking.home).map(\.path))
+            let items = FilingAutopilot.itemCounts(home: asking.home, paths: paths).values.reduce(0, +)
+            let requests = (items + FilingAssistant.batchSize - 1) / FilingAssistant.batchSize
             let estimate = Double(requests) * money.perRequest(model: model.name)
             if estimate > FilingMoney.confirmAbove {
                 guard await self?.confirmCost(requests: requests, estimate: estimate, model: model.name) == true else { return nil }
+                await self?.suggestingRead()
             }
+            let survey = HomeSurvey.make(home: asking.home, extra: files, only: only, reading: asking.reading)
+            if Task.isCancelled { return nil }
             return await FilingAssistant.run(survey: survey, model: model, only: only) { [weak self] progress in
                 Task { @MainActor in self?.suggestingProgressed(progress, model: model.name) }
             }
@@ -122,6 +126,12 @@ extension FilingViewController {
         progressBar.doubleValue = Double(progress.done)
         suggestingLine = progress.total == 0 ? "No loose files to look at."
             : "Asking \(model): \(progress.done) of \(progress.total) files done…"
+        render()
+    }
+
+    /// After the go-ahead for a costly run: the folders are read now.
+    func suggestingRead() {
+        suggestingLine = "Reading your folders…"
         render()
     }
 
