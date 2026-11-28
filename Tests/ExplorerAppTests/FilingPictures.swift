@@ -157,31 +157,54 @@ extension UITests {
             }
             try await picture("filing-4-sheet-no-credit-service", FilingAskSheet(setup: newcomer, credit: nil, looseCount: 5))
 
-            // New loose files, then the page while it asks, and after.
+            // New loose files and folders, then the page while it asks, and after: a folder that goes whole to a
+            // new place with one file in it that belongs elsewhere, a folder whose contents join a kept one, an
+            // exact copy for the Trash, and a suggestion of the Trash for something that is no copy (flagged).
             for (name, text) in [("Electricity bill October.pdf", "Electricity bill for October"), ("Hotel Lisbon booking.pdf", "Hotel booking, Lisbon"),
-                                 ("Pasta Sauce copy.txt", "tomatoes, garlic")] {
-                try text.write(to: downloads.appendingPathComponent(name), atomically: true, encoding: .utf8)
+                                 ("Pasta Sauce copy.txt", "tomatoes, garlic"), ("Old Installer.dmg", "installer"),
+                                 ("Porto trip/Tickets.pdf", "Train tickets to Porto"), ("Porto trip/Map.pdf", "Map of Porto"),
+                                 ("Porto trip/Gas bill.pdf", "Gas bill for October"), ("Porto trip/Day 1/IMG_0001.jpg", "Picture: a bridge"),
+                                 ("Recipes from Ana/Lemon cake.txt", "lemons, flour"), ("Recipes from Ana/Bean soup.txt", "beans, onion")] {
+                let url = downloads.appendingPathComponent(name)
+                try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try text.write(to: url, atomically: true, encoding: .utf8)
             }
             page.startSuggesting()
             await HiddenWindows.settle(1)
             try await take("filing-5-asking")
             await page.suggesting?.value
             try await take("filing-6-suggested")
+
+            // Filed: the folders went too, and the banner says what was done.
+            page.fileTicked(nil)
+            await page.working?.value
+            try await take("filing-7-folders-filed")
         }
     }
 
-    /// A model for the pictures: two seconds, then where the files written for them go.
+    /// A model for the pictures: two seconds, then where the files and folders written for them go; whatever else
+    /// it is asked about stays where it is, and what is inside a folder goes with the folder.
     nonisolated final class PictureModel: FilingModel, @unchecked Sendable {
         let name = "gpt-6.2-sol"
         let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        static let known: [String: (action: String, to: String, reason: String)] = [
+            "Downloads/Electricity bill October.pdf": ("move", "Documents/Bills", "A household bill, like the others"),
+            "Downloads/Hotel Lisbon booking.pdf": ("move", "Documents/Travel/Lisbon", "Booking for the Lisbon trip"),
+            "Downloads/Pasta Sauce copy.txt": ("trash", "", "A copy of Recipes/Pasta Sauce.txt"),
+            "Downloads/Old Installer.dmg": ("trash", "", "An installer that was used"),
+            "Downloads/Porto trip/": ("move", "Documents/Travel/Porto", "A new trip, beside Lisbon"),
+            "Downloads/Porto trip/Gas bill.pdf": ("move", "Documents/Bills", "A household bill"),
+            "Downloads/Recipes from Ana/": ("move", "Documents/Recipes", "Recipes, like the others there"),
+        ]
+
         func answer(_ request: String, schema: Data) async throws -> FilingReply {
             try await Task.sleep(for: .seconds(2))
-            let files: [[String: String]] = [
-                ["file": "Downloads/Electricity bill October.pdf", "action": "move", "to": "Documents/Bills", "reason": "A household bill, like the others"],
-                ["file": "Downloads/Hotel Lisbon booking.pdf", "action": "move", "to": "Documents/Travel/Lisbon", "reason": "Booking for the Lisbon trip"],
-                ["file": "Downloads/Pasta Sauce copy.txt", "action": "trash", "to": "", "reason": "A copy of Recipes/Pasta Sauce.txt"],
-                ["file": "Downloads/scan0042.pdf", "action": "leave", "to": "", "reason": "Nothing readable in it"],
-            ]
+            let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
+            let files = asked.compactMap { path -> [String: String]? in
+                if let known = Self.known[path] { return ["file": path, "action": known.action, "to": known.to, "reason": known.reason] }
+                if path.hasPrefix("Downloads/Porto trip/") || path.hasPrefix("Downloads/Recipes from Ana/") { return nil }
+                return ["file": path, "action": "leave", "to": "", "reason": "Unclear what it is"]
+            }
             let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
             return FilingReply(text: text, model: name, inputTokens: 21_400, cachedTokens: 0, outputTokens: 1_900)
         }

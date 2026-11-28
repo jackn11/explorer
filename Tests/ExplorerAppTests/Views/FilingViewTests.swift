@@ -71,7 +71,7 @@ extension UITests {
             #expect(names(in: bills) == ["invoice.pdf"])
             #expect(names(in: taxes) == ["receipt.pdf"])
             #expect(names(in: downloads) == ["photo.jpg", "notes.txt"])
-            #expect(world.trash.names == ["Setup.dmg"])
+            #expect(names(in: world.trash.folder) == ["Setup.dmg"])
             #expect(page.bannerLabel.stringValue.hasPrefix("Filed 3 items. Made 1 new folder."))
             #expect(!page.banner.isHidden && page.canUndoLastFiling)
             let decided = await records.proposals.all()
@@ -144,7 +144,7 @@ extension UITests {
             await page.working?.value
             #expect(names(in: downloads) == ["q1.pdf", "q2.pdf"])
             #expect(!FileManager.default.fileExists(atPath: reports.path))
-            #expect(world.trash.names == ["Reports"])
+            #expect(names(in: world.trash.folder) == ["Reports"])
         }
 
         @Test func withoutRecordsThePageSaysSoAndTheSidebarHasNoRow() async throws {
@@ -230,6 +230,154 @@ extension UITests {
             page.startSuggesting()
             #expect(page.suggesting == nil && model.asked == 0)
             #expect(page.bannerLabel.stringValue == "Suggest Places needs credit or a key first." && !page.banner.isHidden)
+        }
+
+        @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            // A trip's folder with a bill in it: the folder to a new place under a new name, the bill to the bills.
+            let trip = try scratch.makeFolder("Downloads/Lisbon trip")
+            scratch.makeFile("Downloads/Lisbon trip/Map.pdf")
+            let bill = scratch.makeFile("Downloads/Lisbon trip/Water bill.pdf")
+            let whole = Proposal(by: "test model", item: trip, action: .move, to: scratch.url.appendingPathComponent("Travel"), name: "Lisbon", reason: "the Lisbon trip")
+            var inside = Proposal(by: "test model", item: bill, action: .move, to: bills, reason: "a bill")
+            inside.inside = trip.standardized.path
+            // The folder is listed first; filing still takes the bill out before the folder goes.
+            await records.proposals.add([whole, inside])
+            await show(page)
+            #expect(page.tickedProposals().count == 2)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: scratch.url.appendingPathComponent("Travel/Lisbon")) == ["Map.pdf"])
+            #expect(names(in: bills) == ["Water bill.pdf"])
+            #expect(!FileManager.default.fileExists(atPath: trip.path))
+            #expect(page.bannerLabel.stringValue == "Filed 2 items. Made 1 new folder.")
+            // One step: undo puts the folder back with both files in it.
+            page.undoLastFiling(nil)
+            await world.operations.idle()
+            #expect(names(in: trip) == ["Map.pdf", "Water bill.pdf"])
+            #expect(!FileManager.default.fileExists(atPath: scratch.url.appendingPathComponent("Travel").path))
+        }
+
+        @Test func contentsJoinAKeptFolderAndAFolderEmptiedByFilingGoesToTheTrash() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            scratch.makeFile("Documents/Bills/Gas.pdf", contents: "kept")
+            // A folder of bills: what is in it joins the kept folder.
+            let download = try scratch.makeFolder("Downloads/Bills download")
+            scratch.makeFile("Downloads/Bills download/Gas.pdf", contents: "another")
+            scratch.makeFile("Downloads/Bills download/Water.pdf")
+            var join = Proposal(by: "test model", item: download, action: .move, to: bills, reason: "household bills")
+            join.contents = true
+            // A grab-bag whose one file goes elsewhere, and one with a file that stays.
+            let bag = try scratch.makeFolder("Downloads/Unsorted")
+            let stray = scratch.makeFile("Downloads/Unsorted/Electricity.pdf")
+            var out = Proposal(by: "test model", item: stray, action: .move, to: bills, reason: "a bill")
+            out.inside = bag.standardized.path
+            let mixed = try scratch.makeFolder("Downloads/Mixed")
+            let other = scratch.makeFile("Downloads/Mixed/Phone bill.pdf")
+            scratch.makeFile("Downloads/Mixed/notes.txt")
+            var partly = Proposal(by: "test model", item: other, action: .move, to: bills, reason: "a bill")
+            partly.inside = mixed.standardized.path
+            await records.proposals.add([join, out, partly])
+            await show(page)
+            // The foot says what else filing does: the folder all of whose files go is emptied.
+            #expect(page.footLabel.stringValue == "3 of 3 ticked · 1 emptied folder to the Trash")
+            #expect(page.foldersToBeEmptied(by: page.tickedProposals()) == [bag.standardized.path])
+            page.fileTicked(nil)
+            await page.working?.value
+            // Nothing replaced: the second Gas.pdf got the next free name.
+            #expect(names(in: bills) == ["Gas.pdf", "Gas 2.pdf", "Water.pdf", "Electricity.pdf", "Phone bill.pdf"])
+            #expect(names(in: world.trash.folder) == ["Bills download", "Unsorted"])
+            #expect(names(in: mixed) == ["notes.txt"])
+            #expect(page.bannerLabel.stringValue == "Filed 3 items. 1 emptied folder moved to the Trash.")
+            // Undo brings both folders back from the Trash with their files.
+            page.undoLastFiling(nil)
+            await world.operations.idle()
+            #expect(names(in: world.trash.folder).isEmpty)
+            #expect(names(in: download) == ["Gas.pdf", "Water.pdf"] && names(in: bag) == ["Electricity.pdf"] && names(in: bills) == ["Gas.pdf"])
+        }
+
+        @Test func aFlaggedSuggestionStartsUntickedAndIsTickedOnlyByItsOwnBox() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let junk = scratch.makeFile("Downloads/old installer.dmg")
+            let copy = scratch.makeFile("Downloads/copy.pdf")
+            var flagged = Proposal(by: "test model", item: junk, action: .trash, reason: "an installer")
+            flagged.flag = "Not a copy of anything you keep"
+            let plain = Proposal(by: "test model", item: copy, action: .trash, reason: "a copy")
+            await records.proposals.add([flagged, plain])
+            await show(page)
+            #expect(page.ticked == [plain.id])
+            #expect(page.footLabel.stringValue == "1 of 2 ticked · 1 to the Trash")
+            // The group's box ticks and unticks what is not flagged, and leaves the flagged one alone.
+            func groupBox() throws -> NSButton {
+                let view = try #require(page.tableView(page.reviewTable, viewFor: nil, row: 0))
+                func find(_ view: NSView) -> NSButton? {
+                    if let button = view as? NSButton, button.title.isEmpty { return button }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                return try #require(find(view))
+            }
+            try groupBox().performClick(nil)
+            #expect(page.ticked.isEmpty)
+            try groupBox().performClick(nil)
+            #expect(page.ticked == [plain.id])
+            // Its own box ticks it, and then it is filed like any other.
+            page.setTicked([flagged.id], true)
+            #expect(page.ticked == [plain.id, flagged.id])
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: world.trash.folder) == ["old installer.dmg", "copy.pdf"])
+        }
+
+        @Test func theOptionsMenuSaysWhatWasSpentAndSetsTheLimit() async throws {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            var records = asking(scratch, model: PageModel([]), key: "sk-test")
+            records.asking!.money = .inMemory(limit: 10)
+            world.services.useFiling(records)
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            await show(page)
+            #expect(!page.optionsButton.isHidden)
+            page.showOptions(page.optionsButton)
+            let menu = try #require(world.windows.poppedMenus.last)
+            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["This month: nothing spent", "Suggest Automatically for New Files",
+                                                                              "Limit for Automatic Suggestions", "Show Filing Runs"])
+            let limits = try #require(menu.items.compactMap(\.submenu).first)
+            #expect(limits.items.map(\.title) == ["$2 a Month", "$5 a Month", "$10 a Month", "$20 a Month", "$50 a Month", "No Limit"])
+            #expect(limits.items.map(\.state) == [.off, .off, .on, .off, .off, .off])
+            page.chooseLimit(limits.items[5])
+            #expect(records.asking!.money.limit == 0)
+            let automatic = try #require(menu.items.first { $0.title.hasPrefix("Suggest Automatically") })
+            #expect(automatic.state == .off)
+            page.toggleAutomatic(automatic)
+            #expect(records.asking!.setup.automatic())
+        }
+
+        @Test func aRunThatWouldCostMoreThanALittleIsConfirmedFirst() async throws {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            // 1,300 loose files: 33 requests, about $2.31 at what a request usually costs.
+            for number in 0..<1_300 { scratch.makeFile("Downloads/file \(number).txt") }
+            let model = PageModel([])
+            world.services.useFiling(asking(scratch, model: model, key: "sk-test"))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            // Cancel: nothing is sent.
+            world.windows.answers = [.alertSecondButtonReturn]
+            page.startSuggesting()
+            await page.suggesting?.value
+            #expect(world.windows.asked.last?.messageText == "This takes about 33 requests: roughly $2.31")
+            #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
+            // Go ahead: it asks (and, getting no answers, asks once more).
+            world.windows.answers = [.alertFirstButtonReturn]
+            page.startSuggesting()
+            await page.suggesting?.value
+            #expect(model.asked == 66)
+            #expect(page.bannerLabel.stringValue.contains("1300 got no answer") || page.bannerLabel.stringValue.contains("1,300 got no answer"))
         }
     }
 }

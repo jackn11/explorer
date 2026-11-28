@@ -946,6 +946,21 @@ import Foundation
         return values.volumeName
     }
 
+    /// True for a folder with no file in it at any depth: nothing, or only folders that hold nothing (Finder's
+    /// ".DS_Store" aside). What cannot be read counts as holding something.
+    nonisolated static func holdsNoFiles(_ folder: URL) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
+        return names.allSatisfy { name in
+            if name == ".DS_Store" { return true }
+            let child = folder.appendingPathComponent(name)
+            return isPlainFolder(child) && !isSymbolicLink(child) && holdsNoFiles(child)
+        }
+    }
+
+    private nonisolated static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
     private nonisolated static func isPlainFolder(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return url.hasDirectoryPath }
         return values.isDirectory == true && values.isPackage != true
@@ -1197,8 +1212,14 @@ import Foundation
             /// Into `into`, under its own name or `name`.
             case move(into: URL, name: String?)
             case trash
-            /// A folder to the Trash only when nothing is in it (Finder's ".DS_Store" aside): left otherwise.
+            /// A folder to the Trash only when no file is in it at any depth (Finder's ".DS_Store" aside): left
+            /// otherwise. For a loose folder a filing took everything out of.
             case trashIfEmpty
+            /// A folder to the path `folder`. When nothing is there, the folder becomes it (one move, under that
+            /// name). When a folder is there, everything in the item joins it, a folder inside joining one of the
+            /// same name there, and nothing is replaced (a taken name becomes "name 2"); the item, emptied, then
+            /// goes to the Trash.
+            case join(folder: URL)
         }
 
         public var item: URL
@@ -1269,9 +1290,88 @@ import Foundation
                     continue
                 }
                 switch placement.kind {
+                case .join(let target):
+                    guard Self.isPlainFolder(url) else {
+                        done.skipped.append((index, "“\(name)” is not a folder, so it was left as it is."))
+                        continue
+                    }
+                    if FileChanges.isInside(target, folder: url) || Location.key(target) == Location.key(url) {
+                        done.skipped.append((index, "“\(name)” could not be filed into itself."))
+                        continue
+                    }
+                    // The folders above the place that are not there yet, outermost first.
+                    var missing: [URL] = []
+                    var walk = target.standardizedFileURL.deletingLastPathComponent()
+                    while !FileChanges.exists(walk), walk.path != "/" {
+                        missing.insert(walk, at: 0)
+                        walk = walk.deletingLastPathComponent()
+                    }
+                    var refused: String?
+                    for wanted in missing {
+                        do throws(FileChangeError) {
+                            try FileChanges.makeFolder(at: wanted)
+                            done.made.append(ChangedItem.read(wanted) ?? ChangedItem(url: wanted, identity: nil, created: nil))
+                        } catch {
+                            refused = Self.sentence(for: error, doing: "filed", name: url.lastPathComponent)
+                            break
+                        }
+                    }
+                    // One item from where it is to a place that is free.
+                    func carry(_ item: URL, to place: URL) -> String? {
+                        let crosses = !CrossVolumeMove.isSameVolume(item, place.deletingLastPathComponent())
+                        do throws(FileChangeError) {
+                            if crosses {
+                                try CrossVolumeMove.move(item, to: place)
+                            } else {
+                                try FileChanges.move(item, to: place)
+                            }
+                        } catch {
+                            return Self.sentence(for: error, doing: "filed", name: item.lastPathComponent)
+                        }
+                        let now = ChangedItem.read(place) ?? ChangedItem(url: place, identity: nil, created: nil)
+                        if crosses { done.carried.append((item, now, index)) } else { done.moved.append((item, now, index)) }
+                        return nil
+                    }
+                    // Everything in `from` into `into`, which is there: a folder joins one of its name, anything
+                    // else goes in under a name that is free.
+                    func join(_ from: URL, _ into: URL) {
+                        let names = ((try? FileManager.default.contentsOfDirectory(atPath: from.path)) ?? []).sorted()
+                        for child in names where child != ".DS_Store" && refused == nil {
+                            let item = from.appendingPathComponent(child)
+                            let there = into.appendingPathComponent(child)
+                            if Self.isPlainFolder(item), FileChanges.exists(there), Self.isPlainFolder(there) {
+                                join(item, there)
+                                continue
+                            }
+                            let free = FileNames.firstFree(child, hasExtension: !Self.isPlainFolder(item)) { FileChanges.exists(into.appendingPathComponent($0)) }
+                            refused = carry(item, to: into.appendingPathComponent(free, isDirectory: item.hasDirectoryPath))
+                        }
+                    }
+                    if refused == nil {
+                        if FileChanges.exists(target) {
+                            if Self.isPlainFolder(target) {
+                                join(url, target)
+                            } else {
+                                refused = "“\(name)” was left: “\(FileNames.shown(target.lastPathComponent))” is not a folder."
+                            }
+                        } else {
+                            refused = carry(url, to: target)
+                        }
+                    }
+                    if let refused {
+                        done.skipped.append((index, refused))
+                        continue
+                    }
+                    // Emptied by joining another folder: to the Trash, where undo finds it.
+                    if FileChanges.exists(url), Self.holdsNoFiles(url) {
+                        do {
+                            done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
+                        } catch {
+                            done.skipped.append((index, "“\(name)” was emptied but could not be moved to the Trash."))
+                        }
+                    }
                 case .trashIfEmpty:
-                    let inside = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? ["?"]
-                    guard inside.allSatisfy({ $0 == ".DS_Store" }) else {
+                    guard Self.isPlainFolder(url), Self.holdsNoFiles(url) else {
                         done.skipped.append((index, "“\(name)” was left because something is in it."))
                         continue
                     }
@@ -1356,7 +1456,9 @@ import Foundation
             filed.append((trashed.index, FileChange(action: .trash, from: trashed.entry.original, to: trashed.entry.inTrash.url,
                                                     item: trashed.entry.inTrash, run: run, reason: placement.reason, proposal: placement.proposal)))
         }
-        filed.sort { $0.index < $1.index }
+        // In the order of the placements, and for one placement in the order its changes were made (a folder that
+        // joined another: what moved first, the emptied folder to the Trash last).
+        filed = filed.enumerated().sorted { ($0.element.index, $0.offset) < ($1.element.index, $1.offset) }.map(\.element)
         changes += filed.map(\.change)
         result.filed = filed.map { FilingResult.Filed(proposal: placements[$0.index].proposal, from: $0.change.from ?? placements[$0.index].item, to: $0.change.to) }
         guard !filed.isEmpty || !done.made.isEmpty else { return result }
@@ -1370,13 +1472,16 @@ import Foundation
         trashedNow.value = done.trashed.map(\.entry)
         let folders = done.made
         let foldersInTrash = Holder<[Trashed]>()
-        let count = filed.count
+        // A folder that joined another gave many changes: it is still one item filed.
+        let count = Set(filed.map(\.index)).count
         let stepName = actionName
             ?? (count == 1 ? "File “\(FileNames.shown(placements[filed[0].index].item.lastPathComponent))”" : "File \(count) Items")
         record(Step(name: stepName, run: run, undo: { [weak self] in
-            guard let self, await self.moveBack(moved) else { return false }
+            // What went to the Trash comes back first: a folder the filing emptied must be there again before
+            // what was in it returns to it.
+            guard let self, await self.takeOutOfTrash((trashedNow.value ?? []).reversed()) else { return false }
+            guard await self.moveBack(moved) else { return false }
             guard await self.carryBack(carriedNow.value ?? []) else { return false }
-            guard await self.takeOutOfTrash((trashedNow.value ?? []).reversed()) else { return false }
             foldersInTrash.value = await self.trashIfEmpty(folders.reversed())
             return true
         }, redo: { [weak self] in

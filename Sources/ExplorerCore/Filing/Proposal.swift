@@ -31,6 +31,14 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
     /// A new name, only when one was proposed (names are otherwise kept).
     public var name: String?
     public var reason: String
+    /// For a folder: what is in it joins the folder `to`, which is already there (subfolders of the same name
+    /// joining too); the folder itself, emptied, goes to the Trash in the same step.
+    public var contents: Bool?
+    /// Something to look at before this is filed, said in To Review ("Not a copy of anything you keep"). A
+    /// flagged proposal starts unticked and is never ticked with its group.
+    public var flag: String?
+    /// For an item inside a loose folder: that folder's path. Such an item is filed before its folder is.
+    public var inside: String?
 
     public init(id: String = UUID().uuidString.lowercased(), made: Date = Date(), by: String, batch: String? = nil,
                 item: URL, action: Action, to: URL? = nil, name: String? = nil, reason: String) {
@@ -58,9 +66,11 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
         return FileIdentity(volume: volume, file: file)
     }
 
-    /// Where the item would be after the move: the folder, and its own name or the proposed one.
+    /// Where the item would be after the move: the folder, and its own name or the proposed one. For a folder
+    /// whose contents join another, that folder.
     public var destination: URL? {
         guard action == .move, let folder = toURL else { return nil }
+        if contents == true { return folder }
         return folder.appendingPathComponent(name ?? itemURL.lastPathComponent, isDirectory: itemURL.hasDirectoryPath)
     }
 
@@ -68,7 +78,9 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
     public var isCurrent: Bool {
         guard let now = ChangedItem.read(itemURL) else { return false }
         if let identity, now.identity != identity { return false }
-        if let modified {
+        // A folder's date changes whenever something is put into it or taken out; it is still that folder.
+        let isFolder = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])).map { $0.isDirectory == true && $0.isPackage != true } ?? false
+        if let modified, !isFolder {
             let current = (try? itemURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
             if let current, abs(current.timeIntervalSince(modified)) > 1 { return false }
         }
@@ -120,12 +132,15 @@ public actor ProposalStore {
     }
 
     /// Adds proposals. A proposal for an item and a place the user declined before is not added; one for an
-    /// item that already has a proposal waiting replaces it (the older is marked out of date).
+    /// item that already has a proposal waiting replaces it (the older is marked out of date). `insideAsked`: the
+    /// loose folders these proposals come from asking about anew; what was waiting for things inside them is out
+    /// of date too (the new answer for the folder says where they go, or new proposals do).
     @discardableResult
-    public func add(_ new: [Proposal]) -> [Proposal] {
+    public func add(_ new: [Proposal], insideAsked: Set<String> = []) -> [Proposal] {
         refresh()
         var added: [Proposal] = []
         var replaced: [String] = []
+        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true { replaced.append(waiting.id) }
         for proposal in new {
             if wasDeclined(proposal) { continue }
             for waiting in pendingNow() where waiting.item == proposal.item && !replaced.contains(waiting.id) {

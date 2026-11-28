@@ -38,6 +38,8 @@ public nonisolated struct FilingAsking: Sendable {
     public var model: @Sendable (FilingService) -> any FilingModel
     /// Taken while a run is under way, so the page and the background never ask at once.
     public let gate = FilingGate()
+    /// What the asking has cost and the month's limit for what Explorer asks by itself (kept in memory unless set).
+    public var money = FilingMoney.inMemory()
 
     public init(home: URL, reading: HomeSurvey.Reading, runs: FilingRunStore, setup: FilingSetup, credit: FilingCreditDesk? = nil,
                 model: @escaping @Sendable (FilingService) -> any FilingModel) {

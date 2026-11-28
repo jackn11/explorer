@@ -161,11 +161,14 @@ public struct AppServices {
         let records = SessionStore.defaultFile.deletingLastPathComponent()
         // Asking a model where loose files go: every run kept whole in "Filing Runs", the keys in the Keychain.
         // Credit can be bought where this copy was built with a credit service's address.
-        let asking = FilingAsking(home: FileManager.default.homeDirectoryForCurrentUser, reading: FilingReading.live,
+        var asking = FilingAsking(home: FileManager.default.homeDirectoryForCurrentUser, reading: FilingReading.live,
                                   runs: FilingRunStore(folder: records.appendingPathComponent("Filing Runs", isDirectory: true)),
                                   setup: .live,
                                   credit: ExplorerInfo.creditService.map { FilingCreditDesk.live(client: FilingCreditClient(service: $0), setup: FilingSetup.live) },
                                   model: { $0.asker() })
+        // What the asking costs is written down run by run; the month's limit for what Explorer asks by itself
+        // is one of its settings.
+        asking.money = .live(file: records.appendingPathComponent("Filing Spend.jsonl"))
         services.useFiling(FilingRecords(changes: ChangeLog(file: records.appendingPathComponent("Changes.jsonl")),
                                          proposals: ProposalStore(file: records.appendingPathComponent("Proposals.jsonl")),
                                          trashFolders: { TrashFolders.all() }, asking: asking))

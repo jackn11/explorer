@@ -107,6 +107,127 @@ import Testing
         #expect(trash.names == ["Setup.dmg"])
     }
 
+    @Test func aFolderBecomesThePlaceItShouldHaveWhenNothingIsThere() async throws {
+        defer { cleanUp() }
+        let (operations, told) = makeOperations()
+        try file("Downloads/Garnet signage/Briefs/brief 1.pdf")
+        try file("Downloads/Garnet signage/final.png")
+        let loose = folder.appendingPathComponent("Downloads/Garnet signage", isDirectory: true)
+        let place = folder.appendingPathComponent("Clients/Garnet/Projects/signage", isDirectory: true)
+        let result = await operations.file([.init(item: loose, kind: .join(folder: place), reason: "a new project", proposal: "p1")])
+        // One move of the folder, under the name the place ends in, into folders made for it.
+        #expect(result.skipped.isEmpty && result.filed.map(\.proposal) == ["p1"])
+        #expect(names(in: "Clients/Garnet/Projects/signage") == ["Briefs", "final.png"] && !exists("Downloads/Garnet signage"))
+        #expect(result.madeFolders.map(\.lastPathComponent) == ["Clients", "Garnet", "Projects"])
+        #expect(told.changes.map(\.action) == [.newFolder, .newFolder, .newFolder, .move] && trash.names.isEmpty)
+        #expect(operations.undoManager.undoActionName == "File “Garnet signage”")
+        operations.undoManager.undo()
+        await operations.idle()
+        #expect(told.failures.isEmpty)
+        #expect(names(in: "Downloads/Garnet signage") == ["Briefs", "final.png"] && !exists("Clients"))
+        operations.undoManager.redo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && names(in: "Clients/Garnet/Projects/signage") == ["Briefs", "final.png"])
+    }
+
+    @Test func aFolderJoinsTheFolderThatIsThereAndUndoBringsItBackWhole() async throws {
+        defer { cleanUp() }
+        let (operations, told) = makeOperations()
+        try file("Documents/School/2025/letter March.pdf", text: "kept")
+        try file("Documents/School/2025/Reports/report.pdf", text: "kept report")
+        try file("Downloads/School 2025 download/letter March.pdf", text: "another")
+        try file("Downloads/School 2025 download/letter May.pdf")
+        try file("Downloads/School 2025 download/Reports/report.pdf", text: "a newer report")
+        try file("Downloads/School 2025 download/Reports/report 9.pdf")
+        try file("Downloads/School 2025 download/Photos/class.jpg")
+        try file("Downloads/School 2025 download/.DS_Store")
+        let download = folder.appendingPathComponent("Downloads/School 2025 download", isDirectory: true)
+        let school = folder.appendingPathComponent("Documents/School/2025", isDirectory: true)
+        let result = await operations.file([.init(item: download, kind: .join(folder: school), reason: "school letters", proposal: "p1")])
+        #expect(result.skipped.isEmpty)
+        // Everything in it joined the folder: a folder into the folder of its name, a folder that is new as it
+        // is, and nothing replaced.
+        #expect(names(in: "Documents/School/2025") == ["letter March.pdf", "letter March 2.pdf", "letter May.pdf", "Reports", "Photos"])
+        #expect(names(in: "Documents/School/2025/Reports") == ["report.pdf", "report 2.pdf", "report 9.pdf"])
+        #expect(try String(contentsOf: school.appendingPathComponent("letter March.pdf"), encoding: .utf8) == "kept")
+        #expect(names(in: "Documents/School/2025/Photos") == ["class.jpg"])
+        // The folder, emptied, went to the Trash; it counts as one item filed.
+        #expect(!exists("Downloads/School 2025 download") && trash.names == ["School 2025 download"])
+        #expect(Set(result.filed.map(\.proposal)) == ["p1"] && operations.undoManager.undoActionName == "File “School 2025 download”")
+        #expect(told.changes.filter { $0.action == .move }.count == 5 && told.changes.last?.action == .trash)
+
+        // Undo: the folder is back from the Trash with everything in it where it was.
+        operations.undoManager.undo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && trash.names.isEmpty)
+        #expect(names(in: "Downloads/School 2025 download") == ["letter March.pdf", "letter May.pdf", "Reports", "Photos"])
+        #expect(names(in: "Downloads/School 2025 download/Reports") == ["report.pdf", "report 9.pdf"])
+        #expect(try String(contentsOf: download.appendingPathComponent("Reports/report.pdf"), encoding: .utf8) == "a newer report")
+        #expect(names(in: "Documents/School/2025") == ["letter March.pdf", "Reports"] && names(in: "Documents/School/2025/Reports") == ["report.pdf"])
+        // Redo: joined again.
+        operations.undoManager.redo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && trash.names == ["School 2025 download"])
+        #expect(names(in: "Documents/School/2025/Reports") == ["report.pdf", "report 2.pdf", "report 9.pdf"])
+    }
+
+    @Test func whatIsInAFolderIsFiledBeforeTheFolderAndAnEmptiedFolderGoesToTheTrash() async throws {
+        defer { cleanUp() }
+        let (operations, told) = makeOperations()
+        // A trip's folder with one file that belongs with the bills: the file first, then the folder.
+        let stray = try file("Downloads/Lisbon trip/Water bill.pdf")
+        try file("Downloads/Lisbon trip/Map.pdf")
+        let trip = folder.appendingPathComponent("Downloads/Lisbon trip", isDirectory: true)
+        let bills = folder.appendingPathComponent("Home/Bills", isDirectory: true)
+        var result = await operations.file([
+            .init(item: stray, kind: .move(into: bills, name: nil), proposal: "p1"),
+            .init(item: trip, kind: .join(folder: folder.appendingPathComponent("Travel/Lisbon", isDirectory: true)), proposal: "p2"),
+        ])
+        #expect(result.skipped.isEmpty && names(in: "Home/Bills") == ["Water bill.pdf"] && names(in: "Travel/Lisbon") == ["Map.pdf"])
+
+        // A grab-bag whose files all went elsewhere holds no file any more (an empty folder inside it and Finder's
+        // file aside): to the Trash with the filing. One with a file left stays.
+        let one = try file("Downloads/Unsorted/a.pdf")
+        let two = try file("Downloads/Unsorted/older/b.pdf")
+        try file("Downloads/Unsorted/.DS_Store")
+        let kept = try file("Downloads/Mixed/c.pdf")
+        try file("Downloads/Mixed/deep/down/d.pdf")
+        let unsorted = folder.appendingPathComponent("Downloads/Unsorted", isDirectory: true)
+        let mixed = folder.appendingPathComponent("Downloads/Mixed", isDirectory: true)
+        result = await operations.file([
+            .init(item: two, kind: .move(into: bills, name: nil), proposal: "p3"),
+            .init(item: one, kind: .move(into: bills, name: nil), proposal: "p4"),
+            .init(item: kept, kind: .move(into: bills, name: nil), proposal: "p5"),
+            .init(item: unsorted, kind: .trashIfEmpty),
+            .init(item: mixed, kind: .trashIfEmpty),
+        ])
+        #expect(!exists("Downloads/Unsorted") && trash.names == ["Unsorted"])
+        #expect(exists("Downloads/Mixed/deep/down/d.pdf"))
+        #expect(result.skipped.map(\.sentence) == ["“Mixed” was left because something is in it."])
+        #expect(result.filed.map(\.proposal) == ["p3", "p4", "p5", nil])
+        // Undo: the folder comes back from the Trash first, and its files return to it.
+        operations.undoManager.undo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && trash.names.isEmpty)
+        #expect(names(in: "Downloads/Unsorted") == ["a.pdf", "older"] && names(in: "Downloads/Unsorted/older") == ["b.pdf"])
+        #expect(names(in: "Downloads/Mixed") == ["c.pdf", "deep"])
+    }
+
+    @Test func aFolderIsNeverJoinedIntoItselfOrOntoAFile() async throws {
+        defer { cleanUp() }
+        let (operations, _) = makeOperations()
+        try file("Downloads/Trip/Map.pdf")
+        let plain = try file("Travel/Lisbon")
+        let trip = folder.appendingPathComponent("Downloads/Trip", isDirectory: true)
+        let result = await operations.file([
+            .init(item: trip, kind: .join(folder: trip.appendingPathComponent("Inner", isDirectory: true)), proposal: "p1"),
+            .init(item: trip, kind: .join(folder: plain), proposal: "p2"),
+            .init(item: folder.appendingPathComponent("Downloads/Trip/Map.pdf"), kind: .join(folder: folder.appendingPathComponent("Travel/Maps")), proposal: "p3"),
+        ])
+        #expect(result.filed.isEmpty && result.skipped.count == 3)
+        #expect(names(in: "Downloads/Trip") == ["Map.pdf"] && !exists("Travel/Maps"))
+    }
+
     @Test func anItemThatChangedOrWentIsSkippedAndTheRestFiled() async throws {
         defer { cleanUp() }
         let (operations, _) = makeOperations()

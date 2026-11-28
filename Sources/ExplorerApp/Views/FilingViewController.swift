@@ -61,6 +61,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let undoFilingButton = NSButton(title: "Undo Whole Filing", target: nil, action: nil)
     // Asking a model.
     let suggestButton = NSButton(title: "Suggest Places…", target: nil, action: nil)
+    /// What the asking has cost this month, the limit for what Explorer asks by itself, and the runs.
+    let optionsButton = NSButton(title: "", target: nil, action: nil)
     let progressBar = NSProgressIndicator()
     let stopButton = NSButton(title: "Stop", target: nil, action: nil)
 
@@ -75,6 +77,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private var seen: Set<String> = []
     /// Folders the user chose instead of the proposed ones.
     private(set) var retargeted: [String: URL] = [:]
+    /// For each loose folder that proposals take things out of: the files in it (nil when too many to list). A
+    /// folder all of whose files are being filed elsewhere goes to the Trash with the filing, emptied.
+    private(set) var filesInside: [String: [String]?] = [:]
     private(set) var reviewRows: [ReviewRow] = []
 
     // History.
@@ -262,6 +267,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         suggestButton.target = self
         suggestButton.action = #selector(suggestClicked(_:))
         suggestButton.toolTip = "Ask a model where the loose files in Downloads and on the Desktop belong"
+        optionsButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "Suggest Places options")
+        optionsButton.imagePosition = .imageOnly
+        optionsButton.isBordered = false
+        optionsButton.target = self
+        optionsButton.action = #selector(showOptions(_:))
+        optionsButton.toolTip = "What suggestions have cost this month, and the limit for automatic ones"
+        optionsButton.setAccessibilityLabel("Suggest Places options")
         progressBar.style = .bar
         progressBar.controlSize = .small
         progressBar.isIndeterminate = true
@@ -271,7 +283,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         stopButton.target = self
         stopButton.action = #selector(stopSuggesting(_:))
         stopButton.isHidden = true
-        for view in [modeControl, searchField, suggestButton, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll,
+        for view in [modeControl, searchField, suggestButton, optionsButton, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll,
                      messageLabel, bottomBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
@@ -286,7 +298,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             searchField.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             searchField.widthAnchor.constraint(equalToConstant: 220),
             suggestButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
-            suggestButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -10),
+            optionsButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+            optionsButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -10),
+            suggestButton.trailingAnchor.constraint(equalTo: optionsButton.leadingAnchor, constant: -6),
             suggestButton.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
             progressBar.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 10),
             progressBar.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
@@ -431,29 +445,34 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             let waiting = await filing.proposals.pending()
             let changes = Array(await filing.changes.all().suffix(Self.historyLimit).reversed())
             let trashFolders = filing.trashFolders
-            let facts = await Task.detached { () -> (current: [String: Bool], existing: Set<String>, whereabouts: [String: Whereabouts]) in
+            let facts = await Task.detached { () -> (current: [String: Bool], existing: Set<String>, whereabouts: [String: Whereabouts], inside: [String: [String]?]) in
                 var current: [String: Bool] = [:]
                 var existing: Set<String> = []
+                var inside: [String: [String]?] = [:]
                 for proposal in waiting {
                     current[proposal.id] = proposal.isCurrent
                     if let to = proposal.to, FileChanges.exists(URL(fileURLWithPath: to)) { existing.insert(to) }
+                    if let root = proposal.inside, inside[root] == nil { inside[root] = .some(Self.files(under: URL(fileURLWithPath: root, isDirectory: true))) }
                 }
                 let trash = trashFolders()
                 var whereabouts: [String: Whereabouts] = [:]
                 for record in changes {
                     whereabouts[record.id] = ItemFinder.whereabouts(path: record.toURL, identity: record.identity, trashFolders: trash)
                 }
-                return (current, existing, whereabouts)
+                return (current, existing, whereabouts, inside)
             }.value
             guard let self, asked == self.generation else { return }
             self.proposals = waiting
             self.current = facts.current
             self.existing = facts.existing
+            self.filesInside = facts.inside
             self.records = changes
             self.whereabouts = facts.whereabouts
             for proposal in waiting where !self.seen.contains(proposal.id) {
                 self.seen.insert(proposal.id)
-                if proposal.action != .leave, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
+                // A flagged suggestion (the Trash for something that is no copy, a new folder that looks like a kept
+                // one) is the user's to tick.
+                if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
             }
             // A page with nothing to review opens on History.
             if waiting.isEmpty, self.mode == .review, !changes.isEmpty, self.lastFiling == nil { self.setMode(.history) }
@@ -549,6 +568,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         // The line under the switch: what the assistant is doing while it runs.
         let canAsk = services.filing?.asking != nil
         suggestButton.isHidden = !canAsk
+        optionsButton.isHidden = !canAsk
         suggestButton.isEnabled = suggesting == nil
         progressBar.isHidden = suggesting == nil
         stopButton.isHidden = suggesting == nil
@@ -570,7 +590,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         case .history:
             infoLabel.stringValue = records.isEmpty ? "" : "\(records.count) change\(records.count == 1 ? "" : "s") · Put Back works for one change or a whole filing, also after a restart"
         }
+        // What there is to say about the suggestions Explorer makes by itself (paused at the month's limit, a
+        // large folder waiting).
+        if mode == .review, let note = services.filing?.asking?.money.note {
+            infoLabel.stringValue = infoLabel.stringValue.isEmpty ? note : infoLabel.stringValue + " · " + note
         }
+        }
+        // The line can be longer than its room: the whole of it on hover.
+        infoLabel.toolTip = infoLabel.stringValue.isEmpty ? nil : infoLabel.stringValue
 
         // The message where the list would be.
         let empty = mode == .review ? reviewRows.isEmpty : historyRows.isEmpty
@@ -644,6 +671,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 let trashed = chosen.filter { $0.action == .trash }.count
                 line += " · \(trashed) to the Trash"
             }
+            let emptied = foldersToBeEmptied(by: chosen).count
+            if emptied > 0 { line += " · \(emptied) emptied folder\(emptied == 1 ? "" : "s") to the Trash" }
             footLabel.stringValue = line
             fileButton.title = chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items"
             fileButton.isEnabled = !chosen.isEmpty && working == nil
@@ -891,7 +920,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             if !live { return text("Changed since it was suggested: won’t be filed", color: .systemOrange) }
             var why = proposal.reason
             if let name = proposal.name { why += " (as “\(name)”)" }
-            let cell = text(why, color: .secondaryLabelColor)
+            if proposal.contents == true { why += why.isEmpty ? "Its contents join this folder" : " · its contents join this folder" }
+            // What to look at first, in orange: the suggestion is carried out only if its own box is ticked.
+            if let flag = proposal.flag { why = flag + (why.isEmpty ? "" : " · " + why) }
+            let cell = text(why, color: proposal.flag == nil ? .secondaryLabelColor : .systemOrange)
             cell.textField?.toolTip = why + " — suggested by " + proposal.by
             return cell
         default:
@@ -995,7 +1027,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     @objc private func groupTickClicked(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
-        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave }
+        // A flagged suggestion is ticked by its own box only.
+        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave && proposal($0)?.flag == nil }
         let allOn = open.allSatisfy { ticked.contains($0) }
         setTicked(open, !allOn)
     }
@@ -1084,16 +1117,17 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let declined = proposals.filter { $0.action != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
         let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
         let left = proposals.filter { $0.action == .leave }.map(\.id)
-        let placements = chosen.map { proposal in
-            FileOperations.Placement(item: proposal.itemURL,
-                                     kind: proposal.action == .trash ? .trash : .move(into: destination(of: proposal) ?? proposal.itemURL.deletingLastPathComponent(), name: proposal.name),
-                                     expected: proposal.identity, reason: proposal.reason, proposal: proposal.id)
-        }
+        let placements = Self.placements(for: chosen, destination: { self.destination(of: $0) })
         let moved = retargeted
         working = Task { [weak self] in
             guard let self else { return }
             let result = await self.services.operations.file(placements)
-            let filedIDs = result.filed.compactMap(\.proposal)
+            // A folder that joined another gave a change for each thing in it: one proposal all the same.
+            var counted = Set<String>()
+            let filedIDs = result.filed.compactMap(\.proposal).filter { counted.insert($0).inserted }
+            // Loose folders the filing took everything out of went to the Trash with it (no proposal of their own).
+            let emptied = result.filed.filter { $0.proposal == nil }.count
+            let skipped = result.skipped.filter { $0.proposal != nil }
             for id in filedIDs {
                 if let folder = moved[id], let proposal = self.proposal(id) {
                     await filing.proposals.filed(id, to: folder, name: proposal.name)
@@ -1101,7 +1135,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                     await filing.proposals.decide([id], .filed)
                 }
             }
-            await filing.proposals.decide(result.skipped.compactMap(\.proposal) + stale, .outOfDate)
+            await filing.proposals.decide(skipped.compactMap(\.proposal).filter { !counted.contains($0) } + stale, .outOfDate)
             await filing.proposals.decide(declined, .declined)
             await filing.proposals.decide(left, .filed)
             let undoName = self.services.operations.undoManager.undoActionName
@@ -1109,12 +1143,82 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             self.bannerAction = .undo
             var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
             if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
-            if !result.skipped.isEmpty { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(result.skipped[0].sentence)" }
+            if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
+            if !skipped.isEmpty { line += " \(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \(skipped[0].sentence)" }
             self.bannerLabel.stringValue = line
             self.working = nil
             self.retargeted = [:]
             self.reload()
             await self.loading?.value
+        }
+    }
+
+    /// What filing the chosen proposals does, in the order it is done: what is inside a loose folder first (the
+    /// deepest first), then the rest; a folder goes to the path it should have, joining a folder already there;
+    /// last, each loose folder things were taken out of goes to the Trash if no file is left in it.
+    static func placements(for chosen: [Proposal], destination: (Proposal) -> URL?) -> [FileOperations.Placement] {
+        let ordered = chosen.enumerated().sorted { a, b in
+            let x = a.element.inside != nil, y = b.element.inside != nil
+            if x != y { return x }
+            if x, a.element.item.count != b.element.item.count { return a.element.item.count > b.element.item.count }
+            return a.offset < b.offset
+        }.map(\.element)
+        var placements = ordered.map { proposal -> FileOperations.Placement in
+            let kind: FileOperations.Placement.Kind
+            let into = destination(proposal) ?? proposal.itemURL.deletingLastPathComponent()
+            if proposal.action == .trash {
+                kind = .trash
+            } else if Self.isFolder(proposal.itemURL) {
+                kind = .join(folder: proposal.contents == true ? into : into.appendingPathComponent(proposal.name ?? proposal.itemURL.lastPathComponent, isDirectory: true))
+            } else {
+                kind = .move(into: into, name: proposal.name)
+            }
+            return FileOperations.Placement(item: proposal.itemURL, kind: kind, expected: proposal.identity, reason: proposal.reason, proposal: proposal.id)
+        }
+        let filedWhole = Set(chosen.map(\.item))
+        var roots: [String] = []
+        for proposal in ordered {
+            if let root = proposal.inside, !roots.contains(root), !filedWhole.contains(root) { roots.append(root) }
+        }
+        placements += roots.map {
+            FileOperations.Placement(item: URL(fileURLWithPath: $0, isDirectory: true), kind: .trashIfEmpty, reason: "Emptied by filing what was in it")
+        }
+        return placements
+    }
+
+    nonisolated static func isFolder(_ url: URL) -> Bool {
+        guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return false }
+        return values.isDirectory == true && values.isPackage != true
+    }
+
+    /// The files under a folder at every depth (hidden ones and what is inside packages aside); nil when there
+    /// are more than 5,000.
+    nonisolated static func files(under folder: URL) -> [String]? {
+        var found: [String] = []
+        let walker = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: [.isDirectoryKey, .isPackageKey],
+                                                    options: [.skipsHiddenFiles, .skipsPackageDescendants])
+        while let url = walker?.nextObject() as? URL {
+            if isFolder(url) { continue }
+            found.append(url.standardized.path)
+            if found.count > 5_000 { return nil }
+        }
+        return found
+    }
+
+    /// The loose folders the ticked proposals would leave without a file: each goes to the Trash with the filing.
+    func foldersToBeEmptied(by chosen: [Proposal]) -> [String] {
+        let moving = Set(chosen.map(\.item))
+        return filesInside.compactMap { root, files -> String? in
+            guard let files, !files.isEmpty, !moving.contains(root) else { return nil }
+            let all = files.allSatisfy { file in
+                var at = file
+                while at.count > root.count {
+                    if moving.contains(at) { return true }
+                    at = (at as NSString).deletingLastPathComponent
+                }
+                return false
+            }
+            return all ? root : nil
         }
     }
 

@@ -16,6 +16,14 @@ public enum FilingPrompt {
         """
     public static let format = "Answer for every loose file. action is move, trash or leave. For move, to is the folder's path as written "
         + "below (for a new folder, the path it should have). For trash and leave, to is empty. Keep reason to a few words."
+    /// How to answer when loose folders are among what is asked about (the lab's `big_folders.FORMAT_FOLDERS`,
+    /// EXPERIMENTS.md section 11, word for word): one answer for a folder goes for everything in it. With the plain
+    /// line above, which says "every loose file", the models answered for every file inside a folder one by one.
+    public static let formatFolders = "Answer for every loose file and every loose folder. An answer for a folder is for everything in it: answer for a "
+        + "file or folder inside it only when that one should go somewhere else. action is move, trash or leave. For move, to "
+        + "is the folder's path as written below (for a new folder, the path it should have). To move a loose folder, to is "
+        + "the path the folder itself should have; where a folder is already there, what is in the loose folder joins it. "
+        + "For trash and leave, to is empty. Keep reason to a few words."
 
     /// The shape of the answer, given to the model as a strict JSON schema (JSON text).
     public static let schema: Data = {
@@ -29,21 +37,30 @@ public enum FilingPrompt {
         return (try? JSONSerialization.data(withJSONObject: whole, options: [.sortedKeys])) ?? Data()
     }()
 
-    /// The whole request for one batch. `proposed` are new folders earlier batches proposed.
+    /// The whole request for one batch of single files. `proposed` are new folders earlier batches proposed.
     public static func text(for batch: [HomeSurvey.File], survey: HomeSurvey, shortlist: FolderShortlist, proposed: [String]) -> String {
-        var text = bare + "\n\n" + rules + "\n\n" + format + "\n\n" + folders(for: batch, survey: survey, shortlist: shortlist)
+        text(lines: looseFiles(batch), search: batch, survey: survey, shortlist: shortlist, proposed: proposed)
+    }
+
+    /// The whole request: the instructions, the folders a word search finds for `search` (every file asked about
+    /// in this request) and those in `also`, the new folders earlier requests proposed, and the lines of what is
+    /// asked about. `folderAnswers`: loose folders are among what the run asks about.
+    public static func text(lines: String, search: [HomeSurvey.File], survey: HomeSurvey, shortlist: FolderShortlist, proposed: [String],
+                            also: Set<String> = [], folderAnswers: Bool = false) -> String {
+        var text = bare + "\n\n" + rules + "\n\n" + (folderAnswers ? formatFolders : format) + "\n\n"
+            + folders(for: search, survey: survey, shortlist: shortlist, also: also)
         let carried = Array(Set(proposed)).sorted(by: FolderShortlist.precedes)
         if !carried.isEmpty {
             text += "\n\nNEW FOLDERS ALREADY PROPOSED FOR EARLIER FILES (use one of these when a file belongs in it)\n" + carried.joined(separator: "\n")
         }
-        return text + "\n\n" + looseFiles(batch)
+        return text + "\n\n" + lines
     }
 
     /// The folders part: the top two levels of the home with what each holds, then the folders a word search
-    /// finds likely for these files, each with its newest files and the folders beside it.
-    public static func folders(for batch: [HomeSurvey.File], survey: HomeSurvey, shortlist: FolderShortlist) -> String {
+    /// finds likely for these files (and those in `also`), each with its newest files and the folders beside it.
+    public static func folders(for batch: [HomeSurvey.File], survey: HomeSurvey, shortlist: FolderShortlist, also: Set<String> = []) -> String {
         let folders = survey.folders
-        var shown = Set<String>()
+        var shown = also.filter { folders[$0] != nil }
         for entry in batch {
             for folder in shortlist.likely(entry) {
                 shown.insert(folder)
@@ -83,16 +100,28 @@ public enum FilingPrompt {
 
     /// The loose files, each with its date, what is known of it and its first words.
     public static func looseFiles(_ batch: [HomeSurvey.File]) -> String {
-        var lines = ["LOOSE FILES"]
-        for entry in batch {
-            // A folder is shown with how many files it holds and the names at its top.
-            if entry.isFolder {
-                let count = entry.files >= HomeSurvey.mostCounted ? "\(HomeSurvey.mostCounted) or more files" : "\(entry.files) file\(entry.files == 1 ? "" : "s")"
-                lines.append(entry.path + "/")
-                lines.append("    changed " + day(entry.modified) + "; a folder holding " + count)
-                if !entry.text.isEmpty { lines.append("    holds: " + entry.text) }
-                continue
-            }
+        (["LOOSE FILES"] + batch.flatMap { lines(for: $0) }).joined(separator: "\n")
+    }
+
+    /// The lines of a folder: how many files it holds and, for a loose folder that is an exact copy of a kept one,
+    /// which. `below`: only some of what is in it follows in this request. `summary`: a folder too large to list,
+    /// shown by the names at its top.
+    public static func lines(forFolder entry: HomeSurvey.File, below: (shown: Int, of: Int)? = nil, summary: Bool = false) -> [String] {
+        let count = summary ? "\(entry.files) or more files" : "\(entry.files) file\(entry.files == 1 ? "" : "s")"
+        var lines = [entry.path + "/", "    changed " + day(entry.modified) + "; a folder holding " + count]
+        if let copy = entry.identicalTo { lines.append("    identical to the filed folder " + copy) }
+        if let below {
+            lines.append("    below: \(below.shown) of the \(below.of) files and folders in it (the rest are asked about separately)")
+        }
+        if summary, !entry.text.isEmpty { lines.append("    holds: " + entry.text) }
+        return lines
+    }
+
+    /// The lines of one file (or of a folder, by `lines(forFolder:)`).
+    public static func lines(for entry: HomeSurvey.File) -> [String] {
+        var lines: [String] = []
+        do {
+            if entry.isFolder { return self.lines(forFolder: entry) }
             lines.append(entry.path)
             var notes = ["changed " + day(entry.modified)]
             if let source = entry.source { notes.append("downloaded from " + source) }
@@ -108,7 +137,7 @@ public enum FilingPrompt {
                 lines.append("    says: " + entry.text)
             }
         }
-        return lines.joined(separator: "\n")
+        return lines
     }
 
     static func line(_ folder: String, files: [HomeSurvey.File], inside: [String]) -> String {

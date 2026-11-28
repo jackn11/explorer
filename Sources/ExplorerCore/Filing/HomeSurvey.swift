@@ -22,10 +22,14 @@ public struct HomeSurvey: Sendable {
         public var identicalTo: String?
         /// For a loose file: the site it was downloaded from, when the Mac noted one.
         public var source: String?
-        /// A loose folder (in Downloads, or dropped on the Filing page): placed whole, with what it holds.
+        /// A loose folder (in Downloads, on the Desktop, or dropped on the Filing page), or a folder inside one.
         public var isFolder = false
-        /// For a loose folder: how many files are in it, at every depth (counted up to `mostCounted`).
+        /// For a folder: how many files are in it, at every depth.
         public var files = 0
+        /// For a file or folder inside a loose folder: that loose folder's path.
+        public var inside: String?
+        /// A package (an app, a document kept as a bundle): one item, never looked into.
+        public var isPackage = false
 
         public init(name: String, path: String, modified: Date, size: Int64, text: String, unreadable: Bool = false,
                     identicalTo: String? = nil, source: String? = nil) {
@@ -75,9 +79,28 @@ public struct HomeSurvey: Sendable {
     public var folders: [String: [File]]
     /// Every folder path in the order of a walk that takes names in order: what "the folders in it" lists.
     public var order: [String]
+    /// The loose single files: the top of Downloads and the Desktop, and files dropped on the Filing page.
     public var loose: [File]
+    /// The loose folders, each with everything in it.
+    public var looseFolders: [Folder] = []
     /// True when the home was larger than a survey reads (`mostFiles`): the rest is not shown to the model.
     public var cutShort: Bool
+
+    /// A loose folder with everything in it, so that it can be placed whole or have things taken out of it.
+    public struct Folder: Sendable, Equatable {
+        /// The folder itself. Its `text` is the names at its top (what the word search knows it by); its
+        /// `identicalTo` is the kept folder it is an exact copy of, file for file.
+        public var top: File
+        /// Everything in it at every depth, in the order of a walk: a folder's files in order of name, then each
+        /// folder in it (itself, then what is in it). Empty for a folder shown by a summary.
+        public var items: [File]
+        /// True for a folder holding more than a survey lists (`mostInside`): shown by its count and the names
+        /// at its top, and placed whole only.
+        public var summarized = false
+    }
+
+    /// Every loose single file, loose folder, and item inside a loose folder.
+    public var everyLooseItem: [File] { loose + looseFolders.flatMap { [$0.top] + $0.items } }
 
     /// The folders whose top files are loose ones.
     public static let looseFolders = ["Downloads", "Desktop"]
@@ -85,10 +108,14 @@ public struct HomeSurvey: Sendable {
     static let notFiling: Set<String> = ["Library", "Applications", "Public"]
     /// Folders anywhere that hold a program's parts, not the user's documents.
     static let programFolders: Set<String> = ["node_modules", ".git", "__pycache__", "DerivedData", "Pods", ".build", "venv", ".venv"]
+    /// True for the name of a folder that holds a program's parts ("node_modules"): never looked into.
+    public static func isProgramFolder(_ name: String) -> Bool { programFolders.contains(name) }
     public static let mostFiles = 300_000
     static let mostCharacters = 300
-    /// A loose folder's files are counted up to this many, and this many of the names at its top are shown.
-    static let mostCounted = 1_000
+    /// A loose folder holding more items than this is not listed item by item (a safeguard for time and memory,
+    /// far above what a request should cost: what a run may cost is decided from the counts before it starts).
+    public static let mostInside = 10_000
+    /// Of a folder shown by a summary, this many of the names at its top are shown.
     static let namesShown = 12
 
     public init(home: URL, folders: [String: [File]], order: [String], loose: [File], cutShort: Bool = false) {
@@ -101,8 +128,10 @@ public struct HomeSurvey: Sendable {
 
     /// Reads the home. `looseFolders` are read at their top only; the files there are the loose ones. `extra` are
     /// files to find places for wherever they are (dropped on the Filing page): each is a loose file too, named by
-    /// its path from the home, or by its whole path when it is outside the home.
-    public static func make(home: URL, looseFolders: [String] = looseFolders, extra: [URL] = [], reading: Reading,
+    /// its path from the home, or by its whole path when it is outside the home. `only`: the loose items to read
+    /// (paths as they are named to the model); the others are not looked at at all (reading a folder of pictures
+    /// takes Vision half a second each).
+    public static func make(home: URL, looseFolders: [String] = looseFolders, extra: [URL] = [], only: Set<String>? = nil, reading: Reading,
                             mostFiles: Int = mostFiles) -> HomeSurvey {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey,
@@ -120,20 +149,60 @@ public struct HomeSurvey: Sendable {
             File(name: url.lastPathComponent, path: path, modified: values.contentModificationDate ?? .distantPast,
                  size: Int64(values.fileSize ?? 0), text: "")
         }
-        // A loose folder: the names at its top (its words, for the model and the word search) and how many files it holds.
-        func folder(_ url: URL, path: String, values: URLResourceValues) -> File {
+        // A file inside a loose folder, or a package anywhere among the loose items (one item, never looked into).
+        func item(_ url: URL, path: String, values: URLResourceValues, top: String?) -> File {
             var made = file(url, path: path, values: values)
-            made.isFolder = true
-            made.size = 0
-            let names = entries(of: url).map(\.lastPathComponent).filter { !$0.hasPrefix(".") }
-            made.text = names.prefix(namesShown).joined(separator: ", ") + (names.count > namesShown ? " and \(names.count - namesShown) more" : "")
-            var count = 0
-            let walker = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants])
-            while count < mostCounted, let next = walker?.nextObject() as? URL {
-                if (try? next.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { count += 1 }
+            made.inside = top
+            if values.isRegularFile != true {
+                made.isPackage = true
+                made.size = 1
             }
-            made.files = count
             return made
+        }
+        // A loose folder with everything in it: each folder's files in order of name, then each folder in it. Its
+        // words for the word search are the names at its top. Program folders are not looked into.
+        func folder(_ url: URL, path: String, values: URLResourceValues) -> Folder {
+            var items: [File] = []
+            var tooMany = false
+            func walk(_ dir: URL, _ dirPath: String) -> (names: [String], files: Int) {
+                var names: [String] = [], subfolders: [(URL, String, URLResourceValues)] = [], count = 0
+                for child in entries(of: dir) {
+                    let name = child.lastPathComponent
+                    guard !tooMany, let values = try? child.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
+                    if values.isDirectory == true && values.isPackage != true {
+                        if !programFolders.contains(name) { subfolders.append((child, dirPath + "/" + name, values)) }
+                    } else {
+                        items.append(item(child, path: dirPath + "/" + name, values: values, top: path))
+                        count += 1
+                    }
+                    names.append(name)
+                    if items.count > mostInside { tooMany = true }
+                }
+                for (child, childPath, values) in subfolders where !tooMany {
+                    var entry = file(child, path: childPath, values: values)
+                    entry.isFolder = true
+                    entry.size = 0
+                    entry.inside = path
+                    let index = items.count
+                    items.append(entry)
+                    let inner = walk(child, childPath)
+                    items[index].files = inner.files
+                    count += inner.files
+                }
+                return (names.sorted { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }, count)
+            }
+            var top = file(url, path: path, values: values)
+            top.isFolder = true
+            top.size = 0
+            let found = walk(url, path)
+            top.files = found.files
+            if tooMany {
+                top.files = mostInside
+                top.text = found.names.prefix(namesShown).joined(separator: ", ") + (found.names.count > namesShown ? " and \(found.names.count - namesShown) more" : "")
+                return Folder(top: top, items: [], summarized: true)
+            }
+            top.text = String(found.names.joined(separator: " ").prefix(mostCharacters))
+            return Folder(top: top, items: items)
         }
         // Kept folders, depth first with names in order, as the lab walked them.
         func walk(_ folder: URL, path: String) {
@@ -163,41 +232,55 @@ public struct HomeSurvey: Sendable {
             walk(url, path: name)
         }
 
-        // The loose files: the top of each loose folder, in order of name without regard to case.
+        // The loose items: the top of each loose folder. Single files (and packages, each one item) in order of
+        // name without regard to case; folders after them, each with everything in it.
         var loose: [File] = []
+        var folderList: [Folder] = []
         for top in looseFolders.sorted(by: { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }) {
             for url in entries(of: home.appendingPathComponent(top, isDirectory: true)) {
                 let name = url.lastPathComponent
-                // Files and folders; an app or another package is the user's to place.
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
-                if values.isRegularFile == true {
-                    loose.append(file(url, path: top + "/" + name, values: values))
-                } else if values.isDirectory == true, values.isPackage != true {
-                    loose.append(folder(url, path: top + "/" + name, values: values))
+                guard only?.contains(top + "/" + name) ?? true,
+                      let values = try? url.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
+                if values.isDirectory == true, values.isPackage != true {
+                    folderList.append(folder(url, path: top + "/" + name, values: values))
+                } else {
+                    loose.append(item(url, path: top + "/" + name, values: values, top: nil))
                 }
             }
         }
         for url in extra {
             let path = Self.path(of: url, home: home)
-            guard !loose.contains(where: { $0.path == path }), let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
-            if values.isRegularFile == true {
-                loose.append(file(url, path: path, values: values))
-            } else if values.isDirectory == true, values.isPackage != true {
-                loose.append(folder(url, path: path, values: values))
+            guard only?.contains(path) ?? true, !loose.contains(where: { $0.path == path }), !folderList.contains(where: { $0.top.path == path }),
+                  let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isDirectory == true, values.isPackage != true {
+                folderList.append(folder(url, path: path, values: values))
+            } else {
+                loose.append(item(url, path: path, values: values, top: nil))
             }
         }
-        // Reading a picture's words takes Vision about half a second, so loose files are read side by side.
-        let read = Gathered(count: loose.count)
-        DispatchQueue.concurrentPerform(iterations: loose.count) { index in
-            // A folder's words are the names in it, read already.
-            if loose[index].isFolder { return read.put(index, text: loose[index].text, source: nil) }
-            let url = Self.url(of: loose[index].path, home: home)
-            let text = loose[index].size > 0 ? String((reading.loose(url).map(Self.oneLine) ?? "").prefix(mostCharacters)) : ""
-            read.put(index, text: text, source: reading.source(url))
+        // Reading a picture's words takes Vision about half a second, so loose files are read side by side: the
+        // single files, and every file inside a loose folder.
+        var reads: [(folder: Int?, index: Int)] = loose.indices.map { (nil, $0) }
+        for (number, each) in folderList.enumerated() {
+            reads += each.items.indices.filter { !each.items[$0].isFolder }.map { (number, $0) }
         }
-        for index in loose.indices {
-            (loose[index].text, loose[index].source) = read.got(index)
-            loose[index].unreadable = loose[index].size > 0 && loose[index].text.isEmpty
+        let read = Gathered(count: reads.count)
+        let toRead: [File] = reads.map { place in place.folder.map { folderList[$0].items[place.index] } ?? loose[place.index] }
+        DispatchQueue.concurrentPerform(iterations: toRead.count) { number in
+            let entry = toRead[number]
+            let url = Self.url(of: entry.path, home: home)
+            let text = entry.size > 0 ? String((reading.loose(url).map(Self.oneLine) ?? "").prefix(mostCharacters)) : ""
+            read.put(number, text: text, source: entry.inside == nil ? reading.source(url) : nil)
+        }
+        for (number, place) in reads.enumerated() {
+            let (text, source) = read.got(number)
+            func fill(_ entry: inout File) {
+                entry.text = text
+                entry.source = source
+                // A package with no words is not called a scan: its name says what it is.
+                entry.unreadable = entry.size > 0 && text.isEmpty && !entry.isPackage
+            }
+            if let folder = place.folder { fill(&folderList[folder].items[place.index]) } else { fill(&loose[place.index]) }
         }
         loose = loose.enumerated().sorted { a, b in
             let x = a.element.name.lowercased(), y = b.element.name.lowercased()
@@ -214,6 +297,7 @@ public struct HomeSurvey: Sendable {
         }
 
         var survey = HomeSurvey(home: home, folders: folders, order: order, loose: loose, cutShort: cutShort)
+        survey.looseFolders = folderList
         survey.markCopies()
         return survey
     }
@@ -241,20 +325,70 @@ public struct HomeSurvey: Sendable {
         text.split(whereSeparator: { $0.isWhitespace || $0.isNewline }).joined(separator: " ")
     }
 
-    /// Notes for each loose file that is an exact copy of a kept file, byte for byte. Only kept files of the same
-    /// size are read. The model is told which loose files are copies, and only those may go to the Trash.
+    /// Notes for each loose file (single, or inside a loose folder) that is an exact copy of a kept file, byte for
+    /// byte, and for each loose folder that is an exact copy of a kept folder, file for file. Only kept files of
+    /// the same size are read. The model is told which are copies, and only those may go to the Trash unasked.
     mutating func markCopies() {
-        let sizes = Set(loose.filter { $0.size > 0 }.map(\.size))
-        guard !sizes.isEmpty else { return }
+        func isFile(_ file: File) -> Bool { !file.isFolder && !file.isPackage && file.size > 0 }
+        let sizes = Set(everyLooseItem.filter(isFile).map(\.size))
         var bySize: [Int64: [String]] = [:]
-        for path in order {
-            for file in folders[path] ?? [] where sizes.contains(file.size) { bySize[file.size, default: []].append(file.path) }
+        if !sizes.isEmpty {
+            for path in order {
+                for file in folders[path] ?? [] where sizes.contains(file.size) { bySize[file.size, default: []].append(file.path) }
+            }
         }
-        for index in loose.indices where loose[index].size > 0 && !loose[index].isFolder {
-            guard let candidates = bySize[loose[index].size] else { continue }
-            let mine = Self.url(of: loose[index].path, home: home)
+        func copy(of file: File) -> String? {
+            guard isFile(file), let candidates = bySize[file.size] else { return nil }
+            let mine = Self.url(of: file.path, home: home)
             // A dropped file that is itself kept is not a copy of itself.
-            loose[index].identicalTo = candidates.first { $0 != loose[index].path && Self.sameBytes(mine, home.appendingPathComponent($0)) }
+            return candidates.first { $0 != file.path && Self.sameBytes(mine, home.appendingPathComponent($0)) }
+        }
+        for index in loose.indices { loose[index].identicalTo = copy(of: loose[index]) }
+        for number in looseFolders.indices {
+            for index in looseFolders[number].items.indices {
+                looseFolders[number].items[index].identicalTo = copy(of: looseFolders[number].items[index])
+            }
+        }
+        markFolderCopies()
+    }
+
+    /// A loose folder is an exact copy of a kept folder when both hold the same files under the same names at the
+    /// same places inside, each pair the same byte for byte (and nothing else but folders).
+    mutating func markFolderCopies() {
+        let candidates = looseFolders.indices.filter { !looseFolders[$0].summarized && looseFolders[$0].top.files > 0
+            && !looseFolders[$0].items.contains { $0.isPackage } }
+        guard !candidates.isEmpty else { return }
+        // Every kept folder's files at every depth: how many, and their sizes together.
+        var totals: [String: (count: Int, size: Int64)] = [:]
+        for path in order {
+            let files = folders[path] ?? []
+            guard !files.isEmpty else { continue }
+            let size = files.reduce(Int64(0)) { $0 + $1.size }
+            var at = path
+            while true {
+                let had = totals[at] ?? (0, 0)
+                totals[at] = (had.count + files.count, had.size + size)
+                guard let slash = at.lastIndex(of: "/") else { break }
+                at = String(at[..<slash])
+            }
+        }
+        for number in candidates {
+            let folder = looseFolders[number]
+            let mine = folder.items.filter { !$0.isFolder }
+            let size = mine.reduce(Int64(0)) { $0 + $1.size }
+            let inside = Dictionary(mine.map { (String($0.path.dropFirst(folder.top.path.count + 1)), $0) }, uniquingKeysWith: { first, _ in first })
+            let match = order.first { kept in
+                guard let total = totals[kept], total.count == mine.count, total.size == size,
+                      kept != folder.top.path, !kept.hasPrefix(folder.top.path + "/") else { return false }
+                // The kept folder's files, by their place inside it.
+                var theirs: [(String, File)] = []
+                for path in order where path == kept || path.hasPrefix(kept + "/") {
+                    for file in folders[path] ?? [] { theirs.append((String(file.path.dropFirst(kept.count + 1)), file)) }
+                }
+                guard theirs.count == inside.count, theirs.allSatisfy({ inside[$0.0]?.size == $0.1.size }) else { return false }
+                return theirs.allSatisfy { Self.sameBytes(Self.url(of: inside[$0.0]!.path, home: home), home.appendingPathComponent($0.1.path)) }
+            }
+            looseFolders[number].top.identicalTo = match
         }
     }
 
