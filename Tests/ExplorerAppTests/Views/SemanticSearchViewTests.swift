@@ -78,13 +78,15 @@ extension UITests {
             let listener = Listener()
             page.delegate = listener
             page.show(.semanticSearch, selecting: [])
-            #expect(await HiddenWindows.waitUntil { page.statusLabel.stringValue.contains("7 passages") })
-            #expect(page.statusLabel.stringValue == "2 documents, 7 passages from Choir, indexed in 1.5 seconds.")
+            #expect(await HiddenWindows.waitUntil { (page.statusLabel.toolTip ?? "").contains("7 passages") })
+            #expect(page.statusLabel.stringValue == "2 documents")
+            #expect(page.statusLabel.toolTip == "2 documents, 7 passages from Choir, indexed in 1.5 seconds.")
             // An index that is there is not read anew when the page is shown: it is brought up to date
             // with what has changed, quietly.
             #expect(await HiddenWindows.waitUntil { stub.asks == [false] && page.building == nil })
             #expect(stub.buildCount == 0)
-            #expect(page.statusLabel.stringValue == "2 documents, 7 passages from Choir, indexed in 1.5 seconds.")
+            #expect(page.statusLabel.stringValue == "2 documents")
+            #expect(page.statusLabel.toolTip == "2 documents, 7 passages from Choir, indexed in 1.5 seconds.")
             #expect(page.messageLabel.stringValue == SemanticSearchViewController.Wording.empty)
 
             page.field.stringValue = "altos seating in the choir"
@@ -137,7 +139,7 @@ extension UITests {
             world.services.semanticSearch = StubSearch(passages: 7, closeScore: 0.5)
             let page = SemanticSearchViewController(services: world.services)
             page.show(.semanticSearch, selecting: [])
-            #expect(await HiddenWindows.waitUntil { page.statusLabel.stringValue.contains("7 passages") })
+            #expect(await HiddenWindows.waitUntil { (page.statusLabel.toolTip ?? "").contains("7 passages") })
             page.search("choir")
             await page.searching?.value
             // 0.71 is close, 0.33 is not.
@@ -145,14 +147,14 @@ extension UITests {
             // A file found by its name is what was asked for: never grey, however far its text is.
             #expect(page.isFar(SemanticMatch(url: URL(fileURLWithPath: "/fixtures/Choir/Tea rota.txt"), score: 0.1, snippet: "")))
             #expect(!page.isFar(SemanticMatch(url: URL(fileURLWithPath: "/fixtures/Choir/Tea rota.txt"), score: 0.1, snippet: "", byName: true)))
-            #expect(page.statusLabel.stringValue.contains("7 passages"))
+            #expect((page.statusLabel.toolTip ?? "").contains("7 passages"))
             page.close()
 
             let strict = TestWorld()
             strict.services.semanticSearch = StubSearch(passages: 7, closeScore: 0.8)
             let far = SemanticSearchViewController(services: strict.services)
             far.show(.semanticSearch, selecting: [])
-            #expect(await HiddenWindows.waitUntil { far.statusLabel.stringValue.contains("7 passages") })
+            #expect(await HiddenWindows.waitUntil { (far.statusLabel.toolTip ?? "").contains("7 passages") })
             far.search("choir")
             await far.searching?.value
             #expect(far.statusLabel.stringValue == SemanticSearchViewController.Wording.far)
@@ -170,12 +172,12 @@ extension UITests {
             let page = SemanticSearchViewController(services: world.services)
             page.show(.semanticSearch, selecting: [])
             #expect(await HiddenWindows.waitUntil { stub.asks == [false] && page.building == nil })
-            #expect(page.statusLabel.stringValue.hasPrefix("2 documents, 7 passages from Choir"))
+            #expect((page.statusLabel.toolTip ?? "").hasPrefix("2 documents, 7 passages from Choir"))
             // It joined the build that was running and started none of its own.
             #expect(stub.buildCount == 0)
             // There is no button to read everything again: the index keeps itself up to date. The one
             // button chooses the folders it reads.
-            #expect(page.view.subviews.compactMap { ($0 as? NSButton)?.title } == ["Choose Folders…"])
+            #expect(page.view.subviews.compactMap { ($0 as? NSButton)?.title } == ["Folders…"])
             page.close()
             // The line while a build runs says how far it is.
             var running = SemanticIndexStatus()
@@ -186,12 +188,14 @@ extension UITests {
             running.filesFound = 9
             running.filesRead = 4
             #expect(SemanticSearchViewController.statusLine(running, folders: stub.folders) == "Reading 4 of 9 documents in Choir…")
+            #expect(SemanticSearchViewController.shortStatus(running) == "Indexing 4 of 9…")
             // While only what changed is read: how many of those, and nothing at all when nothing changed.
             running.changedOnly = true
             #expect(SemanticSearchViewController.statusLine(running, folders: stub.folders) == "Reading 4 of 9 new or changed documents in Choir…")
             running.filesFound = 0
             running.filesRead = 0
             #expect(SemanticSearchViewController.statusLine(running, folders: stub.folders) == "2 documents, 7 passages from Choir, indexed in 1.5 seconds.")
+            #expect(SemanticSearchViewController.shortStatus(running) == "2 documents")
         }
 
         /// Bringing the index up to date for nothing leaves the list alone: what is selected stays
@@ -230,7 +234,7 @@ extension UITests {
             let page = SemanticSearchViewController(services: world.services)
             page.show(.semanticSearch, selecting: [])
             #expect(await HiddenWindows.waitUntil { stub.buildCount == 1 && page.building == nil })
-            #expect(page.statusLabel.stringValue.hasPrefix("2 documents, 7 passages from Choir"))
+            #expect((page.statusLabel.toolTip ?? "").hasPrefix("2 documents, 7 passages from Choir"))
             // Without the service the page says so and asks nothing.
             let none = SemanticSearchViewController(services: TestWorld().services)
             none.show(.semanticSearch, selecting: [])

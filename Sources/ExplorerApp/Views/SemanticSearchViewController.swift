@@ -17,7 +17,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         static let noModel = "Apple’s language model isn’t on this Mac, so nothing can be searched by meaning."
         static let empty = "Type what you’re looking for, in your own words."
         static let nothing = "Nothing close to that was found."
-        static let far = "Nothing close to that was found. These are the nearest."
+        static let far = "No close matches"
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -32,7 +32,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     let field = NSSearchField()
     let statusLabel = NSTextField(labelWithString: "")
     /// Opens Explorer's Settings, where the folders read are chosen.
-    let foldersButton = NSButton(title: "Choose Folders…", target: nil, action: nil)
+    let foldersButton = NSButton(title: "Folders…", target: nil, action: nil)
     let table = SemanticTableView()
     let scrollView = NSScrollView()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -293,6 +293,18 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         SettingsWindowController.show(services: services)
     }
 
+    /// The line itself, kept short: how many documents are indexed, or how far the indexing is. The whole of
+    /// it (`statusLine`: the folders, how long it took, what was left out, what is being transcribed) is its
+    /// tooltip.
+    static func shortStatus(_ status: SemanticIndexStatus) -> String {
+        if status.isBuilding, !(status.changedOnly && status.filesFound == 0) {
+            if status.filesFound == 0 { return "Looking for documents…" }
+            return "Indexing \(status.filesRead.formatted(.number)) of \(status.filesFound.formatted(.number))…"
+        }
+        guard status.passages > 0 else { return "Nothing indexed yet" }
+        return status.files == 1 ? "1 document" : "\(status.files.formatted(.number)) documents"
+    }
+
     static func statusLine(_ status: SemanticIndexStatus, folders: [URL]) -> String {
         let places = folders.map { FileNames.shown($0.lastPathComponent) }.joined(separator: ", ")
         // While only what changed is read, the line stays as it is unless something did change.
@@ -323,6 +335,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         guard isViewLoaded else { return }
         guard let service = services.semanticSearch else {
             statusLabel.stringValue = ""
+            statusLabel.toolTip = nil
             field.isEnabled = false
             show(message: Wording.noService)
             return
@@ -330,11 +343,13 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         field.isEnabled = status.modelAvailable
         guard status.modelAvailable else {
             statusLabel.stringValue = ""
+            statusLabel.toolTip = nil
             show(message: Wording.noModel)
             return
         }
         // When even the best match is far from what was asked, the line says so in place of the counts.
-        statusLabel.stringValue = matches.first.map(isFar) == true ? Wording.far : Self.statusLine(status, folders: service.folders)
+        statusLabel.stringValue = matches.first.map(isFar) == true ? Wording.far : Self.shortStatus(status)
+        statusLabel.toolTip = Self.statusLine(status, folders: service.folders)
         if !matches.isEmpty {
             show(message: nil)
         } else if status.isBuilding {

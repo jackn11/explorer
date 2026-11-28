@@ -83,8 +83,8 @@ extension UITests {
             await page.searching?.value
             #expect(stub.asked == ["altos seating", "altos seating"])
             #expect(page.selectedItems.map(\.name) == ["Tea rota.txt"])
-            #expect(page.statusLabel.stringValue.contains("3 documents, 9 passages"))
-            #expect(page.statusLabel.stringValue.contains("Transcribing 2 videos…"))
+            #expect((page.statusLabel.toolTip ?? "").contains("3 documents, 9 passages"))
+            #expect((page.statusLabel.toolTip ?? "").contains("Transcribing 2 videos…"))
             page.close()
         }
 
