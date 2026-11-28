@@ -11,9 +11,13 @@ extension FilingViewController {
 
     /// Files dropped on the page: where each belongs is asked at once (after the sheet, when there is no key yet).
     func suggest(for dropped: [URL]) {
-        let files = dropped.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        // Files and folders; an app or another package is left alone.
+        let files = dropped.filter { url in
+            guard let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isDirectoryKey, .isPackageKey]) else { return false }
+            return values.isRegularFile == true || (values.isDirectory == true && values.isPackage != true)
+        }
         guard !files.isEmpty else {
-            showBannerMessage("Only files can be dropped here, not folders.")
+            showBannerMessage("Only files and folders can be dropped here.")
             return
         }
         guard suggesting == nil, let asking = services.filing?.asking else { return }
@@ -28,7 +32,7 @@ extension FilingViewController {
     func askFirst(about files: [URL]) {
         guard suggesting == nil, let asking = services.filing?.asking, let window = view.window else { return }
         let count = files.isEmpty ? FilingAskSheet.looseCount(in: asking.home) : files.count
-        let subject = files.isEmpty ? nil : (files.count == 1 ? "1 dropped file." : "\(files.count) dropped files.")
+        let subject = files.isEmpty ? nil : (files.count == 1 ? "1 dropped item." : "\(files.count) dropped items.")
         let sheet = FilingAskSheet(choice: asking.setup.choice(), hasKey: asking.setup.key() != nil,
                                    looseCount: count, automatic: asking.setup.automatic(), subject: subject)
         sheet.onDone = { [weak self, weak window] answer in

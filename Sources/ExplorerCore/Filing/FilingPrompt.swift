@@ -85,6 +85,14 @@ public enum FilingPrompt {
     public static func looseFiles(_ batch: [HomeSurvey.File]) -> String {
         var lines = ["LOOSE FILES"]
         for entry in batch {
+            // A folder is shown with how many files it holds and the names at its top.
+            if entry.isFolder {
+                let count = entry.files >= HomeSurvey.mostCounted ? "\(HomeSurvey.mostCounted) or more files" : "\(entry.files) file\(entry.files == 1 ? "" : "s")"
+                lines.append(entry.path + "/")
+                lines.append("    changed " + day(entry.modified) + "; a folder holding " + count)
+                if !entry.text.isEmpty { lines.append("    holds: " + entry.text) }
+                continue
+            }
             lines.append(entry.path)
             var notes = ["changed " + day(entry.modified)]
             if let source = entry.source { notes.append("downloaded from " + source) }

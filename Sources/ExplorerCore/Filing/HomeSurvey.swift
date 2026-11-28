@@ -22,6 +22,10 @@ public struct HomeSurvey: Sendable {
         public var identicalTo: String?
         /// For a loose file: the site it was downloaded from, when the Mac noted one.
         public var source: String?
+        /// A loose folder (in Downloads, or dropped on the Filing page): placed whole, with what it holds.
+        public var isFolder = false
+        /// For a loose folder: how many files are in it, at every depth (counted up to `mostCounted`).
+        public var files = 0
 
         public init(name: String, path: String, modified: Date, size: Int64, text: String, unreadable: Bool = false,
                     identicalTo: String? = nil, source: String? = nil) {
@@ -83,6 +87,9 @@ public struct HomeSurvey: Sendable {
     static let programFolders: Set<String> = ["node_modules", ".git", "__pycache__", "DerivedData", "Pods", ".build", "venv", ".venv"]
     public static let mostFiles = 300_000
     static let mostCharacters = 300
+    /// A loose folder's files are counted up to this many, and this many of the names at its top are shown.
+    static let mostCounted = 1_000
+    static let namesShown = 12
 
     public init(home: URL, folders: [String: [File]], order: [String], loose: [File], cutShort: Bool = false) {
         self.home = home
@@ -112,6 +119,21 @@ public struct HomeSurvey: Sendable {
         func file(_ url: URL, path: String, values: URLResourceValues) -> File {
             File(name: url.lastPathComponent, path: path, modified: values.contentModificationDate ?? .distantPast,
                  size: Int64(values.fileSize ?? 0), text: "")
+        }
+        // A loose folder: the names at its top (its words, for the model and the word search) and how many files it holds.
+        func folder(_ url: URL, path: String, values: URLResourceValues) -> File {
+            var made = file(url, path: path, values: values)
+            made.isFolder = true
+            made.size = 0
+            let names = entries(of: url).map(\.lastPathComponent).filter { !$0.hasPrefix(".") }
+            made.text = names.prefix(namesShown).joined(separator: ", ") + (names.count > namesShown ? " and \(names.count - namesShown) more" : "")
+            var count = 0
+            let walker = fm.enumerator(at: url, includingPropertiesForKeys: [.isRegularFileKey], options: [.skipsHiddenFiles, .skipsPackageDescendants])
+            while count < mostCounted, let next = walker?.nextObject() as? URL {
+                if (try? next.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true { count += 1 }
+            }
+            made.files = count
+            return made
         }
         // Kept folders, depth first with names in order, as the lab walked them.
         func walk(_ folder: URL, path: String) {
@@ -146,21 +168,29 @@ public struct HomeSurvey: Sendable {
         for top in looseFolders.sorted(by: { $0.unicodeScalars.lexicographicallyPrecedes($1.unicodeScalars) }) {
             for url in entries(of: home.appendingPathComponent(top, isDirectory: true)) {
                 let name = url.lastPathComponent
-                // Files only: a folder or an app among the loose files is the user's to place (the lab tried none).
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), !skipped(name, values),
-                      values.isRegularFile == true else { continue }
-                loose.append(file(url, path: top + "/" + name, values: values))
+                // Files and folders; an app or another package is the user's to place.
+                guard let values = try? url.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
+                if values.isRegularFile == true {
+                    loose.append(file(url, path: top + "/" + name, values: values))
+                } else if values.isDirectory == true, values.isPackage != true {
+                    loose.append(folder(url, path: top + "/" + name, values: values))
+                }
             }
         }
         for url in extra {
             let path = Self.path(of: url, home: home)
-            guard !loose.contains(where: { $0.path == path }),
-                  let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
-            loose.append(file(url, path: path, values: values))
+            guard !loose.contains(where: { $0.path == path }), let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
+            if values.isRegularFile == true {
+                loose.append(file(url, path: path, values: values))
+            } else if values.isDirectory == true, values.isPackage != true {
+                loose.append(folder(url, path: path, values: values))
+            }
         }
         // Reading a picture's words takes Vision about half a second, so loose files are read side by side.
         let read = Gathered(count: loose.count)
         DispatchQueue.concurrentPerform(iterations: loose.count) { index in
+            // A folder's words are the names in it, read already.
+            if loose[index].isFolder { return read.put(index, text: loose[index].text, source: nil) }
             let url = Self.url(of: loose[index].path, home: home)
             let text = loose[index].size > 0 ? String((reading.loose(url).map(Self.oneLine) ?? "").prefix(mostCharacters)) : ""
             read.put(index, text: text, source: reading.source(url))
@@ -220,7 +250,7 @@ public struct HomeSurvey: Sendable {
         for path in order {
             for file in folders[path] ?? [] where sizes.contains(file.size) { bySize[file.size, default: []].append(file.path) }
         }
-        for index in loose.indices where loose[index].size > 0 {
+        for index in loose.indices where loose[index].size > 0 && !loose[index].isFolder {
             guard let candidates = bySize[loose[index].size] else { continue }
             let mine = Self.url(of: loose[index].path, home: home)
             // A dropped file that is itself kept is not a copy of itself.

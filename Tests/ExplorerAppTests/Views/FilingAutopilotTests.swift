@@ -41,6 +41,10 @@ import Testing
             try make("Desktop/notes.txt", "notes", age: 600)
             try make("Downloads/new.pdf", "just arrived", age: 30)
             try make("Downloads/film.mov.crdownload", "half", age: 600)
+            try FileManager.default.createDirectory(at: url.appendingPathComponent("Downloads/Trip photos"), withIntermediateDirectories: true)
+            try make("Downloads/Trip photos/IMG_1.jpg", "photo", age: 900)
+            try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(-900)],
+                                                  ofItemAtPath: url.appendingPathComponent("Downloads/Trip photos").path)
         }
         deinit { try? FileManager.default.removeItem(at: url) }
 
@@ -67,9 +71,9 @@ import Testing
         let run = try #require(await autopilot.check(now: home.start))
         #expect(model.asked.count == 1)
         // Settled for two minutes, not still downloading.
-        #expect(Model.files(in: model.asked[0]) == ["Desktop/notes.txt", "Downloads/Water.pdf"])
-        #expect(run.proposals.count == 2)
-        #expect(await records.proposals.pending().count == 2)
+        #expect(Model.files(in: model.asked[0]) == ["Desktop/notes.txt", "Downloads/Trip photos/", "Downloads/Water.pdf"])
+        #expect(run.proposals.count == 3)
+        #expect(await records.proposals.pending().count == 3)
         // Nothing new: nothing is asked.
         #expect(await autopilot.check(now: home.start.addingTimeInterval(60)) == nil)
         #expect(model.asked.count == 1)
@@ -133,9 +137,11 @@ import Testing
         #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["Electricity.pdf"])
         #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file; 1 best left where it is."))
 
-        // A folder is not asked about.
+        // A folder is asked about whole, with what it holds.
         page.suggest(for: [home.url.appendingPathComponent("Documents/Misc")])
-        #expect(page.suggesting == nil && model.asked.count == 1)
-        #expect(page.bannerLabel.stringValue == "Only files can be dropped here, not folders.")
+        await page.suggesting?.value
+        #expect(model.asked.count == 2)
+        #expect(model.asked[1].contains("\nDocuments/Misc/\n    changed "))
+        #expect(model.asked[1].contains("; a folder holding 1 file\n    holds: Electricity.pdf"))
     }
 }

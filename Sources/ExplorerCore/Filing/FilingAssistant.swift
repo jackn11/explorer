@@ -178,6 +178,9 @@ public enum FilingAssistant {
             let url = survey.url(of: file)
             let reason = item.reason.trimmingCharacters(in: .whitespacesAndNewlines)
             switch item.action {
+            case "trash" where file.isFolder:
+                setAside.append(.init(file: file.path, answer: item.said, why: "A folder never goes to the Trash"))
+                proposals.append(Proposal(by: by, batch: batch, item: url, action: .leave, reason: reason))
             case "trash":
                 if file.identicalTo != nil {
                     proposals.append(Proposal(by: by, batch: batch, item: url, action: .trash, reason: reason))
@@ -188,6 +191,10 @@ public enum FilingAssistant {
             case "move":
                 guard let folder = place(item.to, survey: survey, kept: kept) else {
                     setAside.append(.init(file: file.path, answer: item.said, why: "Not a folder files can be filed in"))
+                    continue
+                }
+                if file.isFolder, folder == file.path || folder.hasPrefix(file.path + "/") {
+                    setAside.append(.init(file: file.path, answer: item.said, why: "A folder cannot go inside itself"))
                     continue
                 }
                 if folder == (file.path as NSString).deletingLastPathComponent {

@@ -3,8 +3,8 @@ import ExplorerSystem
 import Foundation
 
 /// Suggest Places without pressing it: once the user has given a key and left "Suggest automatically for new
-/// files" ticked, Explorer looks at the top of Downloads and the Desktop once a minute and asks about files it has
-/// not asked about before, once they have not changed for two minutes (a download still arriving is left alone).
+/// files" ticked, Explorer looks at the top of Downloads and the Desktop once a minute and asks about files and
+/// folders it has not asked about before, once they have not changed for two minutes (a download still arriving is left alone).
 /// Their suggestions wait in To Review, and nothing moves until the user files them. Without a key, or with the
 /// box unticked, nothing is ever sent.
 ///
@@ -100,12 +100,13 @@ import Foundation
     /// order of name. Only the top of each loose folder is listed: this is cheap enough for once a minute.
     nonisolated static func newLooseFiles(home: URL, seen: Set<String>, now: Date) -> [String] {
         var found: [String] = []
-        let keys: [URLResourceKey] = [.isRegularFileKey, .contentModificationDateKey]
+        let keys: [URLResourceKey] = [.isRegularFileKey, .isDirectoryKey, .isPackageKey, .contentModificationDateKey]
         for folder in HomeSurvey.looseFolders {
             let urls = (try? FileManager.default.contentsOfDirectory(at: home.appendingPathComponent(folder, isDirectory: true),
                                                                      includingPropertiesForKeys: keys, options: [.skipsHiddenFiles])) ?? []
             for url in urls {
-                guard let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true,
+                guard let values = try? url.resourceValues(forKeys: Set(keys)),
+                      values.isRegularFile == true || (values.isDirectory == true && values.isPackage != true),
                       !unfinished.contains(url.pathExtension.lowercased()), !url.lastPathComponent.hasPrefix("~$"),
                       let changed = values.contentModificationDate, now.timeIntervalSince(changed) >= settled,
                       !seen.contains(mark(folder + "/" + url.lastPathComponent, changed)) else { continue }

@@ -883,7 +883,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             ])
             return cell
         case "name":
-            return nameCell(proposal.itemURL, dimmed: !live)
+            let isFolder = (try? proposal.itemURL.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true
+            return nameCell(proposal.itemURL, dimmed: !live, isFolder: isFolder)
         case "from":
             return folderCell(proposal.itemURL.deletingLastPathComponent())
         case "why":
