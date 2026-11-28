@@ -8,7 +8,7 @@ import Testing
         #expect(ServerAddress.url("smb://nas.local/Share")?.absoluteString == "smb://nas.local/Share")
         #expect(ServerAddress.url("  nfs://10.0.0.2/export ")?.absoluteString == "nfs://10.0.0.2/export")
         #expect(ServerAddress.url("https://dav.example.com/files")?.host() == "dav.example.com")
-        // AFP is recognised, so the user can be told it is not supported.
+        // AFP is recognised everywhere, so that a macOS without an AFP client can say so.
         #expect(ServerAddress.url("afp://old.local")?.scheme == "afp")
         #expect(ServerAddress.url("gopher://x") == nil)
         #expect(ServerAddress.url("smb://") == nil)
@@ -32,8 +32,15 @@ import Testing
         #expect(!ServerAddress.isServerAddress("/Volumes/nas"))
     }
 
-    @Test func anAFPAddressIsRefusedWithoutReachingAnything() async {
-        let result = await NetFSServerMounter().mount(URL(string: "afp://old.local")!)
+    @Test func anAFPAddressIsRefusedWithoutReachingAnythingWhereTheSystemHasNoAFPClient() async {
+        let result = await NetFSServerMounter(connectsToAFP: false).mount(URL(string: "afp://old.local")!)
         #expect(result == .failure(.notSupported))
+    }
+
+    @Test func afpIsConnectedToOnlyBeforeMacOS27() {
+        // macOS 26 has an AFP client; macOS 27 has none.
+        let major = ProcessInfo.processInfo.operatingSystemVersion.majorVersion
+        #expect(ServerAddress.systemConnectsToAFP == (major < 27))
+        #expect(NetFSServerMounter().connectsToAFP == ServerAddress.systemConnectsToAFP)
     }
 }

@@ -8,12 +8,20 @@ import NetFS
 /// NetFS answers on a queue of its own: the result is handed back as an `async` value, so nothing above this
 /// layer passes a closure to it.
 public enum ServerAddress {
-    /// The kinds of address Connect to Server takes. (macOS 27 has no AFP client.)
+    /// The kinds of address Connect to Server takes on every macOS. An AFP address is taken as well: it is
+    /// connected to where the system still can (`systemConnectsToAFP`), and refused with a reason elsewhere.
     public static let schemes: Set<String> = ["smb", "cifs", "nfs", "webdav", "http", "https", "ftp"]
 
+    /// Whether this macOS can connect to an AFP server. macOS 26 still has its AFP client, and Finder's
+    /// Connect to Server takes "afp://" there; macOS 27 has none.
+    public static var systemConnectsToAFP: Bool {
+        if #available(macOS 27.0, *) { return false }
+        return true
+    }
+
     /// The address typed, as a URL: "smb://server/share", "server.local" (taken as SMB, as Finder takes an
-    /// address without a kind), "afp://…" (recognised, so that the user is told it is not supported).
-    /// Nil for anything that is not an address.
+    /// address without a kind), "afp://…" (recognised everywhere, so that where the system cannot connect to
+    /// it the user is told so). Nil for anything that is not an address.
     public static func url(_ typed: String) -> URL? {
         let text = typed.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !text.isEmpty, !text.contains(" ") || text.contains("://") else { return nil }
@@ -42,7 +50,7 @@ public enum ServerAddress {
 public enum ServerMountError: Error, Equatable, Sendable {
     /// The user cancelled the sign-in.
     case cancelled
-    /// An AFP address: macOS 27 has no AFP client.
+    /// An AFP address on a macOS that has no AFP client (macOS 27 and later).
     case notSupported
     /// The server could not be reached, or refused; with the system's description.
     case failed(String)
@@ -55,10 +63,16 @@ public protocol ServerMounting: Sendable {
 }
 
 public struct NetFSServerMounter: ServerMounting {
-    public init() {}
+    /// Whether an AFP address is handed to the system like any other, or refused without reaching anything.
+    let connectsToAFP: Bool
+
+    /// `connectsToAFP` is what this macOS can do unless said otherwise.
+    public init(connectsToAFP: Bool = ServerAddress.systemConnectsToAFP) {
+        self.connectsToAFP = connectsToAFP
+    }
 
     public func mount(_ url: URL) async -> Result<[URL], ServerMountError> {
-        if url.scheme?.lowercased() == "afp" { return .failure(.notSupported) }
+        if url.scheme?.lowercased() == "afp", !connectsToAFP { return .failure(.notSupported) }
         let queue = DispatchQueue(label: "com.jacknaimer.explorer.netfs")
         return await withCheckedContinuation { continuation in
             // macOS's own sign-in window may be shown; the share is mounted under /Volumes as Finder mounts it.
