@@ -469,6 +469,10 @@ public protocol WindowPresenting {
     func order(_ window: NSWindow, below other: Int)
     /// Puts one of Explorer's windows behind every other window.
     func orderBack(_ window: NSWindow)
+    /// Makes another app the active one (the app whose window stood right behind an Explorer window that
+    /// was closed). False when the system would not.
+    @discardableResult
+    func activate(processIdentifier: pid_t) -> Bool
 }
 
 extension WindowPresenting {
@@ -476,6 +480,9 @@ extension WindowPresenting {
     public var windowStack: [StackedWindow] { [] }
     public func order(_ window: NSWindow, below other: Int) { window.order(.below, relativeTo: other) }
     public func orderBack(_ window: NSWindow) { window.orderBack(nil) }
+    /// Nothing outside the live presenter activates another app.
+    @discardableResult
+    public func activate(processIdentifier: pid_t) -> Bool { false }
 }
 
 /// One ordinary window on screen, of any app: its number (the window server's, which is an NSWindow's
@@ -483,10 +490,13 @@ extension WindowPresenting {
 public struct StackedWindow: Equatable, Sendable {
     public var number: Int
     public var isExplorer: Bool
+    /// The process the window belongs to (0 when not known).
+    public var owner: pid_t
 
-    public init(number: Int, isExplorer: Bool) {
+    public init(number: Int, isExplorer: Bool, owner: pid_t = 0) {
         self.number = number
         self.isExplorer = isExplorer
+        self.owner = owner
     }
 
     /// The window server's list, front to back: ordinary windows only (layer 0; not the menu bar, the
@@ -497,7 +507,7 @@ public struct StackedWindow: Equatable, Sendable {
         return list.compactMap { info in
             guard (info[kCGWindowLayer as String] as? Int) == 0, let number = info[kCGWindowNumber as String] as? Int,
                   let owner = info[kCGWindowOwnerPID as String] as? Int else { return nil }
-            return StackedWindow(number: number, isExplorer: owner == me)
+            return StackedWindow(number: number, isExplorer: owner == me, owner: pid_t(owner))
         }
     }
 }
@@ -506,6 +516,12 @@ public struct ScreenWindowPresenter: WindowPresenting {
     public init() {}
 
     public var windowStack: [StackedWindow] { StackedWindow.onScreen() }
+
+    @discardableResult
+    public func activate(processIdentifier: pid_t) -> Bool {
+        guard let app = NSRunningApplication(processIdentifier: processIdentifier) else { return false }
+        return app.activate(from: .current, options: [])
+    }
 
     public func show(_ window: NSWindow) { window.makeKeyAndOrderFront(nil) }
 

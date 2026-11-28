@@ -15,9 +15,21 @@ public protocol HiddenPlaceable: NSWindow {
     var hiddenPlacement: HiddenPlacement? { get set }
 }
 
+/// One of the app's own windows or panels, which can be passed over when the keyboard goes to the next
+/// window (`FocusAfterClose`).
+public protocol PassableForKeyboard: NSWindow {
+    var passedOverForKeyboard: Bool { get set }
+}
+
 /// Base class of the app's windows.
-open class ExplorerWindow: NSWindow, HiddenPlaceable {
+open class ExplorerWindow: NSWindow, HiddenPlaceable, PassableForKeyboard {
     public var hiddenPlacement: HiddenPlacement?
+
+    /// While true the window cannot take the keyboard, so the system does not pick it (and bring it forward)
+    /// when another of the app's windows closes.
+    public var passedOverForKeyboard = false
+    open override var canBecomeKey: Bool { !passedOverForKeyboard && super.canBecomeKey }
+    open override var canBecomeMain: Bool { !passedOverForKeyboard && super.canBecomeMain }
 
     /// For pictures of the window (the README's): it is drawn as the window being worked in, in the app in
     /// front, with the title bar's buttons in colour and selections in the accent colour. A test process is
@@ -70,8 +82,12 @@ open class ExplorerWindow: NSWindow, HiddenPlaceable {
 }
 
 /// Base class of the app's panels (same test seam as `ExplorerWindow`).
-open class ExplorerPanel: NSPanel, HiddenPlaceable {
+open class ExplorerPanel: NSPanel, HiddenPlaceable, PassableForKeyboard {
     public var hiddenPlacement: HiddenPlacement?
+
+    public var passedOverForKeyboard = false
+    open override var canBecomeKey: Bool { !passedOverForKeyboard && super.canBecomeKey }
+    open override var canBecomeMain: Bool { !passedOverForKeyboard && super.canBecomeMain }
 
     open override func constrainFrameRect(_ frameRect: NSRect, to screen: NSScreen?) -> NSRect {
         hiddenPlacement == .offDisplay ? frameRect : super.constrainFrameRect(frameRect, to: screen)

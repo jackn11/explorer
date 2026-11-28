@@ -266,6 +266,9 @@ final class RecordingWindows: WindowPresenting {
     func order(_ window: NSWindow, below other: Int) { orders.append((window.windowNumber, other)) }
     private(set) var sentBack: [Int] = []
     func orderBack(_ window: NSWindow) { sentBack.append(window.windowNumber) }
+    /// The apps the app asked to make active (by process), instead of making them active.
+    private(set) var activated: [pid_t] = []
+    func activate(processIdentifier: pid_t) -> Bool { activated.append(processIdentifier); return true }
     private(set) var shown: [NSWindow] = []
     private(set) var tabs: [(window: NSWindow, of: NSWindow)] = []
     private(set) var asked: [NSAlert] = []

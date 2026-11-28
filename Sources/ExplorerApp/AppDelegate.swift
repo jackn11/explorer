@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private(set) var session: SessionStore?
     /// Puts the other windows back where they were when a launch opens a new one.
     private(set) var stacking: WindowStackKeeper?
+    private(set) var closing: FocusAfterClose?
     /// Folders and files other apps handed over that are still being looked at.
     private var opening: [Task<Void, Never>] = []
     /// Ends when the windows of the launch are open (the restored session, or the first window).
@@ -51,8 +52,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         let services = makeServices()
         self.services = services
         stacking = WindowStackKeeper(windows: services.windows)
+        closing = FocusAfterClose(windows: services.windows)
         // The real app only (tests keep their windows to themselves).
-        if services.savesInterfaceState { stacking?.start() }
+        if services.savesInterfaceState {
+            stacking?.start()
+            closing?.start()
+        }
         let windows = WindowManager(services: services, places: places)
         // Where a search that starts in a folder looks: Finder's "When performing a search" setting.
         windows.initialSearchScope = initialSearchScope()
