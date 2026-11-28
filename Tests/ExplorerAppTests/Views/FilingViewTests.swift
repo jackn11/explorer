@@ -232,6 +232,23 @@ extension UITests {
             #expect(page.bannerLabel.stringValue == "Suggest Places needs credit or a key first." && !page.banner.isHidden)
         }
 
+        @Test func thePageOpensOnToReviewEvenWithNothingToReviewAndChangesInHistory() async throws {
+            let (world, page, scratch, records) = try setUp()
+            // A change is on record and nothing waits to be reviewed.
+            let file = scratch.makeFile("Downloads/a.pdf")
+            _ = await world.operations.file([.init(item: file, kind: .move(into: scratch.url.appendingPathComponent("Documents/Bills"), name: nil))])
+            // The record is written just after the change is told.
+            var waited = 0
+            while await records.changes.all().isEmpty, waited < 200 {
+                try await Task.sleep(for: .milliseconds(10))
+                waited += 1
+            }
+            await show(page)
+            #expect(!page.records.isEmpty && page.proposals.isEmpty)
+            #expect(page.mode == .review && page.modeControl.selectedSegment == 0)
+            #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview && !page.messageLabel.isHidden)
+        }
+
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {
             let (world, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")

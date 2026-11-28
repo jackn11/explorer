@@ -474,8 +474,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 // one) is the user's to tick.
                 if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
             }
-            // A page with nothing to review opens on History.
-            if waiting.isEmpty, self.mode == .review, !changes.isEmpty, self.lastFiling == nil { self.setMode(.history) }
             self.rebuildRows()
             self.render()
         }
