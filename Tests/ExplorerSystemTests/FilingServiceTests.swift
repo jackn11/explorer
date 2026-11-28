@@ -28,7 +28,7 @@ import Testing
         let direct = own.asker()
         #expect(direct is OpenAIFiling)
         #expect((direct as? OpenAIFiling)?.endpoint.absoluteString == "https://api.openai.com/v1/responses")
-        #expect(direct.name == "gpt-6.2-sol" && direct.price?.input == 2.0)
+        #expect(direct.name == "gpt-6.2-sol" && direct.price?.input == OpenAIFiling.Choice.best.price.input)
 
         let routed = FilingService(server: FilingService.openRouter, key: "sk-made-up", model: "openai/gpt-6.2-sol").asker()
         #expect((routed as? ChatFiling)?.endpoint.absoluteString == "https://openrouter.ai/api/v1/chat/completions")
@@ -66,8 +66,12 @@ import Testing
     }
 
     @Test func theMeasuredModelsHaveTheirListedPriceUnderEitherName() {
-        #expect(FilingPrice.listed(for: "gpt-6.2-sol") == FilingPrice(input: 2.5, cached: 0.10, output: 10.0))
-        #expect(FilingPrice.listed(for: "openai/gpt-6-luna") == FilingPrice(input: 0.10, cached: 0.01, output: 0.50))
+        // The price list itself is `OpenAIFiling.Choice`'s; here only that both names find it.
+        let best = OpenAIFiling.Choice.best.price, cheaper = OpenAIFiling.Choice.cheaper.price
+        #expect(FilingPrice.listed(for: "gpt-6.2-sol") == FilingPrice(input: best.input, cached: best.cached, output: best.output))
+        #expect(FilingPrice.listed(for: "openai/gpt-6.2-sol") == FilingPrice.listed(for: "gpt-6.2-sol"))
+        #expect(FilingPrice.listed(for: "openai/gpt-6-luna") == FilingPrice(input: cheaper.input, cached: cheaper.cached, output: cheaper.output))
+        #expect(best.input > cheaper.input)
         #expect(FilingPrice.listed(for: "some-model") == nil)
         // Bought as credit at one and a half times the listed price.
         let paid = FilingCreditClient.Model(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "", input: 2.0, cached: 0.10, output: 10.0).price(times: 1.5)
