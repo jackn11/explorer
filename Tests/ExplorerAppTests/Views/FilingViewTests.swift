@@ -161,5 +161,100 @@ extension UITests {
             let shown = SidebarViewController.withFiling(snapshot, shown: true)
             #expect(shown.sections[0].items.map(\.title) == ["Recents", "Filing"])
         }
+    
+        /// A model that answers every request with the same list, and counts the requests.
+        nonisolated final class PageModel: FilingModel, @unchecked Sendable {
+            let name = "gpt-6.2-sol"
+            let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+            let files: [[String: String]]
+            var asked = 0
+            init(_ files: [[String: String]]) { self.files = files }
+            func answer(_ request: String, schema: Data) async throws -> FilingReply {
+                asked += 1
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+                return FilingReply(text: text, model: name, inputTokens: 20_000, cachedTokens: 0, outputTokens: 2_000)
+            }
+        }
+
+        private func asking(_ scratch: BrowserScratch, model: PageModel, key: String?) -> FilingRecords {
+            var records = FilingRecords.inMemory()
+            records.asking = FilingAsking(home: scratch.url, reading: .bytes, runs: FilingRunStore(folder: scratch.url.appendingPathComponent("Library/Runs")),
+                                          setup: .inMemory(key: key), model: { _, _ in model })
+            return records
+        }
+
+        @Test func suggestPlacesAsksTheModelAndItsSuggestionsWaitInToReview() async throws {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            let bills = try scratch.makeFolder("Documents/Bills")
+            scratch.makeFile("Documents/Bills/Gas bill.pdf", contents: "Gas bill for October")
+            scratch.makeFile("Downloads/Water bill.pdf", contents: "Water bill for November")
+            scratch.makeFile("Downloads/jottings.txt", contents: "some jottings")
+            let model = PageModel([["file": "Downloads/Water bill.pdf", "action": "move", "to": "Documents/Bills", "reason": "A household bill"],
+                                   ["file": "Downloads/jottings.txt", "action": "leave", "to": "", "reason": "Unclear"]])
+            world.services.useFiling(asking(scratch, model: model, key: "sk-test"))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            await show(page)
+            #expect(!page.suggestButton.isHidden && page.suggestButton.isEnabled)
+            #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReviewAsk)
+
+            page.startSuggesting()
+            #expect(!page.progressBar.isHidden && !page.stopButton.isHidden && !page.suggestButton.isEnabled)
+            await page.suggesting?.value
+            #expect(model.asked == 1)
+            #expect(page.proposals.count == 2)
+            let bill = try #require(page.proposals.first { $0.action == .move })
+            #expect(bill.to == bills.standardized.path && bill.by == "gpt-6.2-sol")
+            #expect(page.ticked == [bill.id])
+            #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 1 of 2 loose files; 1 best left where it is. gpt-6.2-sol"))
+            #expect(page.bannerAction == .showRecord && !page.banner.isHidden)
+            #expect(page.bannerUndo.title == "Show Record" && page.bannerUndo.isEnabled)
+            let file = try #require(page.lastRunFile)
+            #expect(FileManager.default.fileExists(atPath: file.path))
+            #expect(page.progressBar.isHidden && page.stopButton.isHidden && page.suggestButton.isEnabled)
+            // Nothing moved.
+            #expect(names(in: scratch.url.appendingPathComponent("Downloads")) == ["Water bill.pdf", "jottings.txt"])
+        }
+
+        @Test func withoutAKeyNothingIsAsked() async throws {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            scratch.makeFile("Downloads/a.pdf")
+            let model = PageModel([])
+            world.services.useFiling(asking(scratch, model: model, key: nil))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.startSuggesting()
+            #expect(page.suggesting == nil && model.asked == 0)
+            #expect(page.bannerLabel.stringValue == "Suggest Places needs an OpenAI key." && !page.banner.isHidden)
+        }
+
+        @Test func theSheetAsksForAKeyOnlyWhenNoneIsKept() throws {
+            let sheet = FilingAskSheet(choice: .cheaper, hasKey: false, looseCount: 3)
+            sheet.loadViewIfNeeded()
+            #expect(!sheet.suggestButton.isEnabled)
+            #expect(sheet.modelPopup.indexOfSelectedItem == 1)
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.keyField.stringValue = "  sk-new  "
+            sheet.keyChanged(nil)
+            #expect(sheet.suggestButton.isEnabled)
+            sheet.confirm(nil)
+            #expect(answer?.key == "sk-new" && answer?.choice == .cheaper)
+
+            let kept = FilingAskSheet(choice: .best, hasKey: true, looseCount: 3)
+            kept.loadViewIfNeeded()
+            #expect(kept.suggestButton.isEnabled)
+            kept.onDone = { answer = $0 }
+            kept.confirm(nil)
+            #expect(answer?.key == nil && answer?.choice == .best)
+
+            let none = FilingAskSheet(choice: .best, hasKey: true, looseCount: 0)
+            none.loadViewIfNeeded()
+            #expect(!none.suggestButton.isEnabled)
+        }
     }
 }

@@ -24,6 +24,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     enum Wording {
         static let noRecords = "Filing isn’t set up in this copy of Explorer."
         static let nothingToReview = "Nothing to review. When something proposes where your files belong, its suggestions wait here, and nothing moves until you file them."
+        static let nothingToReviewAsk = "Nothing to review. Suggest Places looks at the loose files in Downloads and on the Desktop and suggests where each belongs among your folders. Nothing moves until you file the suggestions."
         static let noHistory = "No changes yet. Every move, rename and Move to Trash Explorer makes is written down here, with where the item is now."
         static let nothingFound = "Nothing matches."
         static let declineNote = "Unticked suggestions are not made again."
@@ -35,7 +36,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     public var sort = SortRule(key: .name)
     public var showsHidden = false
 
-    private let services: AppServices
+    let services: AppServices
     private(set) var mode: Mode = .review
 
     // The page's parts.
@@ -58,6 +59,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let showButton = NSButton(title: "Show", target: nil, action: nil)
     let putBackButton = NSButton(title: "Put Back", target: nil, action: nil)
     let undoFilingButton = NSButton(title: "Undo Whole Filing", target: nil, action: nil)
+    // Asking a model.
+    let suggestButton = NSButton(title: "Suggest Places…", target: nil, action: nil)
+    let progressBar = NSProgressIndicator()
+    let stopButton = NSButton(title: "Stop", target: nil, action: nil)
 
     // To Review.
     private(set) var proposals: [Proposal] = []
@@ -78,7 +83,16 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private(set) var historyRows: [HistoryRow] = []
 
     /// The last filing done from this page, for the banner's Undo.
-    private(set) var lastFiling: (run: String, stepName: String)?
+    var lastFiling: (run: String, stepName: String)?
+    /// What the banner's button does: undo the last filing, or show the record of the last run of the assistant.
+    enum BannerAction { case undo, showRecord, none }
+    var bannerAction = BannerAction.undo
+    /// The record of the last run of the assistant from this page.
+    var lastRunFile: URL?
+    /// The run of the assistant under way, what it is doing, and the work it runs off the main thread.
+    var suggesting: Task<Void, Never>?
+    var suggestingWork: Task<FilingRun?, Never>?
+    var suggestingLine = ""
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
     private(set) var working: Task<Void, Never>?
@@ -151,7 +165,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         bannerUndo.bezelStyle = .push
         bannerUndo.controlSize = .small
         bannerUndo.target = self
-        bannerUndo.action = #selector(undoLastFiling(_:))
+        bannerUndo.action = #selector(bannerClicked(_:))
         for view in [bannerLabel, bannerUndo] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             banner.addSubview(view)
@@ -237,7 +251,21 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             bottomBar.heightAnchor.constraint(equalToConstant: 52),
         ])
 
-        for view in [modeControl, searchField, infoLabel, banner, reviewScroll, historyScroll, messageLabel, bottomBar] as [NSView] {
+        suggestButton.bezelStyle = .push
+        suggestButton.target = self
+        suggestButton.action = #selector(suggestClicked(_:))
+        suggestButton.toolTip = "Ask a model where the loose files in Downloads and on the Desktop belong"
+        progressBar.style = .bar
+        progressBar.controlSize = .small
+        progressBar.isIndeterminate = true
+        progressBar.isHidden = true
+        stopButton.bezelStyle = .push
+        stopButton.controlSize = .small
+        stopButton.target = self
+        stopButton.action = #selector(stopSuggesting(_:))
+        stopButton.isHidden = true
+        for view in [modeControl, searchField, suggestButton, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll,
+                     messageLabel, bottomBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -250,10 +278,17 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             searchField.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
             searchField.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             searchField.widthAnchor.constraint(equalToConstant: 220),
-            searchField.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
+            suggestButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+            suggestButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -10),
+            suggestButton.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
+            progressBar.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 10),
+            progressBar.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
+            progressBar.widthAnchor.constraint(equalToConstant: 140),
+            stopButton.leadingAnchor.constraint(equalTo: progressBar.trailingAnchor, constant: 8),
+            stopButton.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
             infoLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             infoLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: 2),
-            infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.trailingAnchor),
+            infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.trailingAnchor, constant: -170),
             banner.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8),
             banner.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             banner.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
@@ -481,7 +516,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     // MARK: Showing it
 
-    private func render() {
+    func render() {
         guard isViewLoaded else { return }
         let hasRecords = services.filing != nil
         modeControl.isEnabled = hasRecords
@@ -493,7 +528,15 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         reviewTable.reloadData()
         historyTable.reloadData()
 
-        // The line under the switch.
+        // The line under the switch: what the assistant is doing while it runs.
+        let canAsk = services.filing?.asking != nil
+        suggestButton.isHidden = !canAsk
+        suggestButton.isEnabled = suggesting == nil
+        progressBar.isHidden = suggesting == nil
+        stopButton.isHidden = suggesting == nil
+        if suggesting != nil {
+            infoLabel.stringValue = suggestingLine
+        } else {
         switch mode {
         case .review:
             let by = Set(proposals.map(\.by)).sorted()
@@ -509,6 +552,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         case .history:
             infoLabel.stringValue = records.isEmpty ? "" : "\(records.count) change\(records.count == 1 ? "" : "s") · Put Back works for one change or a whole filing, also after a restart"
         }
+        }
 
         // The message where the list would be.
         let empty = mode == .review ? reviewRows.isEmpty : historyRows.isEmpty
@@ -523,19 +567,38 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         } else if !searchField.stringValue.isEmpty {
             messageLabel.stringValue = Wording.nothingFound
         } else {
-            messageLabel.stringValue = mode == .review ? Wording.nothingToReview : Wording.noHistory
+            messageLabel.stringValue = mode == .review ? (canAsk ? Wording.nothingToReviewAsk : Wording.nothingToReview) : Wording.noHistory
         }
         renderBanner()
         renderFoot()
         delegate?.contentSummaryDidChange(self)
     }
 
-    private func renderBanner() {
-        let shown = lastFiling != nil && !bannerLabel.stringValue.isEmpty
+    func renderBanner() {
+        let shown = !bannerLabel.stringValue.isEmpty && (bannerAction != .undo || lastFiling != nil)
         banner.isHidden = !shown
         scrollTopWithoutBanner?.isActive = !shown
         scrollTopWithBanner?.isActive = shown
-        bannerUndo.isEnabled = canUndoLastFiling
+        switch bannerAction {
+        case .undo:
+            bannerUndo.title = "Undo"
+            bannerUndo.isHidden = false
+            bannerUndo.isEnabled = canUndoLastFiling
+        case .showRecord:
+            bannerUndo.title = "Show Record"
+            bannerUndo.isHidden = lastRunFile == nil
+            bannerUndo.isEnabled = lastRunFile != nil
+        case .none:
+            bannerUndo.isHidden = true
+        }
+    }
+
+    @objc func bannerClicked(_ sender: Any?) {
+        switch bannerAction {
+        case .undo: undoLastFiling(sender)
+        case .showRecord: showRunRecord(sender)
+        case .none: break
+        }
     }
 
     var canUndoLastFiling: Bool {
@@ -1017,6 +1080,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             await filing.proposals.decide(left, .filed)
             let undoName = self.services.operations.undoManager.undoActionName
             self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
+            self.bannerAction = .undo
             var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
             if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
             if !result.skipped.isEmpty { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(result.skipped[0].sentence)" }

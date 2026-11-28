@@ -52,7 +52,11 @@ extension UITests {
             world.services.tagColors = tagColors
             world.services.components = LiveComponents(sidebarContent: sidebar, volumes: volumes, home: root)
             let trashFolder = world.trash.folder
-            let records = FilingRecords(changes: ChangeLog(), proposals: ProposalStore(), trashFolders: { [trashFolder] })
+            // Suggest Places asks a stand-in that takes two seconds and answers for the files written below.
+            let model = PictureModel()
+            let asking = FilingAsking(home: root, reading: .bytes, runs: FilingRunStore(folder: root.appendingPathComponent("Library/Filing Runs")),
+                                      setup: .inMemory(key: "sk-picture"), model: { _, _ in model })
+            let records = FilingRecords(changes: ChangeLog(), proposals: ProposalStore(), trashFolders: { [trashFolder] }, asking: asking)
             world.services.useFiling(records)
 
             func file(_ name: String) -> URL { downloads.appendingPathComponent(name) }
@@ -108,6 +112,49 @@ extension UITests {
             page.reload()
             await page.loading?.value
             try await take("filing-3-history")
+
+            // Suggest Places: the sheet, as the page shows it.
+            let sheet = FilingAskSheet(choice: .best, hasKey: false, looseCount: 5)
+            sheet.loadViewIfNeeded()
+            let sheetWindow = ExplorerWindow(contentRect: NSRect(origin: .zero, size: sheet.view.fittingSize), styleMask: [.titled, .fullSizeContentView],
+                                             backing: .buffered, defer: false)
+            sheetWindow.contentViewController = sheet
+            sheetWindow.titleVisibility = .hidden
+            sheetWindow.titlebarAppearsTransparent = true
+            sheetWindow.appearance = NSAppearance(named: .aqua)
+            try HiddenWindows.show(sheetWindow, .belowDesktop)
+            await HiddenWindows.settle(1)
+            try HiddenWindows.checkNothingVisible()
+            try HiddenWindows.saveSnapshot(sheetWindow, named: "filing-4-sheet")
+            sheetWindow.orderOut(nil)
+
+            // New loose files, then the page while it asks, and after.
+            for (name, text) in [("Electricity bill October.pdf", "Electricity bill for October"), ("Hotel Lisbon booking.pdf", "Hotel booking, Lisbon"),
+                                 ("Pasta Sauce copy.txt", "tomatoes, garlic")] {
+                try text.write(to: downloads.appendingPathComponent(name), atomically: true, encoding: .utf8)
+            }
+            page.startSuggesting()
+            await HiddenWindows.settle(1)
+            try await take("filing-5-asking")
+            await page.suggesting?.value
+            try await take("filing-6-suggested")
+        }
+    }
+
+    /// A model for the pictures: two seconds, then where the files written for them go.
+    nonisolated final class PictureModel: FilingModel, @unchecked Sendable {
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            try await Task.sleep(for: .seconds(2))
+            let files: [[String: String]] = [
+                ["file": "Downloads/Electricity bill October.pdf", "action": "move", "to": "Documents/Bills", "reason": "A household bill, like the others"],
+                ["file": "Downloads/Hotel Lisbon booking.pdf", "action": "move", "to": "Documents/Travel/Lisbon", "reason": "Booking for the Lisbon trip"],
+                ["file": "Downloads/Pasta Sauce copy.txt", "action": "trash", "to": "", "reason": "A copy of Recipes/Pasta Sauce.txt"],
+                ["file": "Downloads/scan0042.pdf", "action": "leave", "to": "", "reason": "Nothing readable in it"],
+            ]
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+            return FilingReply(text: text, model: name, inputTokens: 21_400, cachedTokens: 0, outputTokens: 1_900)
         }
     }
 }
