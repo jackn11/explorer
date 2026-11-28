@@ -5,10 +5,11 @@ import Testing
 @testable import ExplorerApp
 
 extension UITests {
-    /// The pictures in the README: Explorer's real window in each view and on the Semantic Search page, over a
-    /// folder of made-up files with a made-up sidebar, so that nothing of whoever runs it is shown. The windows
-    /// stand behind the desktop picture, as every picture test's do, and are drawn as the window in front
-    /// (`ExplorerWindow.drawAsFocusedWindow`) without taking the keyboard.
+    /// Pictures of Explorer's real window in each view and on the Semantic Search page, over a folder of
+    /// made-up files with a made-up sidebar, so that nothing of whoever runs it is shown. The README shows two
+    /// of them, the column view and Semantic Search: `scripts/readme-pictures.sh` puts those in `docs/images`.
+    /// The windows stand behind the desktop picture, as every picture test's do, and are drawn as the window
+    /// in front (`ExplorerWindow.drawAsFocusedWindow`) without taking the keyboard.
     ///
     /// Runs only when the pictures folder is named `readme-pictures` (`scripts/readme-pictures.sh`). The
     /// made-up files are written to `/Users/Shared/Explorer Demo`, so that the path the window shows reads
