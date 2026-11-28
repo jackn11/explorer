@@ -247,18 +247,93 @@ extension UITests {
             #expect(!page.records.isEmpty && page.proposals.isEmpty)
             #expect(page.mode == .review && page.modeControl.selectedSegment == 0)
             #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview && !page.messageLabel.isHidden)
-            // Nothing to file: the bar at the foot, and the line along its top, are not there.
+            // Nothing to file: the bar at the foot, and the line along its top, are not there; nor are History's
+            // buttons, which belong to its tab.
             #expect(page.bottomBar.isHidden)
-            // History has a change to act on: there the bar is.
+            #expect(page.showButton.isHidden && page.putBackButton.isHidden && page.undoFilingButton.isHidden)
+            // History never has a bar at its foot: its buttons are in the row at the top, beside the switch, and
+            // wait for a change to be selected.
             page.setMode(.history)
             page.render()
-            #expect(!page.bottomBar.isHidden)
-            // With a suggestion waiting, To Review has it too.
+            #expect(page.bottomBar.isHidden)
+            #expect(!page.showButton.isHidden && !page.putBackButton.isHidden && !page.undoFilingButton.isHidden)
+            #expect(!page.showButton.isEnabled && !page.putBackButton.isEnabled && !page.undoFilingButton.isEnabled)
+            #expect(page.fileButton.superview === page.bottomBar && page.actionRow.views.contains(page.showButton))
+            #expect(page.suggestButton.isHidden && page.optionsButton.isHidden)
+            #expect(page.infoLabel.stringValue.hasPrefix("1 change · Put Back works"))
+            page.historyTable.selectRowIndexes([1], byExtendingSelection: false)
+            #expect(page.infoLabel.stringValue == "1 change · 1 selected")
+            #expect(page.showButton.isEnabled && page.putBackButton.isEnabled && page.undoFilingButton.isEnabled)
+            // With a suggestion waiting, To Review has the bar for filing it, and none of History's buttons.
             let other = scratch.makeFile("Downloads/b.pdf")
             await records.proposals.add([Proposal(by: "test model", item: other, action: .move, to: scratch.url.appendingPathComponent("Documents/Bills"), reason: "a bill")])
             page.setMode(.review)
             await show(page)
             #expect(!page.bottomBar.isHidden && page.fileButton.title == "File 1 Item")
+            #expect(page.showButton.isHidden && page.putBackButton.isHidden && page.undoFilingButton.isHidden)
+        }
+
+        /// What of the row's right-hand end is laid out in a page of that width, from the left.
+        private func row(of page: FilingViewController, width: CGFloat) -> [String] {
+            page.view.frame = NSRect(x: 0, y: 0, width: width, height: 500)
+            page.view.layoutSubtreeIfNeeded()
+            let names: [(NSView, String)] = [(page.showButton, "Show"), (page.putBackButton, "Put Back"), (page.undoFilingButton, "Undo Whole Filing"),
+                                             (page.suggestButton, "Suggest Places"), (page.optionsButton, "options"), (page.searchField, "Filter")]
+            let shown = names.filter { !$0.0.isHidden && $0.0.superview != nil && !page.actionRow.detachedViews.contains($0.0) }
+            // What is laid out is whole: inside the row, which begins after the switch and ends 16 points from the
+            // page's edge.
+            #expect(shown.allSatisfy { $0.0.frame.minX >= 0 && $0.0.frame.maxX <= page.actionRow.bounds.width + 0.5 })
+            #expect(page.actionRow.frame.minX == page.modeControl.frame.maxX + 12)
+            #expect(width < 230 || page.actionRow.frame.maxX == width - 16)
+            return shown.sorted { $0.0.frame.minX < $1.0.frame.minX }.map(\.1)
+        }
+
+        @Test func theTopRowShowsEachTabsOwnButtonsAndGivesWayInANarrowPage() async throws {
+            // A page that can ask a model (so Suggest Places is there), with one change on record.
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            try scratch.makeFolder("Documents/Bills")
+            let records = asking(scratch, model: PageModel([]), key: "sk-test")
+            world.services.useFiling(records)
+            let file = scratch.makeFile("Downloads/a.pdf")
+            _ = await world.operations.file([.init(item: file, kind: .move(into: scratch.url.appendingPathComponent("Documents/Bills"), name: nil))])
+            var waited = 0
+            while await records.changes.all().isEmpty, waited < 200 {
+                try await Task.sleep(for: .milliseconds(10))
+                waited += 1
+            }
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            await show(page)
+            #expect(!page.records.isEmpty)
+            // A page with room: To Review has Suggest Places, its options and the filter; History its three buttons
+            // and the filter. Nothing lies over the switch, and the row ends 16 points from the page's edge.
+            #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
+            #expect(page.searchField.frame.width == 220 && page.actionRow.frame.maxX == 884)
+            page.setMode(.history)
+            page.render()
+            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(page.searchField.frame.width == 220)
+            // Narrower: the filter narrows first, and no button's title is cut short.
+            let widths = [page.showButton, page.putBackButton, page.undoFilingButton].map(\.frame.width)
+            let needed = page.modeControl.frame.maxX + 12 + widths.reduce(0, +) + 16 + 10 + 16
+            #expect(row(of: page, width: needed + 150) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(abs(page.searchField.frame.width - 150) < 1)
+            #expect([page.showButton, page.putBackButton, page.undoFilingButton].map(\.frame.width) == widths)
+            // Too narrow for a filter worth the name: the filter goes, the buttons stay whole.
+            #expect(row(of: page, width: needed + 60) == ["Show", "Put Back", "Undo Whole Filing"])
+            // Narrower still: Show goes (double-click and the right-click menu show the item), then the rest, Put
+            // Back last.
+            #expect(row(of: page, width: needed - 20) == ["Put Back", "Undo Whole Filing"])
+            #expect(row(of: page, width: page.modeControl.frame.maxX + 12 + widths[1] + 16 + 10) == ["Put Back"])
+            #expect(row(of: page, width: 200) == [])
+            // Room again: everything is back.
+            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            page.setMode(.review)
+            page.render()
+            #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
+            #expect(row(of: page, width: page.modeControl.frame.maxX + 12 + page.suggestButton.frame.width + 16 + 10) == ["Suggest Places"])
         }
 
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {

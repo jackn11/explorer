@@ -41,6 +41,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     // The page's parts.
     let modeControl = NSSegmentedControl(labels: ["To Review", "History"], trackingMode: .selectOne, target: nil, action: nil)
+    /// The right-hand end of the top row: the shown tab's own buttons, then the filter. A stack, so that a button
+    /// that is hidden takes no room, and so that a page too narrow for the row drops the filter and then the buttons
+    /// (each is in the right-click menu too) rather than drawing them over the switch.
+    let actionRow = NSStackView()
     let searchField = NSSearchField()
     let infoLabel = NSTextField(labelWithString: "")
     let banner = NSView()
@@ -65,6 +69,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let optionsButton = NSButton(title: "", target: nil, action: nil)
     let progressBar = NSProgressIndicator()
     let stopButton = NSButton(title: "Stop", target: nil, action: nil)
+    /// Keeps the line under the switch short enough for the progress bar and Stop beside it, while they show.
+    private var progressRoom: NSLayoutConstraint?
 
     // To Review.
     private(set) var proposals: [Proposal] = []
@@ -174,6 +180,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         banner.isHidden = true
         bannerLabel.font = .systemFont(ofSize: 12, weight: .medium)
         bannerLabel.lineBreakMode = .byTruncatingTail
+        bannerLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         bannerUndo.bezelStyle = .push
         bannerUndo.controlSize = .small
         bannerUndo.target = self
@@ -226,6 +233,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         footNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fileButton.keyEquivalent = ""
         fileButton.bezelColor = .controlAccentColor
+        showButton.toolTip = "Show the selected item where it is now"
+        putBackButton.toolTip = "Put the selected changes back where they were"
+        undoFilingButton.toolTip = "Put back everything the filing of the selected change did"
         for (button, action) in [(notNowButton, #selector(notNow(_:))), (fileButton, #selector(fileTicked(_:))),
                                  (showButton, #selector(showSelected(_:))), (putBackButton, #selector(putBackSelected(_:))),
                                  (undoFilingButton, #selector(undoSelectedFiling(_:)))] {
@@ -236,7 +246,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
         let separator = NSBox()
         separator.boxType = .separator
-        for view in [footLabel, footNote, notNowButton, fileButton, showButton, putBackButton, undoFilingButton, separator] as [NSView] {
+        // The bar at the foot is To Review's: what is ticked, and File. History's buttons are in the row at the top.
+        for view in [footLabel, footNote, notNowButton, fileButton, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bottomBar.addSubview(view)
         }
@@ -248,18 +259,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             footLabel.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 10),
             footNote.leadingAnchor.constraint(equalTo: footLabel.leadingAnchor),
             footNote.topAnchor.constraint(equalTo: footLabel.bottomAnchor, constant: 1),
-            footLabel.trailingAnchor.constraint(lessThanOrEqualTo: showButton.leadingAnchor, constant: -12),
+            footLabel.trailingAnchor.constraint(lessThanOrEqualTo: notNowButton.leadingAnchor, constant: -12),
             footNote.trailingAnchor.constraint(lessThanOrEqualTo: notNowButton.leadingAnchor, constant: -12),
             fileButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
             fileButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
             notNowButton.trailingAnchor.constraint(equalTo: fileButton.leadingAnchor, constant: -8),
             notNowButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
-            undoFilingButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
-            undoFilingButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
-            putBackButton.trailingAnchor.constraint(equalTo: undoFilingButton.leadingAnchor, constant: -8),
-            putBackButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
-            showButton.trailingAnchor.constraint(equalTo: putBackButton.leadingAnchor, constant: -8),
-            showButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
             bottomBar.heightAnchor.constraint(equalToConstant: 52),
         ])
 
@@ -283,25 +288,55 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         stopButton.target = self
         stopButton.action = #selector(stopSuggesting(_:))
         stopButton.isHidden = true
-        for view in [modeControl, searchField, suggestButton, optionsButton, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll,
-                     messageLabel, bottomBar] as [NSView] {
+        // The top row's right-hand end. History's buttons are where To Review has Suggest Places: each tab shows
+        // only its own, and what is hidden takes no room.
+        actionRow.orientation = .horizontal
+        actionRow.alignment = .centerY
+        actionRow.spacing = 8
+        for view in [showButton, putBackButton, undoFilingButton, suggestButton, optionsButton, searchField] as [NSView] {
+            actionRow.addView(view, in: .trailing)
+        }
+        actionRow.setCustomSpacing(10, after: undoFilingButton)
+        actionRow.setCustomSpacing(6, after: suggestButton)
+        actionRow.setCustomSpacing(10, after: optionsButton)
+        // In a narrow page the filter narrows first (its width is the weakest wish here), and where that is not
+        // enough the row lets go of the filter, then of the buttons, the most used last. No title is cut short.
+        // Both priorities are below a window's hold on its own size (500) and a divider being dragged (490): above
+        // them the row would keep the window from narrowing instead of giving way.
+        let searchFieldWidth = searchField.widthAnchor.constraint(equalToConstant: 220)
+        searchFieldWidth.priority = NSLayoutConstraint.Priority(300)
+        actionRow.setClippingResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
+        for (view, stays) in [(suggestButton, 890), (putBackButton, 880), (optionsButton, 870), (undoFilingButton, 860), (showButton, 850),
+                              (searchField, 800)] as [(NSView, Float)] {
+            actionRow.setVisibilityPriority(NSStackView.VisibilityPriority(stays), for: view)
+        }
+        for button in [showButton, putBackButton, undoFilingButton, suggestButton, optionsButton] {
+            button.setContentCompressionResistancePriority(.required, for: .horizontal)
+        }
+        for view in [modeControl, actionRow, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll, messageLabel,
+                     bottomBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
         let safe = root.safeAreaLayoutGuide
+        // Stronger than the line's wish to be shown whole, weaker than the window's hold on its size (a page too
+        // narrow for the bar and Stop cuts them off rather than widening the window).
+        let room = stopButton.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16)
+        room.priority = NSLayoutConstraint.Priority(480)
+        progressRoom = room
         let bannerShown = banner.heightAnchor.constraint(equalToConstant: 32)
         bannerShown.priority = .defaultLow
         NSLayoutConstraint.activate([
             modeControl.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
             modeControl.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
-            searchField.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
-            searchField.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
-            searchField.widthAnchor.constraint(equalToConstant: 220),
-            suggestButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
-            optionsButton.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
-            optionsButton.trailingAnchor.constraint(equalTo: searchField.leadingAnchor, constant: -10),
-            suggestButton.trailingAnchor.constraint(equalTo: optionsButton.leadingAnchor, constant: -6),
-            suggestButton.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
+            actionRow.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+            actionRow.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            // The row is as wide as the room beside the switch (its views keep to its trailing end): a stack takes
+            // back what it let go of only when it grows itself.
+            actionRow.leadingAnchor.constraint(equalTo: modeControl.trailingAnchor, constant: 12),
+            searchFieldWidth,
+            searchField.widthAnchor.constraint(greaterThanOrEqualToConstant: 110),
+            searchField.widthAnchor.constraint(lessThanOrEqualToConstant: 220),
             progressBar.leadingAnchor.constraint(equalTo: infoLabel.trailingAnchor, constant: 10),
             progressBar.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
             progressBar.widthAnchor.constraint(equalToConstant: 140),
@@ -309,7 +344,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             stopButton.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
             infoLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             infoLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: 2),
-            infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.trailingAnchor, constant: -170),
+            infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
             banner.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8),
             banner.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             banner.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
@@ -318,7 +353,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             reviewScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
             historyScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             historyScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            historyScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+            // History has no bar at its foot: its list runs to the foot of the page.
+            historyScroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
             historyScroll.topAnchor.constraint(equalTo: reviewScroll.topAnchor),
             messageLabel.centerXAnchor.constraint(equalTo: reviewScroll.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: reviewScroll.centerYAnchor, constant: -20),
@@ -565,11 +601,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
         // The line under the switch: what the assistant is doing while it runs.
         let canAsk = services.filing?.asking != nil
-        suggestButton.isHidden = !canAsk
-        optionsButton.isHidden = !canAsk
+        suggestButton.isHidden = !canAsk || mode != .review
+        optionsButton.isHidden = !canAsk || mode != .review
         suggestButton.isEnabled = suggesting == nil
         progressBar.isHidden = suggesting == nil
         stopButton.isHidden = suggesting == nil
+        progressRoom?.isActive = suggesting != nil
         if suggesting != nil {
             infoLabel.stringValue = suggestingLine
         } else {
@@ -586,7 +623,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 infoLabel.stringValue = parts.joined(separator: " · ")
             }
         case .history:
-            infoLabel.stringValue = records.isEmpty ? "" : "\(records.count) change\(records.count == 1 ? "" : "s") · Put Back works for one change or a whole filing, also after a restart"
+            infoLabel.stringValue = historyInfo
         }
         // What there is to say about the suggestions Explorer makes by itself (paused at the month's limit, a
         // large folder waiting).
@@ -653,11 +690,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What is ticked, and File; or what the selected changes allow.
     private func renderFoot() {
         let review = mode == .review
-        // With nothing to file and nothing in History there is nothing for the bar to hold: no bar, and no line
-        // across the page where its top would be.
-        bottomBar.isHidden = review ? proposals.isEmpty : records.isEmpty
+        // The bar at the foot is for filing what is ticked: only on To Review, and only with something to file
+        // (no bar, and no line across the page where its top would be, otherwise).
+        bottomBar.isHidden = !review || proposals.isEmpty
         for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
-        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { view.isHidden = review }
+        // History's buttons are in the top row, where To Review has Suggest Places; with no change on record there
+        // is nothing for them to do.
+        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { view.isHidden = review || records.isEmpty }
         if review {
             let chosen = tickedProposals()
             let newFolders = Set(chosen.compactMap { proposal -> String? in
@@ -681,12 +720,20 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             footNote.isHidden = proposals.isEmpty
         } else {
             let selected = selectedRecords()
-            footLabel.stringValue = selected.isEmpty ? "" : "\(selected.count) selected"
             showButton.isEnabled = selected.count == 1 && nowURL(of: selected[0]) != nil
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
             undoFilingButton.isEnabled = selected.count >= 1 && Set(selected.map(\.run)).count == 1 && working == nil
                 && records.contains { $0.run == selected[0].run && $0.cause == nil && canPutBack($0) }
         }
+    }
+
+    /// History's line under the switch: how many changes there are, and how many are selected (or what Put Back
+    /// does, while none is).
+    var historyInfo: String {
+        guard !records.isEmpty else { return "" }
+        let selected = selectedRecords().count
+        return "\(records.count) change\(records.count == 1 ? "" : "s") · "
+            + (selected > 0 ? "\(selected) selected" : "Put Back works for one change or a whole filing, also after a restart")
     }
 
     func tickedProposals() -> [Proposal] {
@@ -740,6 +787,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     public func tableViewSelectionDidChange(_ notification: Notification) {
         renderFoot()
+        // History's line under the switch says how many changes are selected.
+        if mode == .history, suggesting == nil {
+            infoLabel.stringValue = historyInfo
+            infoLabel.toolTip = historyInfo.isEmpty ? nil : historyInfo
+        }
         delegate?.contentSelectionDidChange(self)
         delegate?.contentSummaryDidChange(self)
     }

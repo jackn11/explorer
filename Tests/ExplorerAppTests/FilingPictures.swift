@@ -112,6 +112,22 @@ extension UITests {
             page.reload()
             await page.loading?.value
             try await take("filing-3-history")
+            // One change selected: its buttons, in the row at the top, wake up.
+            page.historyTable.selectRowIndexes([3], byExtendingSelection: false)
+            try await take("filing-3-history-selected")
+            // Narrower windows: the filter narrows, then goes, before any button does; then Show goes.
+            for (width, name) in [(880, "a-filter-narrowed"), (760, "b-no-filter"), (670, "c-no-show")] {
+                window.setContentSize(NSSize(width: width, height: 670))
+                try await take("filing-3-history-narrow-" + name)
+            }
+            page.setMode(.review)
+            page.render()
+            try await take("filing-3-review-narrow")
+            window.setContentSize(NSSize(width: 1100, height: 670))
+            page.setMode(.history)
+            page.render()
+            page.historyTable.deselectAll(nil)
+            try await take("filing-3-history-wide-again")
 
             // Suggest Places: the sheet in each of its states, as the page shows it.
             let offer = FilingCreditClient.Offer(
