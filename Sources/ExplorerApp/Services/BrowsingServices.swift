@@ -194,6 +194,9 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
     /// Reopen the windows and tabs that were open at the last quit. Off unless it is switched on in
     /// Explorer's Settings: Explorer starts with one new window.
     public var reopensWindows = false
+    /// Return (and Enter) open the selection instead of renaming it, as in Windows; F2 renames either way.
+    /// Off unless it is switched on in Explorer's Settings: Return renames, as in Finder.
+    public var returnOpens = false
     /// Finder's "Show warning before changing an extension".
     public var warnsBeforeChangingExtension = true
     /// Finder's "Show warning before emptying the Trash". Followed, never stored.
@@ -229,7 +232,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
             "iconTextSize": Double(iconTextSize), "columnWidth": Double(columnWidth),
             "columnShowsPreview": columnShowsPreview, "sidebarWidth": Double(sidebarWidth),
             "previewPaneWidth": Double(previewPaneWidth), "usesRelativeDates": usesRelativeDates,
-            Self.reopensWindowsKey: reopensWindows, "columnShowsThumbnails": columnShowsThumbnails,
+            Self.reopensWindowsKey: reopensWindows, "returnOpens": returnOpens, "columnShowsThumbnails": columnShowsThumbnails,
             "listShowsThumbnails": listShowsThumbnails, "iconShowsThumbnails": iconShowsThumbnails,
             "listCalculatesAllSizes": listCalculatesAllSizes, "columnResizesToFitNames": columnResizesToFitNames,
             "warnsBeforeChangingExtension": warnsBeforeChangingExtension,
@@ -272,6 +275,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
         bool("columnShowsPreview", \.columnShowsPreview)
         bool("usesRelativeDates", \.usesRelativeDates)
         bool(Self.reopensWindowsKey, \.reopensWindows)
+        bool("returnOpens", \.returnOpens)
         bool("columnShowsThumbnails", \.columnShowsThumbnails)
         bool("listShowsThumbnails", \.listShowsThumbnails)
         bool("listCalculatesAllSizes", \.listCalculatesAllSizes)

@@ -1487,6 +1487,28 @@ extension UITests {
             #expect(await HiddenWindows.waitUntil { controller.content.selectedItems.map(\.name) == [name] })
         }
 
+        /// With "Return opens the selected item" switched on in Settings (as in Windows): Return opens the
+        /// selected file with its app and no name editor opens; F2 renames, with the setting on or off.
+        @Test(arguments: [ViewStyle.list, .column]) func withReturnOpensReturnOpensTheItemAndF2Renames(style: ViewStyle) async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try Scratch()
+            let (controller, world, project) = try await openProject(style, scratch)
+            let window = try #require(controller.window)
+            world.services.settings.update { $0.returnOpens = true }
+            await select("notes.txt", in: project, controller)
+            try pressReturn(controller)
+            #expect(await HiddenWindows.waitUntil { world.workspace.opened.flatMap(\.urls).contains { $0.lastPathComponent == "notes.txt" } })
+            #expect(editorText(controller) == nil)
+            HiddenWindows.key("\u{F705}", keyCode: 120, in: window)
+            #expect(editorText(controller) == "notes.txt")
+            HiddenWindows.key("\u{1b}", keyCode: 53, in: window)
+            // Off again: F2 still renames, and Return does too.
+            world.services.settings.update { $0.returnOpens = false }
+            await select("notes.txt", in: project, controller)
+            HiddenWindows.key("\u{F705}", keyCode: 120, in: window)
+            #expect(editorText(controller) == "notes.txt")
+        }
+
         @Test(arguments: [ViewStyle.list, .column]) func returnRenamesTheSelectedItemInPlaceAndUndoGivesTheOldNameBack(style: ViewStyle) async throws {
             defer { HiddenWindows.closeAll() }
             let scratch = try Scratch()

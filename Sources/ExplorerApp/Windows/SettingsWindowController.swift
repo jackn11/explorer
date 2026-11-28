@@ -14,6 +14,7 @@ final class SettingsWindowController: NSObject {
     private(set) var window: ExplorerWindow?
     let reopensWindowsBox = NSButton(checkboxWithTitle: "Reopen windows from last time", target: nil, action: nil)
     let hiddenFilesBox = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
+    let returnOpensBox = NSButton(checkboxWithTitle: "Return opens the selected item (F2 renames), as in Windows", target: nil, action: nil)
     let sidebarBox = NSButton(checkboxWithTitle: "Let Explorer change Finder’s sidebar favourites", target: nil, action: nil)
     /// Explorer or Finder as the Mac's file viewer (asked once at the first launch, `FileViewerQuestion`).
     let fileViewerBox = NSButton(checkboxWithTitle: "Use Explorer as the default file viewer", target: nil, action: nil)
@@ -23,7 +24,7 @@ final class SettingsWindowController: NSObject {
         self.services = services
         super.init()
         fileViewerBox.toolTip = "Folders you open, and “Show in Finder” in other apps, go to Explorer. Folders follow from the next login."
-        for box in [reopensWindowsBox, hiddenFilesBox, sidebarBox, fileViewerBox] {
+        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox] {
             box.target = self
             box.action = #selector(boxChanged(_:))
         }
@@ -54,6 +55,7 @@ final class SettingsWindowController: NSObject {
         let settings = services.settings.current
         reopensWindowsBox.state = settings.reopensWindows ? .on : .off
         hiddenFilesBox.state = settings.showsHiddenFiles ? .on : .off
+        returnOpensBox.state = settings.returnOpens ? .on : .off
         // The yes given once to changing Finder's Favorites list; taking the tick away makes Explorer ask
         // again before the next change. Off where the list cannot be changed at all.
         sidebarBox.state = services.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true ? .on : .off
@@ -70,6 +72,8 @@ final class SettingsWindowController: NSObject {
             services.settings.update { $0.reopensWindows = on }
         } else if sender === hiddenFilesBox {
             services.settings.update { $0.showsHiddenFiles = on }
+        } else if sender === returnOpensBox {
+            services.settings.update { $0.returnOpens = on }
         } else if sender === fileViewerBox {
             if on { services.fileViewer.makeExplorer() } else { services.fileViewer.restoreFinder() }
             refresh()
@@ -91,7 +95,7 @@ final class SettingsWindowController: NSObject {
         note.textColor = .secondaryLabelColor
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.preferredMaxLayoutWidth = 420
-        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, sidebarBox, fileViewerBox, note])
+        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, note])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10
