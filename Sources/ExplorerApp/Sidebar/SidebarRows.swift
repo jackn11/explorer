@@ -109,6 +109,12 @@ nonisolated struct SidebarGlyphs: Sendable {
         add(.moviesDirectory, .userDomainMask, "film")
         add(.musicDirectory, .userDomainMask, "music.note")
         add(.picturesDirectory, .userDomainMask, "photo")
+        // The same folders of the home folder given, by their names: the same paths for the user's own home,
+        // and the right symbols for another (a made-up home for pictures, a test's).
+        for (name, symbol) in [("Desktop", "menubar.dock.rectangle"), ("Documents", "doc"), ("Downloads", "arrow.down.circle"),
+                               ("Movies", "film"), ("Music", "music.note"), ("Pictures", "photo")] {
+            symbols[home.appendingPathComponent(name, isDirectory: true).standardizedFileURL.path] = symbol
+        }
         symbols[home.standardizedFileURL.path] = "house"
         folderSymbols = symbols
     }

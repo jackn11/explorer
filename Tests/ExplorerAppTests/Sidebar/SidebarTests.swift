@@ -277,6 +277,11 @@ extension UITests {
             #expect(glyphs.glyph(for: Fixture.redRow) == SidebarGlyph("circle.fill", labelNumber: 6))
             #expect(glyphs.glyph(for: Fixture.workRow) == SidebarGlyph("circle"))
             #expect(glyphs.glyph(for: Fixture.allTagsRow) == SidebarGlyph("circlebadge.2"))
+            // The standard folders of the home folder given get their own symbols too (a made-up home's).
+            for (name, symbol) in [("Desktop", "menubar.dock.rectangle"), ("Documents", "doc"), ("Downloads", "arrow.down.circle")] {
+                let url = Fixture.home.appendingPathComponent(name, isDirectory: true)
+                #expect(glyphs.glyph(for: SidebarItem(id: "x", title: name, kind: .folder(url), url: url)) == SidebarGlyph(symbol))
+            }
             // The standard folders of the real home folder get their own symbols; the paths are asked from
             // the system, nothing is read.
             let real = SidebarGlyphs()

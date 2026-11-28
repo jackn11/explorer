@@ -10,10 +10,14 @@ import UniformTypeIdentifiers
 final class LiveComponents: BrowserComponentFactory {
     private let sidebarContent: any SidebarContentProviding
     private let volumes: VolumeMonitor
+    /// The home folder the sidebar knows the standard folders by (another one for pictures over made-up files).
+    private let home: URL
 
-    init(sidebarContent: any SidebarContentProviding, volumes: VolumeMonitor) {
+    init(sidebarContent: any SidebarContentProviding, volumes: VolumeMonitor,
+         home: URL = FileManager.default.homeDirectoryForCurrentUser) {
         self.sidebarContent = sidebarContent
         self.volumes = volumes
+        self.home = home
     }
 
     func makeContentView(_ style: ViewStyle, services: AppServices) -> any BrowserContentView {
@@ -26,7 +30,7 @@ final class LiveComponents: BrowserComponentFactory {
     }
 
     func makeSidebar(services: AppServices) -> any SidebarComponent {
-        SidebarViewController(content: sidebarContent, volumes: volumes, disks: DiskGrouping(), services: services)
+        SidebarViewController(content: sidebarContent, volumes: volumes, disks: DiskGrouping(), services: services, home: home)
     }
 
     func makePreview(services: AppServices) -> any PreviewComponent {

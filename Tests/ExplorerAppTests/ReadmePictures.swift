@@ -76,13 +76,14 @@ extension UITests {
             world.services.icons = SystemIcons()
             world.services.places = SidebarPlaces(content: sidebar, home: Self.root)
             world.services.tagColors = tagColors
-            world.services.components = LiveComponents(sidebarContent: sidebar, volumes: volumes)
+            world.services.components = LiveComponents(sidebarContent: sidebar, volumes: volumes, home: Self.root)
             world.services.semanticSearch = DemoSearch()
 
             let controller = BrowserWindowController(services: world.services, location: .folder(documents), places: SystemPlaces(home: Self.root))
             let window = try #require(controller.window as? ExplorerWindow)
             window.appearance = NSAppearance(named: .aqua)
-            window.setContentSize(NSSize(width: 1000, height: 580))
+            // Tall enough for the whole sidebar but the end of its tags, as in a window of that height.
+            window.setContentSize(NSSize(width: 1000, height: 840))
             try HiddenWindows.show(window, .belowDesktop)
             window.drawAsFocusedWindow()
 
@@ -148,7 +149,7 @@ extension UITests {
             controller.window?.close()
         }
 
-        /// Finder's sidebar as it is on a new Mac, over the made-up folders.
+        /// Finder's sidebar as it is on a new Mac, over the made-up folders, with a made-up user's home.
         static func sidebar() -> SidebarSnapshot {
             func folder(_ id: Int, _ title: String, _ url: URL) -> SidebarItem {
                 SidebarItem(id: "favorite:\(id)", title: title, kind: .folder(url), url: url)
@@ -166,10 +167,16 @@ extension UITests {
                     folder(4, "Downloads", root.appendingPathComponent("Downloads", isDirectory: true)),
                 ]),
                 SidebarSection(kind: .locations, title: "Locations", items: [
+                    SidebarItem(id: "location:icloud", title: "iCloud Drive", kind: .iCloudDrive),
+                    SidebarItem(id: "location:home", title: "alex", kind: .home, url: root),
                     SidebarItem(id: "volume:/", title: "Macintosh HD", kind: .volume(disk, ejectable: false), url: disk),
+                    SidebarItem(id: "location:airdrop", title: "AirDrop", kind: .airDrop),
                     SidebarItem(id: "location:network", title: "Network", kind: .network),
+                    SidebarItem(id: "location:trash", title: "Trash", kind: .trash),
                 ]),
-                // (No Tags section: a window of this height has no room for it.)
+                SidebarSection(kind: .tags, title: "Tags", items: tags.map {
+                    SidebarItem(id: "tag:\($0.name)", title: $0.name, kind: .tag(name: $0.name, colorIndex: $0.colorIndex))
+                } + [SidebarItem(id: "all-tags", title: "All Tags…", kind: .allTags)]),
             ])
         }
 
