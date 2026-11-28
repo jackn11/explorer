@@ -93,6 +93,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     var suggesting: Task<Void, Never>?
     var suggestingWork: Task<FilingRun?, Never>?
     var suggestingLine = ""
+    private var proposalsObserver: NSObjectProtocol?
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
     private(set) var working: Task<Void, Never>?
@@ -139,7 +140,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     // MARK: The view
 
     public override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
+        let root = FilingDropView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
+        // Files dropped anywhere on the page are asked about at once.
+        root.onDrop = { [weak self] urls in
+            guard let self, self.services.filing?.asking != nil, self.suggesting == nil else { return false }
+            self.suggest(for: urls)
+            return true
+        }
         modeControl.segmentStyle = .rounded
         modeControl.selectedSegment = 0
         modeControl.target = self
@@ -352,6 +359,15 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     public func show(_ location: Location, selecting urls: [URL]) {
         loadViewIfNeeded()
+        if proposalsObserver == nil, let store = services.filing?.proposals {
+            // Suggestions made in the background (`FilingAutopilot`) show as they arrive.
+            proposalsObserver = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: store, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated {
+                    guard let self, self.suggesting == nil, self.working == nil else { return }
+                    self.reload()
+                }
+            }
+        }
         self.location = .filing
         reload()
         delegate?.contentSummaryDidChange(self)
@@ -397,6 +413,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     public func close() {
         generation += 1
         loading?.cancel()
+        if let proposalsObserver { NotificationCenter.default.removeObserver(proposalsObserver) }
+        proposalsObserver = nil
     }
 
     // MARK: Reading the records
@@ -1254,4 +1272,53 @@ final class FilingTableView: NSTableView {
 
 private extension Array {
     subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}
+
+/// The Filing page's own view: it takes files dropped on it, with a highlight and a word while they are over it.
+final class FilingDropView: NSView {
+    var onDrop: (([URL]) -> Bool)?
+    private let hint = NSTextField(labelWithString: "Drop to get a suggestion for where it goes")
+    private var highlighted = false {
+        didSet {
+            layer?.borderWidth = highlighted ? 3 : 0
+            hint.isHidden = !highlighted
+        }
+    }
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        layer?.borderColor = NSColor.controlAccentColor.cgColor
+        layer?.cornerRadius = 6
+        registerForDraggedTypes([.fileURL])
+        hint.font = .systemFont(ofSize: 15, weight: .semibold)
+        hint.textColor = .controlAccentColor
+        hint.isHidden = true
+        hint.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hint, positioned: .above, relativeTo: nil)
+        NSLayoutConstraint.activate([hint.centerXAnchor.constraint(equalTo: centerXAnchor), hint.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -70)])
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    static func files(on pasteboard: NSPasteboard) -> [URL] {
+        (pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL]) ?? []
+    }
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        guard onDrop != nil, !Self.files(on: sender.draggingPasteboard).isEmpty else { return [] }
+        highlighted = true
+        return .generic
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation { highlighted ? .generic : [] }
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) { highlighted = false }
+    override func draggingEnded(_ sender: any NSDraggingInfo) { highlighted = false }
+
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        highlighted = false
+        let files = Self.files(on: sender.draggingPasteboard)
+        return !files.isEmpty && (onDrop?(files) ?? false)
+    }
 }

@@ -208,7 +208,7 @@ extension UITests {
             let bill = try #require(page.proposals.first { $0.action == .move })
             #expect(bill.to == bills.standardized.path && bill.by == "gpt-6.2-sol")
             #expect(page.ticked == [bill.id])
-            #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 1 of 2 loose files; 1 best left where it is. gpt-6.2-sol"))
+            #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 1 of 2 files; 1 best left where it is. gpt-6.2-sol"))
             #expect(page.bannerAction == .showRecord && !page.banner.isHidden)
             #expect(page.bannerUndo.title == "Show Record" && page.bannerUndo.isEnabled)
             let file = try #require(page.lastRunFile)

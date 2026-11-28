@@ -7,19 +7,40 @@ import ExplorerSystem
 /// files 40 at a time, with its progress and Stop on the page; its suggestions join To Review, and the run is
 /// kept whole (what was sent and what came back), which the banner's Show Record opens.
 extension FilingViewController {
-    @objc func suggestClicked(_ sender: Any?) {
+    @objc func suggestClicked(_ sender: Any?) { askFirst(about: []) }
+
+    /// Files dropped on the page: where each belongs is asked at once (after the sheet, when there is no key yet).
+    func suggest(for dropped: [URL]) {
+        let files = dropped.filter { (try? $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true }
+        guard !files.isEmpty else {
+            showBannerMessage("Only files can be dropped here, not folders.")
+            return
+        }
+        guard suggesting == nil, let asking = services.filing?.asking else { return }
+        if asking.setup.key() == nil {
+            askFirst(about: files)
+        } else {
+            startSuggesting(about: files)
+        }
+    }
+
+    /// The sheet, then a run: about `files` when some were dropped, else about the loose files.
+    func askFirst(about files: [URL]) {
         guard suggesting == nil, let asking = services.filing?.asking, let window = view.window else { return }
+        let count = files.isEmpty ? FilingAskSheet.looseCount(in: asking.home) : files.count
+        let subject = files.isEmpty ? nil : (files.count == 1 ? "1 dropped file." : "\(files.count) dropped files.")
         let sheet = FilingAskSheet(choice: asking.setup.choice(), hasKey: asking.setup.key() != nil,
-                                   looseCount: FilingAskSheet.looseCount(in: asking.home))
+                                   looseCount: count, automatic: asking.setup.automatic(), subject: subject)
         sheet.onDone = { [weak self, weak window] answer in
             if let sheetWindow = sheet.view.window, let window { window.endSheet(sheetWindow) }
             guard let self, let answer else { return }
             asking.setup.saveChoice(answer.choice)
+            asking.setup.saveAutomatic(answer.automatic)
             if let key = answer.key, !key.isEmpty, !asking.setup.saveKey(key) {
                 self.showBannerMessage("The key could not be kept in your Keychain.")
                 return
             }
-            self.startSuggesting()
+            self.startSuggesting(about: files)
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
         // Swift owns it: AppKit must not release it a second time when it closes.
@@ -27,11 +48,16 @@ extension FilingViewController {
         window.beginSheet(sheetWindow)
     }
 
-    /// Runs the assistant with the saved key and choice. Its suggestions join To Review when it ends.
-    func startSuggesting() {
+    /// Runs the assistant with the saved key and choice, about `files` (dropped on the page) or, when there are
+    /// none, about the loose files. Its suggestions join To Review when it ends.
+    func startSuggesting(about files: [URL] = []) {
         guard suggesting == nil, let filing = services.filing, let asking = filing.asking else { return }
         guard let key = asking.setup.key() else {
             showBannerMessage("Suggest Places needs an OpenAI key.")
+            return
+        }
+        guard asking.gate.take() else {
+            showBannerMessage("Explorer is already asking about new files; their suggestions will show here.")
             return
         }
         let model = asking.model(asking.setup.choice(), key)
@@ -40,9 +66,10 @@ extension FilingViewController {
         progressBar.startAnimation(nil)
         bannerLabel.stringValue = ""
         let work = Task.detached { () -> FilingRun? in
-            let survey = HomeSurvey.make(home: asking.home, reading: asking.reading)
+            let survey = HomeSurvey.make(home: asking.home, extra: files, reading: asking.reading)
             if Task.isCancelled { return nil }
-            return await FilingAssistant.run(survey: survey, model: model) { [weak self] progress in
+            let only = files.isEmpty ? nil : Set(files.map { HomeSurvey.path(of: $0, home: asking.home) })
+            return await FilingAssistant.run(survey: survey, model: model, only: only) { [weak self] progress in
                 Task { @MainActor in self?.suggestingProgressed(progress, model: model.name) }
             }
         }
@@ -59,6 +86,7 @@ extension FilingViewController {
             }
             self.suggesting = nil
             self.suggestingWork = nil
+            asking.gate.release()
             self.progressBar.stopAnimation(nil)
             if self.mode != .review { self.setMode(.review) }
             self.reload()
@@ -73,7 +101,7 @@ extension FilingViewController {
         progressBar.maxValue = Double(max(1, progress.total))
         progressBar.doubleValue = Double(progress.done)
         suggestingLine = progress.total == 0 ? "No loose files to look at."
-            : "Asking \(model) about the loose files: \(progress.done) of \(progress.total) done…"
+            : "Asking \(model): \(progress.done) of \(progress.total) files done…"
         render()
     }
 
@@ -104,7 +132,7 @@ extension FilingViewController {
             let error = run.calls.compactMap(\.error).first { $0 != "stopped" }
             return error.map { "OpenAI could not be asked: \($0)" } ?? "Stopped before anything was asked."
         }
-        var parts = ["Suggested places for \(placed) of \(run.looseFiles) loose file\(run.looseFiles == 1 ? "" : "s")"]
+        var parts = ["Suggested places for \(placed) of \(run.looseFiles) file\(run.looseFiles == 1 ? "" : "s")"]
         if left > 0 { parts.append("\(left) best left where \(left == 1 ? "it is" : "they are")") }
         var line = parts.joined(separator: "; ") + "."
         var facts = [run.model, Duration.seconds(run.seconds).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))]
@@ -123,13 +151,19 @@ final class FilingAskSheet: NSViewController {
         var choice: OpenAIFiling.Choice
         /// A key typed now; nil to keep the one in the Keychain.
         var key: String?
+        /// New loose files are asked about without pressing Suggest Places.
+        var automatic: Bool
     }
 
     var onDone: ((Answer?) -> Void)?
     let choice: OpenAIFiling.Choice
     let hasKey: Bool
     let looseCount: Int
+    let automatic: Bool
+    /// What the run is about, when not the loose files ("1 dropped file.").
+    let subject: String?
     let modelPopup = NSPopUpButton()
+    let automaticBox = NSButton(checkboxWithTitle: "Suggest automatically for new files", target: nil, action: nil)
     let keyField = NSSecureTextField()
     let suggestButton = NSButton(title: "Suggest Places", target: nil, action: nil)
     let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
@@ -139,10 +173,12 @@ final class FilingAskSheet: NSViewController {
         (.cheaper, "gpt-6-luna: cheaper (about 1¢ per 100 files)"),
     ]
 
-    init(choice: OpenAIFiling.Choice, hasKey: Bool, looseCount: Int) {
+    init(choice: OpenAIFiling.Choice, hasKey: Bool, looseCount: Int, automatic: Bool = true, subject: String? = nil) {
+        self.subject = subject
         self.choice = choice
         self.hasKey = hasKey
         self.looseCount = looseCount
+        self.automatic = automatic
         super.init(nibName: nil, bundle: nil)
     }
 
@@ -162,7 +198,8 @@ final class FilingAskSheet: NSViewController {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
         let title = NSTextField(labelWithString: "Suggest places for your loose files")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let body = NSTextField(wrappingLabelWithString: "\(looseCount == 1 ? "1 loose file" : "\(looseCount) loose files") in Downloads and on the Desktop.")
+        let body = NSTextField(wrappingLabelWithString: subject
+            ?? "\(looseCount == 1 ? "1 loose file" : "\(looseCount) loose files") in Downloads and on the Desktop.")
         let sent = NSTextField(wrappingLabelWithString: "OpenAI sees your folder names and each file’s first words.")
         sent.toolTip = "Every request and answer is kept in Filing Runs."
         sent.textColor = .secondaryLabelColor
@@ -179,7 +216,8 @@ final class FilingAskSheet: NSViewController {
         let modelLabel = NSTextField(labelWithString: "Model:")
         let keyLabel = NSTextField(labelWithString: "OpenAI key:")
         for label in [modelLabel, keyLabel] { label.alignment = .right }
-        let grid = NSGridView(views: [[modelLabel, modelPopup], [keyLabel, keyField]])
+        automaticBox.state = automatic ? .on : .off
+        let grid = NSGridView(views: [[modelLabel, modelPopup], [keyLabel, keyField], [NSGridCell.emptyContentView, automaticBox]])
         grid.rowSpacing = 10
         grid.columnSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
@@ -227,7 +265,7 @@ final class FilingAskSheet: NSViewController {
         guard suggestButton.isEnabled else { return }
         let picked = (modelPopup.selectedItem?.representedObject as? String).flatMap(OpenAIFiling.Choice.init(rawValue:)) ?? .best
         let typed = keyField.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        onDone?(Answer(choice: picked, key: typed.isEmpty ? nil : typed))
+        onDone?(Answer(choice: picked, key: typed.isEmpty ? nil : typed, automatic: automaticBox.state == .on))
     }
 
     @objc func cancel(_ sender: Any?) {

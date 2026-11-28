@@ -92,8 +92,11 @@ public struct HomeSurvey: Sendable {
         self.cutShort = cutShort
     }
 
-    /// Reads the home. `looseFolders` are read at their top only; the files there are the loose ones.
-    public static func make(home: URL, looseFolders: [String] = looseFolders, reading: Reading, mostFiles: Int = mostFiles) -> HomeSurvey {
+    /// Reads the home. `looseFolders` are read at their top only; the files there are the loose ones. `extra` are
+    /// files to find places for wherever they are (dropped on the Filing page): each is a loose file too, named by
+    /// its path from the home, or by its whole path when it is outside the home.
+    public static func make(home: URL, looseFolders: [String] = looseFolders, extra: [URL] = [], reading: Reading,
+                            mostFiles: Int = mostFiles) -> HomeSurvey {
         let fm = FileManager.default
         let keys: [URLResourceKey] = [.isDirectoryKey, .isRegularFileKey, .isPackageKey, .isSymbolicLinkKey, .isHiddenKey,
                                       .contentModificationDateKey, .fileSizeKey]
@@ -149,10 +152,16 @@ public struct HomeSurvey: Sendable {
                 loose.append(file(url, path: top + "/" + name, values: values))
             }
         }
+        for url in extra {
+            let path = Self.path(of: url, home: home)
+            guard !loose.contains(where: { $0.path == path }),
+                  let values = try? url.resourceValues(forKeys: Set(keys)), values.isRegularFile == true else { continue }
+            loose.append(file(url, path: path, values: values))
+        }
         // Reading a picture's words takes Vision about half a second, so loose files are read side by side.
         let read = Gathered(count: loose.count)
         DispatchQueue.concurrentPerform(iterations: loose.count) { index in
-            let url = home.appendingPathComponent(loose[index].path)
+            let url = Self.url(of: loose[index].path, home: home)
             let text = loose[index].size > 0 ? String((reading.loose(url).map(Self.oneLine) ?? "").prefix(mostCharacters)) : ""
             read.put(index, text: text, source: reading.source(url))
         }
@@ -179,6 +188,19 @@ public struct HomeSurvey: Sendable {
         return survey
     }
 
+    /// A file named by its path from the home, or by its whole path when it is outside the home.
+    public static func url(of path: String, home: URL) -> URL {
+        path.hasPrefix("/") ? URL(fileURLWithPath: path) : home.appendingPathComponent(path)
+    }
+
+    public func url(of file: File) -> URL { Self.url(of: file.path, home: home) }
+
+    /// How a file is named to the model: its path from the home, or its whole path when it is outside the home.
+    public static func path(of url: URL, home: URL) -> String {
+        let full = url.standardized.path, homePath = home.standardized.path + "/"
+        return full.hasPrefix(homePath) ? String(full.dropFirst(homePath.count)) : full
+    }
+
     /// Hidden files, aliases and the Finder's own files are not the user's.
     static func skipped(_ name: String, _ values: URLResourceValues) -> Bool {
         name.hasPrefix(".") || name == "Icon\r" || values.isHidden == true || values.isSymbolicLink == true
@@ -200,8 +222,9 @@ public struct HomeSurvey: Sendable {
         }
         for index in loose.indices where loose[index].size > 0 {
             guard let candidates = bySize[loose[index].size] else { continue }
-            let mine = home.appendingPathComponent(loose[index].path)
-            loose[index].identicalTo = candidates.first { Self.sameBytes(mine, home.appendingPathComponent($0)) }
+            let mine = Self.url(of: loose[index].path, home: home)
+            // A dropped file that is itself kept is not a copy of itself.
+            loose[index].identicalTo = candidates.first { $0 != loose[index].path && Self.sameBytes(mine, home.appendingPathComponent($0)) }
         }
     }
 

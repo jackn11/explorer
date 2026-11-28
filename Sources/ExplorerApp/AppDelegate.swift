@@ -8,6 +8,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     private let places: SystemPlaces
     private let sessionFile: URL
     private(set) var services: AppServices?
+    /// Asks about new loose files in the background, when the user has set that up.
+    private(set) var filingAutopilot: FilingAutopilot?
     private(set) var windows: WindowManager?
     /// The folders opened last, and the object that writes them into Go > Recent Folders.
     private(set) var recentFolders: RecentFolders?
@@ -199,6 +201,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             // The semantic index keeps itself up to date from now on, page shown or not, and transcribes
             // films and recordings in the background.
             services.semanticSearch?.startWatching()
+            // Suggest Places for new loose files, once the user has set it up (a key, and the box ticked).
+            if let filing = services.filing, let asking = filing.asking {
+                let autopilot = FilingAutopilot(filing: filing, asking: asking)
+                autopilot.start()
+                self.filingAutopilot = autopilot
+            }
             // Once, at the first launch: why Explorer asks for Full Disk Access.
             let shown = await FullDiskAccess.explainIfNeeded(services: services, on: windows.frontController?.window, state: self.fullDiskAccess)
             // At every other launch the answer goes to the log only.

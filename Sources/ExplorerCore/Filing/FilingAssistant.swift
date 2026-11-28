@@ -83,8 +83,10 @@ public struct FilingRun: Codable, Sendable {
 public enum FilingAssistant {
     public static let batchSize = 40
 
-    public static func run(survey: HomeSurvey, model: FilingModel, batchSize: Int = batchSize, id: String = UUID().uuidString.lowercased(),
-                           progress: @Sendable (FilingProgress) -> Void = { _ in }) async -> FilingRun {
+    /// `only`: the loose files to ask about (paths from the home); all of them when nil.
+    public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int = batchSize,
+                           id: String = UUID().uuidString.lowercased(), progress: @Sendable (FilingProgress) -> Void = { _ in }) async -> FilingRun {
+        let loose = only.map { chosen in survey.loose.filter { chosen.contains($0.path) } } ?? survey.loose
         let started = Date()
         let shortlist = FolderShortlist(survey)
         let existing = Set(survey.order.map { $0.lowercased() })
@@ -92,11 +94,11 @@ public enum FilingAssistant {
         var calls: [FilingCall] = []
         var answers: [(file: String, item: Answer)] = []
         var stopped = false
-        let total = survey.loose.count
+        let total = loose.count
         progress(FilingProgress(done: 0, total: total))
         for start in stride(from: 0, to: total, by: max(1, batchSize)) {
             if Task.isCancelled { stopped = true; break }
-            let batch = Array(survey.loose[start..<min(total, start + batchSize)])
+            let batch = Array(loose[start..<min(total, start + batchSize)])
             let request = FilingPrompt.text(for: batch, survey: survey, shortlist: shortlist, proposed: proposed)
             let clock = Date()
             var call = FilingCall(files: batch.map(\.path), request: request, reply: nil, error: nil, seconds: 0)
@@ -164,7 +166,8 @@ public enum FilingAssistant {
             // The file it answers for: by its path, or by its name when that is the only loose file with it (a model
             // now and then writes the right name in the wrong loose folder).
             let named = byName[(cleaned as NSString).lastPathComponent].flatMap { $0.count == 1 ? $0[0] : nil }
-            guard let file = byPath[cleaned] ?? byLowerPath[cleaned.lowercased()] ?? named else {
+            let written = said.trimmingCharacters(in: .whitespaces)
+            guard let file = byPath[written] ?? byPath[cleaned] ?? byLowerPath[cleaned.lowercased()] ?? named else {
                 setAside.append(.init(file: said, answer: item.said, why: "No loose file has that name"))
                 continue
             }
@@ -172,7 +175,7 @@ public enum FilingAssistant {
                 setAside.append(.init(file: file.path, answer: item.said, why: "Answered twice; the first answer is kept"))
                 continue
             }
-            let url = survey.home.appendingPathComponent(file.path)
+            let url = survey.url(of: file)
             let reason = item.reason.trimmingCharacters(in: .whitespacesAndNewlines)
             switch item.action {
             case "trash":

@@ -136,6 +136,23 @@ import Testing
         #expect(!run.stopped && run.failedCalls == 0)
     }
 
+    @Test func droppedFilesAreLooseWhereverTheyAre() throws {
+        let home = try Home()
+        let outside = home.root.appendingPathComponent("Elsewhere/Invoice 104 Birch Dental.pdf")
+        try FileManager.default.createDirectory(at: outside.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("Invoice 104 for Birch Dental".utf8).write(to: outside)
+        let kept = home.home.appendingPathComponent("Home/Bills/Water bill 2026-09.pdf")
+        let survey = HomeSurvey.make(home: home.home, extra: [kept, outside, home.home.appendingPathComponent("Home")], reading: .bytes)
+        let byPath = Dictionary(uniqueKeysWithValues: survey.loose.map { ($0.path, $0) })
+        // Inside the home: its path from the home, and not a copy of itself (its twin in Downloads still is one).
+        #expect(byPath["Home/Bills/Water bill 2026-09.pdf"]?.identicalTo == nil)
+        #expect(byPath["Downloads/Water bill 2026-09 (1).pdf"]?.identicalTo == "Home/Bills/Water bill 2026-09.pdf")
+        // Outside it: its whole path. A folder is not a loose file.
+        #expect(byPath[outside.standardized.path]?.text == "Invoice 104 for Birch Dental")
+        #expect(survey.loose.count == 8)
+        #expect(survey.url(of: byPath[outside.standardized.path]!) == outside.standardized)
+    }
+
     @Test func stoppingEndsTheRunBetweenRequests() async throws {
         let home = try Home()
         let survey = home.survey()
