@@ -1,0 +1,1478 @@
+import Accelerate
+import AppKit
+import CoreML
+import Foundation
+import NaturalLanguage
+import PDFKit
+
+// Search by meaning. The text of documents is cut into passages, each passage (with the folders and the name
+// of its file in front) is turned into a list of numbers by a model on this Mac, nothing sent anywhere, and a
+// search turns the words asked for into the same kind of list and takes the passages that lie closest.
+// Spotlight finds the words; this finds what is meant.
+//
+// The model: an open one trained for search, run with Apple's Core ML (`CoreMLTextEmbedding`), when its files
+// are on this Mac; Apple's own general model (`AppleTextEmbedding`) otherwise, which finds far less.
+
+/// One file found by meaning.
+public struct SemanticMatch: Sendable, Equatable {
+    public var url: URL
+    /// How close the file's best passage is to what was asked: 1 the same, 0 unrelated.
+    public var score: Float
+    /// The start of that passage.
+    public var snippet: String
+    /// True when what was typed is the file's name, or part of it: such a file is listed before the ones
+    /// found by meaning alone, whatever its score.
+    public var byName: Bool
+
+    public init(url: URL, score: Float, snippet: String, byName: Bool = false) {
+        self.url = url
+        self.score = score
+        self.snippet = snippet
+        self.byName = byName
+    }
+}
+
+/// What the index holds, and whether it is being built.
+public struct SemanticIndexStatus: Sendable, Equatable {
+    /// False when Apple's model is not on this Mac: nothing can be indexed or searched.
+    public var modelAvailable = true
+    public var files = 0
+    public var passages = 0
+    public var isBuilding = false
+    /// How long the last build took (or has taken so far).
+    public var seconds: Double = 0
+    /// The model in use, by its name.
+    public var model = ""
+    /// A match that scores at least this is close to what was asked; under it, it is only the nearest
+    /// there is. Nil when the model's scores do not tell a match from none.
+    public var closeScore: Float?
+    /// While building: the documents to read, and how many of them have been read.
+    public var filesFound = 0
+    public var filesRead = 0
+    /// Goes up each time what the index holds changes: a build that found nothing new, changed or gone
+    /// leaves it as it was, which tells whoever shows results that they still stand.
+    public var revision = 0
+    /// Films and sound recordings whose transcript is still to be made (the service makes them in the
+    /// background, one at a time); until then they are found by their names and places alone.
+    public var videosWaiting = 0
+    public var recordingsWaiting = 0
+    /// True while a build only reads what is new or has changed since the index was made (the rest is
+    /// kept as it is): `filesFound` then counts those documents alone, and may be none.
+    public var changedOnly = false
+
+    public init() {}
+}
+
+/// Turns text into a list of numbers such that texts of like meaning get lists that lie close together.
+public protocol TextEmbedding: Sendable {
+    /// The model's name: an index made with one model is not searched with another.
+    var name: String { get }
+    var dimension: Int { get }
+    /// True for a model whose vectors have much in common whatever the text (Apple's general one): the
+    /// common part is then taken off before vectors are compared. False for a model trained for search.
+    var needsCentring: Bool { get }
+    /// The score from which a match is close to what was asked, when the model's scores tell.
+    var closeScore: Float? { get }
+    /// The most a passage may cost, and what a text costs, in the model's own measure (its tokens; for
+    /// Apple's model, words). A passage that costs more is cut off by the model.
+    var passageBudget: Int { get }
+    func cost(of text: String) -> Int
+    /// Nil when the text gives nothing (it is empty, or the model cannot read it). `isQuery` says the text
+    /// is what is being looked for, which some models are told.
+    func vector(for text: String, isQuery: Bool) -> [Float]?
+}
+
+/// Apple's own model: `NLContextualEmbedding` for English, the mean of a passage's token vectors. It reads at
+/// most 256 tokens at a time and drops the rest (measured 2026-11-26), which is why text is cut into
+/// passages first. One model per thread at work: they are kept and handed out.
+public final class AppleTextEmbedding: TextEmbedding, @unchecked Sendable {
+    public let name = "apple-contextual-en"
+    public let dimension: Int
+    public let needsCentring = true
+    /// Its scores do not separate a close match from an unrelated one.
+    public let closeScore: Float? = nil
+    /// 150 words stay under the model's 256 tokens for ordinary prose.
+    public let passageBudget = 150
+    public func cost(of text: String) -> Int { text.split(whereSeparator: { $0.isWhitespace }).count }
+    private let lock = NSLock()
+    private var idle: [NLContextualEmbedding] = []
+
+    /// Nil when the model's data is not on this Mac. (It is never fetched here.)
+    public init?() {
+        guard let model = NLContextualEmbedding(language: .english), model.hasAvailableAssets, (try? model.load()) != nil else { return nil }
+        dimension = model.dimension
+        idle = [model]
+    }
+
+    private func borrow() -> NLContextualEmbedding? {
+        lock.lock()
+        if let model = idle.popLast() {
+            lock.unlock()
+            return model
+        }
+        lock.unlock()
+        guard let model = NLContextualEmbedding(language: .english), (try? model.load()) != nil else { return nil }
+        return model
+    }
+
+    private func giveBack(_ model: NLContextualEmbedding) {
+        lock.lock()
+        idle.append(model)
+        lock.unlock()
+    }
+
+    public func vector(for text: String, isQuery: Bool) -> [Float]? {
+        guard !text.isEmpty, let model = borrow() else { return nil }
+        defer { giveBack(model) }
+        guard let result = try? model.embeddingResult(for: text, language: .english) else { return nil }
+        var sum = [Double](repeating: 0, count: dimension)
+        var tokens = 0
+        result.enumerateTokenVectors(in: text.startIndex..<text.endIndex) { vector, _ in
+            for index in 0..<min(vector.count, sum.count) { sum[index] += vector[index] }
+            tokens += 1
+            return true
+        }
+        guard tokens > 0 else { return nil }
+        return sum.map { Float($0 / Double(tokens)) }
+    }
+}
+
+/// An open model trained for search, run with Apple's Core ML: a BERT-family model converted once
+/// (`scripts/semantic/convert.py`) and kept in a folder with its vocabulary and a small description. The
+/// vector is the model's own for the passage (its first position), at length 1. Words are cut into the
+/// model's pieces by Explorer's own `WordPieceTokenizer`.
+public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
+    /// What `info.json` in the model's folder says.
+    struct Info: Codable {
+        var name: String
+        var dimension: Int
+        var maxTokens: Int
+        /// What the model wants in front of what is being looked for.
+        var queryPrefix: String
+        var lowercases: Bool
+        /// The lengths the converted model takes; a passage is padded up to the next one. (A model that
+        /// takes any length is prepared anew for every new length: indexing then takes minutes.)
+        var sizes: [Int]?
+        /// The score from which a match is close to what was asked, measured for this model.
+        var closeScore: Float?
+    }
+
+    public let name: String
+    public let dimension: Int
+    public let needsCentring = false
+    public let closeScore: Float?
+    public let passageBudget: Int
+    private let info: Info
+    private let tokenizer: WordPieceTokenizer
+    /// A Core ML model is used from one thread at a time, so there are a few copies: the ones not in use
+    /// wait in `free`, and `gate` lets in as many threads as there are copies.
+    private var free: [MLModel]
+    private let gate: DispatchSemaphore
+    private let lock = NSLock()
+    /// Three copies read about 35 full passages a second on a Mac, one reads 22, six read 39 (measured
+    /// 2026-11-26).
+    static let copies = 3
+
+    /// Nil when the folder does not hold a model that can be loaded: `info.json`, `vocab.txt` and the
+    /// compiled model `model.mlmodelc`.
+    public init?(folder: URL) {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("info.json")),
+              let info = try? JSONDecoder().decode(Info.self, from: data),
+              let tokenizer = WordPieceTokenizer(vocabularyFile: folder.appendingPathComponent("vocab.txt"), lowercases: info.lowercases) else { return nil }
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = Self.computeUnits
+        let compiled = folder.appendingPathComponent("model.mlmodelc", isDirectory: true)
+        let models = (0..<Self.copies).compactMap { _ in try? MLModel(contentsOf: compiled, configuration: configuration) }
+        guard !models.isEmpty else { return nil }
+        self.info = info
+        self.tokenizer = tokenizer
+        free = models
+        gate = DispatchSemaphore(value: models.count)
+        name = info.name
+        dimension = info.dimension
+        closeScore = info.closeScore
+        // The opening and the closing piece are the model's own.
+        passageBudget = info.maxTokens - 2
+    }
+
+    /// What the model runs on: the processor, which is the fastest for this model by far. A benchmark can ask
+    /// for another with EXPLORER_SEMANTIC_UNITS (all, gpu, ane).
+    static var computeUnits: MLComputeUnits {
+        switch ProcessInfo.processInfo.environment["EXPLORER_SEMANTIC_UNITS"] {
+        case "all": return .all
+        case "gpu": return .cpuAndGPU
+        case "ane": return .cpuAndNeuralEngine
+        default: return .cpuOnly
+        }
+    }
+
+    /// Runs the model on one of its copies, waiting for one when all are in use.
+    private func predict(_ input: MLFeatureProvider) -> MLFeatureProvider? {
+        gate.wait()
+        lock.lock()
+        let model = free.removeLast()
+        lock.unlock()
+        let output = try? model.prediction(from: input)
+        lock.lock()
+        free.append(model)
+        lock.unlock()
+        gate.signal()
+        return output
+    }
+
+    public func cost(of text: String) -> Int { tokenizer.count(text) }
+
+    public func vector(for text: String, isQuery: Bool) -> [Float]? {
+        let pieces = tokenizer.encode(isQuery ? info.queryPrefix + text : text, most: info.maxTokens)
+        // Padded up to the next length the model takes; the mask says where the passage ends.
+        let length = (info.sizes ?? [info.maxTokens]).sorted().first { $0 >= pieces.count } ?? pieces.count
+        guard pieces.count > 2, let ids = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32),
+              let mask = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32) else { return nil }
+        ids.withUnsafeMutableBytes { bytes, _ in
+            let numbers = bytes.bindMemory(to: Int32.self)
+            for index in 0..<length { numbers[index] = index < pieces.count ? pieces[index] : 0 }
+        }
+        mask.withUnsafeMutableBytes { bytes, _ in
+            let numbers = bytes.bindMemory(to: Int32.self)
+            for index in 0..<length { numbers[index] = index < pieces.count ? 1 : 0 }
+        }
+        guard let input = try? MLDictionaryFeatureProvider(dictionary: ["input_ids": ids, "attention_mask": mask]) else { return nil }
+        guard let made = predict(input)?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
+        var vector = [Float](repeating: 0, count: dimension)
+        for index in 0..<dimension { vector[index] = made[index].floatValue }
+        return vector
+    }
+
+    /// The models kept under a folder (one folder each), the first that loads. Nil when there is none.
+    public static func first(in folder: URL) -> CoreMLTextEmbedding? {
+        let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        for candidate in found.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+            if let model = CoreMLTextEmbedding(folder: candidate) { return model }
+        }
+        return nil
+    }
+}
+
+/// Cuts text into passages the model can read whole.
+public enum TextChunker {
+    /// Passages that each cost at most `budget` in the model's measure (`cost` says what a stretch of words
+    /// costs), at most `limit` of them; each starts with the last `overlap` words of the one before, so
+    /// that nothing said across a cut is lost. A tail of a few words is no passage of its own.
+    public static func passages(of text: String, budget: Int, mostWords: Int? = nil, overlap: Int = 0, limit: Int = 60,
+                                cost: (String) -> Int) -> [String] {
+        let words = text.split(whereSeparator: { $0.isWhitespace })
+        guard !words.isEmpty else { return [] }
+        var passages: [String] = []
+        var start = 0
+        while start < words.count, passages.count < limit {
+            // As many words as fit: grown in steps, measured as a whole (pieces do not add up word by word
+            // exactly, and a passage is measured once or twice, not once per word).
+            var end = min(words.count, start + max(8, min(budget, mostWords ?? budget)))
+            var passage = words[start..<end].joined(separator: " ")
+            while end - start > 8, cost(passage) > budget {
+                end = start + max(8, (end - start) * 9 / 10)
+                passage = words[start..<end].joined(separator: " ")
+            }
+            if end - start >= 5 || passages.isEmpty { passages.append(passage) }
+            if end >= words.count { break }
+            start = max(start + 1, end - overlap)
+        }
+        return passages
+    }
+}
+
+/// The text of a document, by the kind of file it is. Everything here reads the disk: call it off the main
+/// thread.
+public enum DocumentText {
+    /// The kinds of file that are read, each with its own way of giving its text.
+    public enum Kind: Sendable, Equatable {
+        /// Plain writing: text, Markdown, source code.
+        case plain
+        /// Rows or records (CSV, JSON, logs): the beginning says what the file holds, so only that is read.
+        case data
+        /// Rich text and Word, through AppKit.
+        case rich
+        case pdf
+        case webPage
+        /// A drawing kept as text (SVG): the words written in it.
+        case drawing
+        /// A picture: the words in it and what it shows, through Vision.
+        case picture
+        /// Keynote, Pages, Numbers.
+        case iWork
+        /// PowerPoint and Excel since 2007.
+        case office
+        /// A message Outlook saved.
+        case message
+        /// A kind Explorer has no reader for but Quick Look can draw: its first page, read as a picture.
+        case preview
+        /// A film or a sound recording: what is said in it, transcribed on the Mac in the background
+        /// (`TranscriptStore`, `MediaTranscribing`); until then it is found by its name and place.
+        case media
+    }
+
+    private static let kinds: [Kind: Set<String>] = [
+        .plain: ["txt", "text", "md", "markdown", "rst", "org", "tex", "swift", "py", "js", "jsx", "ts", "tsx", "c", "h", "m", "mm", "cpp", "cc", "hpp",
+                 "java", "kt", "go", "rs", "rb", "php", "sh", "zsh", "bash", "sql", "r", "jl", "css", "scss", "lua", "pl"],
+        .data: ["csv", "tsv", "json", "jsonl", "ndjson", "log", "xml", "plist", "yaml", "yml", "toml", "ini", "conf", "cfg"],
+        .rich: ["rtf", "rtfd", "doc", "docx", "docm", "odt", "webarchive"],
+        .pdf: ["pdf"],
+        .webPage: ["html", "htm", "xhtml"],
+        .drawing: ["svg"],
+        .picture: ["png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "gif", "bmp", "webp"],
+        .iWork: ["key", "pages", "numbers"],
+        .office: ["pptx", "ppsx", "potx", "xlsx", "xlsm"],
+        .message: ["msg"],
+        .preview: ["ppt", "pps", "xls", "odp", "ods", "psd", "ai", "eps"],
+        .media: movieEndings.union(soundEndings),
+    ]
+    /// Films and recordings AVFoundation reads.
+    static let movieEndings: Set<String> = ["mov", "mp4", "m4v", "3gp"]
+    static let soundEndings: Set<String> = ["m4a", "mp3", "wav", "aif", "aiff", "aifc", "aac", "caf", "flac"]
+    private static let kindOfExtension: [String: Kind] = {
+        var made: [String: Kind] = [:]
+        for (kind, names) in kinds { for name in names { made[name] = kind } }
+        return made
+    }()
+
+    /// The kind of a file, by the end of its name; nil for a kind that is not read.
+    public static func kind(of url: URL) -> Kind? { kindOfExtension[url.pathExtension.lowercased()] }
+
+    /// What a kind is called in front of a file's passages, so that "the slides about…" or "a screenshot
+    /// of…" has something to meet. Nil where the name of the kind says nothing about what is in the file
+    /// (a PDF or a Word file can be anything).
+    static func word(for url: URL) -> String? {
+        switch url.pathExtension.lowercased() {
+        case "key": "Keynote presentation, slides"
+        case "pptx", "ppsx", "potx", "ppt", "pps", "odp": "PowerPoint presentation, slides"
+        case "numbers": "Numbers spreadsheet"
+        case "xlsx", "xlsm", "xls", "ods": "Excel spreadsheet"
+        case "png", "jpg", "jpeg", "heic", "heif", "tif", "tiff", "gif", "bmp", "webp": "picture, image"
+        case "svg": "drawing"
+        case "csv", "tsv": "table of data"
+        case "msg": "email message"
+        case let ending where movieEndings.contains(ending): "video, film, what is said in it"
+        case let ending where soundEndings.contains(ending): "audio recording, what is said in it"
+        default: nil
+        }
+    }
+
+    /// No more than this much of one file is read.
+    static let mostCharacters = 600_000
+    /// No more than this many pages of a PDF are read, and of those no more than this many that are scans.
+    static let mostPages = 80
+    static let mostScannedPages = 30
+
+    /// How many passages a file of a kind may give: a file of rows or records gives its beginning, a
+    /// spreadsheet somewhat more, writing as much as there is (up to sixty).
+    static func mostPassages(for kind: Kind, url: URL) -> Int {
+        switch kind {
+        case .data: return 3
+        // An hour of speech is about 9,000 words.
+        case .media: return 200
+        case .picture, .preview, .drawing: return 6
+        case .office where ["xlsx", "xlsm"].contains(url.pathExtension.lowercased()): return 12
+        case .iWork where url.pathExtension.lowercased() == "numbers": return 12
+        default: return 60
+        }
+    }
+
+    /// True for a file whose contents are not on this Mac (kept in iCloud or by another service until it is
+    /// opened): reading it would fetch it, so it is left alone.
+    static func isElsewhere(_ url: URL) -> Bool {
+        var info = stat()
+        // SF_DATALESS: the file is a stand-in for contents kept elsewhere.
+        return lstat(url.path, &info) == 0 && info.st_flags & 0x4000_0000 != 0
+    }
+
+    public static func text(of url: URL) -> String? {
+        guard let kind = kind(of: url), !isElsewhere(url) else { return nil }
+        switch kind {
+        case .plain, .data:
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return String(decoding: data.prefix(mostCharacters), as: UTF8.self)
+        case .rich:
+            // AppKit reads Word and rich text; a Word file it makes nothing of is read as the archive it is.
+            let read = (try? NSAttributedString(url: url, options: [:], documentAttributes: nil))?.string
+            if let read, read.contains(where: { !$0.isWhitespace }) { return read }
+            return OfficeText.text(of: url) ?? read
+        case .pdf:
+            guard let document = PDFDocument(url: url) else { return nil }
+            var text = ""
+            var scanned = 0
+            for index in 0..<min(document.pageCount, mostPages) {
+                guard let page = document.page(at: index) else { continue }
+                var words = page.string ?? ""
+                // A page without words that can be taken out is a scan: read as a picture.
+                if words.filter({ !$0.isWhitespace }).count < 20, scanned < mostScannedPages, let picture = ImageText.picture(of: page) {
+                    scanned += 1
+                    let seen = ImageText.text(in: picture, describing: false)
+                    if seen.count > words.count { words = seen }
+                }
+                text += words + "\n"
+                if text.utf8.count > mostCharacters { break }
+            }
+            return text
+        case .webPage:
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return plainText(fromHTML: String(decoding: data.prefix(3_000_000), as: UTF8.self))
+        case .drawing:
+            guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
+            return words(inDrawing: String(decoding: data.prefix(3_000_000), as: UTF8.self))
+        case .picture:
+            return ImageText.text(of: url)
+        case .iWork:
+            // What the document says; when that cannot be read (an older or a newer format), its first page.
+            if let text = IWorkText.text(of: url), text.contains(where: { !$0.isWhitespace }) { return text }
+            return ImageText.textOfPreview(of: url)
+        case .office:
+            return OfficeText.text(of: url) ?? ImageText.textOfPreview(of: url)
+        case .message:
+            return OutlookMessageText.text(of: url)
+        case .preview:
+            return ImageText.textOfPreview(of: url)
+        case .media:
+            // What is said in it comes from its transcript, which the index asks for (`TranscriptStore`).
+            return nil
+        }
+    }
+
+    /// The words written in a drawing kept as text (SVG): what its text, title and description elements
+    /// hold. Styles, scripts and the pictures packed into it are left out.
+    static func words(inDrawing svg: String) -> String {
+        var text = svg
+        for pattern in ["<(style|script|metadata)\\b[\\s\\S]*?</\\1>", "<!--[\\s\\S]*?-->", "<!\\[CDATA\\[[\\s\\S]*?\\]\\]>", "<[^>]+>"] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
+        }
+        return OfficeText.unescaped(text).split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+    }
+
+    /// A page with fewer words of its own than this is taken to be built by its scripts, and what the
+    /// scripts say in plain language is read too.
+    static let fewWords = 40
+
+    /// A web page's words: its title, then the page with scripts, styles and drawings taken out, then the
+    /// tags, then the commonest character names put back as characters. A page that shows next to nothing
+    /// until its scripts have run (some hundred thousand characters of script and a few words of page)
+    /// gives what its scripts say in plain language
+    /// instead: see `sentences(inScript:)`.
+    public static func plainText(fromHTML html: String) -> String {
+        var title = ""
+        if let found = html.range(of: "<title\\b[^>]*>[\\s\\S]*?</title>", options: [.regularExpression, .caseInsensitive]) {
+            title = String(html[found]).replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+        }
+        var text = html
+        for pattern in ["<(script|style|svg|head|noscript)\\b[\\s\\S]*?</\\1>", "<!--[\\s\\S]*?-->", "<[^>]+>"] {
+            text = text.replacingOccurrences(of: pattern, with: " ", options: [.regularExpression, .caseInsensitive])
+        }
+        text = title + "\n" + text
+        if text.split(whereSeparator: { $0.isWhitespace }).count < fewWords,
+           let scripts = try? NSRegularExpression(pattern: "<script\\b[^>]*>([\\s\\S]*?)</script>", options: .caseInsensitive) {
+            var said: [String] = []
+            var seen = Set<String>()
+            let whole = html as NSString
+            for match in scripts.matches(in: html, range: NSRange(location: 0, length: whole.length)) where match.range(at: 1).length > 0 {
+                for sentence in sentences(inScript: whole.substring(with: match.range(at: 1))) where seen.insert(sentence.lowercased()).inserted {
+                    said.append(sentence)
+                }
+            }
+            text += "\n" + said.joined(separator: "\n")
+        }
+        for (name, character) in [("&nbsp;", " "), ("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'")] {
+            text = text.replacingOccurrences(of: name, with: character)
+        }
+        return String(text.prefix(mostCharacters))
+    }
+
+    /// What a script says in plain language: its comments and the strings in it that read like sentences
+    /// (a heading, a question, an answer, a row of data with words in it), in the order they stand, each
+    /// once. Code, names, addresses and licence notices are left out. This reads the script's text only;
+    /// nothing is run.
+    static func sentences(inScript script: String) -> [String] {
+        // A script that opens with a licence notice is somebody's library: what its strings say is for
+        // programmers ("icon name was not found in the provided icons object"), the same in every page.
+        if script.prefix(600).range(of: "licen[sc]e|copyright", options: [.regularExpression, .caseInsensitive]) != nil { return [] }
+        let scalars = Array(script.unicodeScalars)
+        var found: [String] = []
+        var seen = Set<String>()
+        func keep(_ raw: [Unicode.Scalar], isComment: Bool) {
+            guard raw.count >= 12 else { return }
+            var view = String.UnicodeScalarView()
+            view.append(contentsOf: raw)
+            var text = String(view).replacingOccurrences(of: "<[^>]+>", with: " ", options: .regularExpression)
+            text = text.split(whereSeparator: { $0.isWhitespace || $0 == "*" }).joined(separator: " ")
+            if isComment, text.range(of: "licen[sc]e|copyright", options: [.regularExpression, .caseInsensitive]) != nil { return }
+            guard readsLikeASentence(text), seen.insert(text).inserted else { return }
+            found.append(text)
+        }
+        var index = 0
+        let count = scalars.count
+        while index < count {
+            let scalar = scalars[index]
+            if scalar == "/", index + 1 < count, scalars[index + 1] == "*" {
+                var end = index + 2
+                while end + 1 < count, !(scalars[end] == "*" && scalars[end + 1] == "/") { end += 1 }
+                keep(Array(scalars[(index + 2)..<min(end, count)]), isComment: true)
+                index = end + 2
+            } else if scalar == "/", index + 1 < count, scalars[index + 1] == "/", index == 0 || scalars[index - 1] != ":" {
+                var end = index + 2
+                while end < count, scalars[end] != "\n" { end += 1 }
+                keep(Array(scalars[(index + 2)..<end]), isComment: true)
+                index = end + 1
+            } else if scalar == "\"" || scalar == "'" || scalar == "`" {
+                // A string: up to the same mark again; a backslash keeps the next character as it is, and
+                // what a template fills in (`${…}`) is a gap.
+                var content: [Unicode.Scalar] = []
+                var end = index + 1
+                var closed = false
+                while end < count {
+                    let inside = scalars[end]
+                    if inside == "\\", end + 1 < count {
+                        let escaped = scalars[end + 1]
+                        if escaped == "u", end + 5 < count,
+                           let value = UInt32(String(String.UnicodeScalarView(scalars[(end + 2)...(end + 5)])), radix: 16), let made = Unicode.Scalar(value) {
+                            content.append(made)
+                            end += 6
+                        } else {
+                            content.append(escaped == "n" || escaped == "t" || escaped == "r" ? " " : escaped)
+                            end += 2
+                        }
+                    } else if inside == scalar {
+                        closed = true
+                        break
+                    } else if inside == "\n", scalar != "`" {
+                        break
+                    } else if scalar == "`", inside == "$", end + 1 < count, scalars[end + 1] == "{" {
+                        var depth = 1
+                        end += 2
+                        while end < count, depth > 0 {
+                            if scalars[end] == "{" { depth += 1 } else if scalars[end] == "}" { depth -= 1 }
+                            end += 1
+                        }
+                        content.append(" ")
+                    } else {
+                        content.append(inside)
+                        end += 1
+                    }
+                }
+                if closed { keep(content, isComment: false) }
+                // A mark that is never closed on its line is an apostrophe or part of an expression: on
+                // from the next character.
+                index = closed ? end + 1 : index + 1
+            } else {
+                index += 1
+            }
+        }
+        return found
+    }
+
+    /// Whether a piece of text taken from a script is for people: at least four plain words, most of what
+    /// is in it words, and next to nothing that only code has.
+    static func readsLikeASentence(_ text: String) -> Bool {
+        let tokens = text.split(separator: " ")
+        guard tokens.count >= 4 else { return false }
+        var words = 0
+        for token in tokens {
+            let core = token.trimmingCharacters(in: CharacterSet(charactersIn: ".,;:!?()\"'’“”"))
+            if core.unicodeScalars.count >= 2, core.unicodeScalars.allSatisfy({ $0.properties.isAlphabetic || $0 == "'" || $0 == "’" || $0 == "-" }) { words += 1 }
+        }
+        guard words >= 4, Double(words) >= Double(tokens.count) * 0.6 else { return false }
+        var plain = 0, all = 0
+        for scalar in text.unicodeScalars {
+            all += 1
+            if scalar.properties.isAlphabetic || scalar.properties.isWhitespace || plainMarks.contains(scalar) { plain += 1 }
+        }
+        return Double(plain) >= Double(all) * 0.92
+    }
+
+    /// The digits and the marks ordinary writing has.
+    private static let plainMarks = Set("0123456789.,;:!?()\"'’“”-–—%/&".unicodeScalars)
+
+    /// The documents under some folders, in the order of their paths. Hidden files and what is inside
+    /// packages are left out; a package that is itself a document (a Keynote file kept as a folder) is one.
+    public static func documents(under roots: [URL]) -> [URL] {
+        var found: [URL] = []
+        for root in roots {
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isPackageKey],
+                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
+            for case let url as URL in walker {
+                guard let kind = kind(of: url), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey]) else { continue }
+                if values.isRegularFile == true || (values.isPackage == true && (kind == .iWork || kind == .rich)) { found.append(url) }
+            }
+        }
+        return found.sorted { $0.path < $1.path }
+    }
+}
+
+/// The passages of some documents as vectors, and the search over them. Building and searching block: both
+/// are called off the main thread (`LiveSemanticSearch` does).
+public final class SemanticIndex: @unchecked Sendable {
+    private let embedding: any TextEmbedding
+    /// Where the index is kept between launches; nil keeps it in memory only.
+    private let folder: URL?
+    private let lock = NSLock()
+    private var files: [String] = []
+    /// For each file, what it was when it was read: a file that still is that is not read again.
+    private var stamps: [Stamp] = []
+    /// For each file, the words of its name and its ending, for telling when what is typed names it.
+    private var names: [(words: [String], ending: String)] = []
+    /// For each passage: which file it is from, and how it starts.
+    private var passageFile: [Int] = []
+    private var snippets: [String] = []
+    /// The passages' vectors as the model gave them, one after another.
+    private var vectors: [Float] = []
+    /// The mean of all of them. Every vector has much in common with every other (the model's vectors for
+    /// any English text point roughly the same way); with the mean taken off, what differs is what counts.
+    private var centre: [Float] = []
+    /// The vectors with the mean taken off and brought to length 1, ready to be compared.
+    private var unit: [Float] = []
+    private var state = SemanticIndexStatus()
+    /// What is said in films and recordings; nil when they are found by their names alone.
+    private let transcripts: TranscriptStore?
+
+    public init(embedding: any TextEmbedding, folder: URL?, transcripts: TranscriptStore? = nil) {
+        self.embedding = embedding
+        self.folder = folder
+        self.transcripts = transcripts
+    }
+
+    public var status: SemanticIndexStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        return state
+    }
+
+    // MARK: Building
+
+    /// A file's size and when it was last changed: what tells that it has to be read again.
+    struct Stamp: Codable, Equatable, Sendable {
+        var size: Int64
+        var modified: Double
+
+        static func of(_ url: URL) -> Stamp {
+            // Asked of a URL made afresh: a URL keeps the values it was once asked for, so a file written
+            // again under the same URL would keep its old size and date.
+            let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
+            return Stamp(size: Int64(values?.fileSize ?? -1), modified: values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)
+        }
+
+        /// The stamp of a file that was not read to its end (the build's time ran out): no file has it, so
+        /// the next build reads the file again. (Found in review, 2026-11-26: such a
+        /// file was kept under its real size and date, counted as unchanged ever after, and the rest of
+        /// it was never read.)
+        static let unfinished = Stamp(size: -2, modified: -1)
+    }
+
+    private struct Read {
+        var path: String
+        var stamp: Stamp
+        var passages: [(snippet: String, vector: [Float])]
+    }
+
+    /// What stands in front of every passage of a file before it is turned into a vector: the folders that
+    /// lead to the file, from the indexed folder down, and the file's name without its extension. A search
+    /// then also finds a file by what it is called and where it is kept, which in testing found the right
+    /// file first far more often than the text alone.
+    static func header(for file: URL, under roots: [URL], namingKind: Bool = false) -> String {
+        let path = file.standardizedFileURL.path
+        var folders = file.deletingLastPathComponent().lastPathComponent
+        for root in roots {
+            let base = root.standardizedFileURL.deletingLastPathComponent().path
+            if path.hasPrefix(base + "/") {
+                folders = String(path.dropFirst(base.count + 1)).split(separator: "/").dropLast().joined(separator: " / ")
+                break
+            }
+        }
+        let name = file.deletingPathExtension().lastPathComponent.replacingOccurrences(of: "_", with: " ").replacingOccurrences(of: "-", with: " ")
+        let kind = namingKind ? DocumentText.word(for: file).map { " (" + $0 + ")" } ?? "" : ""
+        return (folders.isEmpty ? name : folders + " / " + name) + kind
+    }
+
+    /// How a file's text is cut up and what is made of its name.
+    public struct Passaging: Sendable {
+        /// The most words in a passage (on top of what the model can read whole); nil for as many as fit.
+        public var mostWords: Int?
+        /// How many words of a passage are repeated at the start of the next.
+        public var overlap: Int
+        /// Whether every file also gets a passage that is its folders and its name alone (a file without
+        /// text always does).
+        public var nameAlone: Bool
+        /// Whether the kind of the file ("Keynote presentation", "picture") stands after its name.
+        public var namesKind: Bool
+        /// How many of a document's first words stand in front of each of its later passages, to say what
+        /// the passage is part of; 0 for none, which is what is built in (more did not help in testing).
+        public var leadWords: Int
+        /// The most words in a passage of what is said in a film or a recording, and how many are repeated:
+        /// speech wanders from one thing to the next, so its passages are shorter than a document's (120
+        /// words did best in testing).
+        public var spokenWords: Int
+        public var spokenOverlap: Int
+
+        /// 350 words with 60 repeated did best of the ways tried; a passage for the name alone changed
+        /// nothing.
+        public init(mostWords: Int? = 350, overlap: Int = 60, nameAlone: Bool = false, namesKind: Bool = true, leadWords: Int = 0,
+                    spokenWords: Int = 120, spokenOverlap: Int = 30) {
+            self.mostWords = mostWords
+            self.overlap = overlap
+            self.spokenWords = spokenWords
+            self.spokenOverlap = spokenOverlap
+            self.nameAlone = nameAlone
+            self.namesKind = namesKind
+            self.leadWords = leadWords
+        }
+    }
+
+    /// Brings the index up to date with the documents under `roots`: a document that is as it was when it
+    /// was last read keeps its passages, one that is new or has changed is read, one that is gone is taken
+    /// out. With `fresh`, or the first time, every document is read. It reads for at most `budget` seconds
+    /// (what has not been read by then is left out, and the count says so). `onProgress` is called a few
+    /// times a second, from whichever thread is reading.
+    ///
+    /// Reading everything in a few large folders takes a minute or two; with nothing changed this takes
+    /// a fraction of a second, which is what lets the page bring the index up to date each time it is shown.
+    @discardableResult
+    public func build(roots: [URL], budget: TimeInterval = 600, workers: Int = 4, passaging: Passaging = Passaging(), fresh: Bool = false,
+                      onProgress: (@Sendable (SemanticIndexStatus) -> Void)? = nil) -> SemanticIndexStatus {
+        // Time by a clock that stands still while the Mac sleeps: otherwise a Mac that sleeps in the middle
+        // of a build spends the whole budget asleep.
+        @Sendable func now() -> TimeInterval { ProcessInfo.processInfo.systemUptime }
+        let started = now()
+        lock.lock()
+        state.isBuilding = true
+        state.filesFound = 0
+        state.filesRead = 0
+        let (oldFiles, oldStamps, oldPassageFile, oldSnippets, oldVectors) = (files, stamps, passageFile, snippets, vectors)
+        let keeping = !fresh && !oldFiles.isEmpty && oldStamps.count == oldFiles.count
+        state.changedOnly = keeping
+        // How long reading everything took is kept while only what changed is read.
+        let lastFullRead = state.seconds
+        if !keeping { state.seconds = 0 }
+        lock.unlock()
+        onProgress?(status)
+
+        // What is kept: the passages of each file that is as it was.
+        let dimension = self.embedding.dimension
+        var places: [String: (stamp: Stamp, passages: Range<Int>)] = [:]
+        if keeping {
+            var first = 0
+            for passage in 0...oldPassageFile.count where passage == oldPassageFile.count || oldPassageFile[passage] != oldPassageFile[first] {
+                if passage > first { places[oldFiles[oldPassageFile[first]]] = (oldStamps[oldPassageFile[first]], first..<passage) }
+                first = passage
+            }
+        }
+        var kept: [Read] = []
+        var toRead: [(url: URL, stamp: Stamp)] = []
+        for url in DocumentText.documents(under: roots) {
+            let stamp = Stamp.of(url)
+            if let known = places[url.path], known.stamp == stamp {
+                kept.append(Read(path: url.path, stamp: stamp, passages: known.passages.map { passage in
+                    (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
+                }))
+            } else {
+                toRead.append((url, stamp))
+            }
+        }
+        let documents = toRead
+        let unchanged = keeping && documents.isEmpty && kept.count == oldFiles.count
+        lock.lock()
+        state.filesFound = documents.count
+        lock.unlock()
+        if !documents.isEmpty { onProgress?(status) }
+
+        let embedding = self.embedding
+        let progress = NSLock()
+        nonisolated(unsafe) var next = 0
+        nonisolated(unsafe) var read: [Read] = kept
+        nonisolated(unsafe) var lastReport = Date.distantPast
+        DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : max(1, workers)) { _ in
+            while true {
+                progress.lock()
+                let index = next
+                next += 1
+                progress.unlock()
+                guard index < documents.count, now() - started < budget else { return }
+                let (url, stamp) = documents[index]
+                var passages: [(snippet: String, vector: [Float])] = []
+                let header = Self.header(for: url, under: roots, namingKind: passaging.namesKind)
+                // A film or a recording not yet transcribed is found by its name and place until it is, and
+                // is kept under a stamp no file has, so that the build after the transcript reads it again.
+                var waiting = false
+                let text: String
+                if DocumentText.kind(of: url) == .media, let transcripts, !DocumentText.isElsewhere(url) {
+                    let said = transcripts.text(for: url, stamp: stamp)
+                    waiting = said == nil
+                    text = said ?? ""
+                } else {
+                    text = DocumentText.text(of: url) ?? ""
+                }
+                let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
+                let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
+                let most = DocumentText.kind(of: url).map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
+                let spoken = DocumentText.kind(of: url) == .media
+                var cutShort = false
+                for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
+                                                    overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
+                                                    cost: embedding.cost) {
+                    guard now() - started < budget else {
+                        cutShort = true
+                        break
+                    }
+                    let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
+                    if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
+                        passages.append((String(passage.prefix(220)), vector))
+                    }
+                }
+                // A file that gives no text (a scan, a page built by a script) is still found by its name
+                // and its place.
+                if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
+                    passages.append((passages.first?.snippet ?? "", vector))
+                }
+                progress.lock()
+                // A file the time ran out on is found by what was read of it, and is read again by the next
+                // build: it is kept under a stamp no file has, so that it never counts as unchanged.
+                if !passages.isEmpty { read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages)) }
+                let report = Date().timeIntervalSince(lastReport) > 0.25
+                if report { lastReport = Date() }
+                progress.unlock()
+                self.lock.lock()
+                self.state.filesRead += 1
+                if !keeping { self.state.seconds = now() - started }
+                let now = self.state
+                self.lock.unlock()
+                if report { onProgress?(now) }
+            }
+        }
+
+        // Nothing new, nothing changed, nothing gone: the index stays as it is.
+        if unchanged {
+            lock.lock()
+            state.isBuilding = false
+            state.changedOnly = false
+            let same = state
+            lock.unlock()
+            onProgress?(same)
+            return same
+        }
+        read.sort { $0.path < $1.path }
+        var files: [String] = []
+        var stamps: [Stamp] = []
+        var passageFile: [Int] = []
+        var snippets: [String] = []
+        var vectors: [Float] = []
+        for (index, file) in read.enumerated() {
+            files.append(file.path)
+            stamps.append(file.stamp)
+            for passage in file.passages {
+                passageFile.append(index)
+                snippets.append(passage.snippet)
+                vectors.append(contentsOf: passage.vector)
+            }
+        }
+        lock.lock()
+        adopt(files: files, stamps: stamps, passageFile: passageFile, snippets: snippets, vectors: vectors)
+        state.isBuilding = false
+        state.changedOnly = false
+        state.seconds = keeping ? lastFullRead : now() - started
+        let done = state
+        lock.unlock()
+        save(seconds: done.seconds)
+        onProgress?(done)
+        return done
+    }
+
+    /// Takes the passages as the index's own and makes them ready to be compared. (Called with the lock held.)
+    private func adopt(files: [String], stamps: [Stamp], passageFile: [Int], snippets: [String], vectors: [Float]) {
+        let dimension = embedding.dimension
+        let count = dimension > 0 ? vectors.count / dimension : 0
+        self.files = files
+        self.stamps = stamps
+        names = files.map { path in
+            let url = URL(fileURLWithPath: path)
+            return (Self.words(ofName: url.deletingPathExtension().lastPathComponent), url.pathExtension.lowercased())
+        }
+        self.passageFile = passageFile
+        self.snippets = snippets
+        self.vectors = vectors
+        var centre = [Float](repeating: 0, count: dimension)
+        if embedding.needsCentring {
+            for row in 0..<count {
+                for column in 0..<dimension { centre[column] += vectors[row * dimension + column] }
+            }
+            if count > 0 { for column in 0..<dimension { centre[column] /= Float(count) } }
+        }
+        self.centre = centre
+        var unit = [Float](repeating: 0, count: count * dimension)
+        for row in 0..<count {
+            let made = Self.unitVector(Array(vectors[(row * dimension)..<((row + 1) * dimension)]), centre: centre)
+            unit.replaceSubrange((row * dimension)..<((row + 1) * dimension), with: made)
+        }
+        self.unit = unit
+        state.files = files.count
+        state.passages = count
+        state.model = embedding.name
+        state.closeScore = embedding.closeScore
+        state.revision += 1
+    }
+
+    /// A vector with the mean taken off, at length 1 (all zeros when nothing is left).
+    static func unitVector(_ vector: [Float], centre: [Float]) -> [Float] {
+        var made = vector
+        if centre.count == made.count { for index in made.indices { made[index] -= centre[index] } }
+        var length: Float = 0
+        vDSP_svesq(made, 1, &length, vDSP_Length(made.count))
+        length = length.squareRoot()
+        guard length > 0 else { return made }
+        var scale = 1 / length
+        vDSP_vsmul(made, 1, &scale, &made, 1, vDSP_Length(made.count))
+        return made
+    }
+
+    // MARK: Searching
+
+    /// From this closeness on, two files' best passages say the same (two copies of a file, versions of one
+    /// page): later ones are held back to the end of the list, so that look-alikes do not crowd out the rest.
+    public static let alike: Float = 0.92
+
+    /// The words of a file's name, or of what was typed, for telling whether one names the other: lower case,
+    /// cut wherever something is neither a letter nor a digit, where a small letter is followed by a capital
+    /// and between letters and digits.
+    static func words(ofName text: String) -> [String] {
+        var words: [String] = []
+        var current = ""
+        var last: Character?
+        for character in text {
+            guard character.isLetter || character.isNumber else {
+                if !current.isEmpty { words.append(current.lowercased()) }
+                current = ""
+                last = nil
+                continue
+            }
+            if let last, (last.isLowercase && character.isUppercase) || last.isLetter != character.isLetter, !current.isEmpty {
+                words.append(current.lowercased())
+                current = ""
+            }
+            current.append(character)
+            last = character
+        }
+        if !current.isEmpty { words.append(current.lowercased()) }
+        return words
+    }
+
+    /// How much of a file's name what was typed makes up, from just above 0 to 1 (all of it); nil when
+    /// what was typed does not name the file. It names it when every word typed is a word of the name or
+    /// the start of one (three letters at least), the name's ending aside ("report.pdf" names "Report.pdf",
+    /// and "pdf" alone names nothing).
+    static func share(ofName name: [String], ending: String, typed: [String]) -> Float? {
+        guard !name.isEmpty, !typed.isEmpty else { return nil }
+        var named = [Bool](repeating: false, count: name.count)
+        for word in typed {
+            var found = false
+            for (index, part) in name.enumerated() where part == word || (word.count >= 3 && part.hasPrefix(word)) {
+                named[index] = true
+                found = true
+            }
+            if !found, word != ending { return nil }
+        }
+        let count = named.filter { $0 }.count
+        return count > 0 ? Float(count) / Float(name.count) : nil
+    }
+
+    /// The files whose passages lie closest to what is asked, best first: each file once, with its best
+    /// passage.
+    ///
+    /// A file whose name is what was typed, or has every word typed in it, comes before the ones found by
+    /// meaning alone, the one whose name is most fully typed first. `namesFirst: false` lists by closeness
+    /// alone.
+    ///
+    /// A file whose best passage says nearly the same as that of a file already listed is held back to the
+    /// end of the list, so that one set of look-alikes does not fill its top; pass nil for `holdingBackAlike`
+    /// to leave them where they are.
+    public func search(_ query: String, limit: Int = 30, holdingBackAlike alike: Float? = SemanticIndex.alike,
+                       namesFirst: Bool = true) -> [SemanticMatch] {
+        let asked = query.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !asked.isEmpty, let raw = embedding.vector(for: asked, isQuery: true) else { return [] }
+        lock.lock()
+        let dimension = embedding.dimension
+        let count = dimension > 0 ? unit.count / dimension : 0
+        let unit = self.unit, centre = self.centre, files = self.files, passageFile = self.passageFile, snippets = self.snippets
+        let names = self.names
+        lock.unlock()
+        guard count > 0, raw.count == dimension else { return [] }
+        let wanted = Self.unitVector(raw, centre: centre)
+        var scores = [Float](repeating: 0, count: count)
+        vDSP_mmul(unit, 1, wanted, 1, &scores, 1, vDSP_Length(count), 1, vDSP_Length(dimension))
+        var best: [Int: (score: Float, passage: Int)] = [:]
+        for passage in 0..<count {
+            let file = passageFile[passage]
+            if let known = best[file], known.score >= scores[passage] { continue }
+            best[file] = (scores[passage], passage)
+        }
+        // The files named by what was typed, the most fully named first, the closer one first among equals.
+        var named: [(file: Int, share: Float, score: Float)] = []
+        let typed = namesFirst ? Self.words(ofName: asked) : []
+        if !typed.isEmpty {
+            for (file, name) in names.enumerated() {
+                if let share = Self.share(ofName: name.words, ending: name.ending, typed: typed), let found = best[file] {
+                    named.append((file, share, found.score))
+                }
+            }
+            named.sort { ($0.share, $0.score) > ($1.share, $1.score) }
+            named = Array(named.prefix(limit))
+        }
+        let byName = Set(named.map(\.file))
+        var listed = Array(best.filter { !byName.contains($0.key) }.sorted { $0.value.score > $1.value.score }.prefix(limit - named.count))
+        if let alike {
+            var front: [(key: Int, value: (score: Float, passage: Int))] = []
+            var held: [(key: Int, value: (score: Float, passage: Int))] = []
+            unit.withUnsafeBufferPointer { all in
+                guard let base = all.baseAddress else { return }
+                for candidate in listed {
+                    let isAlike = front.contains { other in
+                        var closeness: Float = 0
+                        vDSP_dotpr(base + candidate.value.passage * dimension, 1, base + other.value.passage * dimension, 1, &closeness, vDSP_Length(dimension))
+                        return closeness >= alike
+                    }
+                    if isAlike { held.append(candidate) } else { front.append(candidate) }
+                }
+            }
+            listed = front + held
+        }
+        let first = named.compactMap { entry in
+            best[entry.file].map { SemanticMatch(url: URL(fileURLWithPath: files[entry.file]), score: $0.score, snippet: snippets[$0.passage], byName: true) }
+        }
+        return first + listed.map { file, found in
+            SemanticMatch(url: URL(fileURLWithPath: files[file]), score: found.score, snippet: snippets[found.passage])
+        }
+    }
+
+    // MARK: Keeping
+
+    private struct Saved: Codable {
+        /// Raised when what is embedded changes (2: the folders and the name in front of each passage,
+        /// passages by the model's own measure with an overlap, a passage for a file without text; 3: many
+        /// more kinds of file, and the kind named after the file's name; 4: each file's size and date, so
+        /// that a file that has not changed is not read again; 5: what is said in films and recordings in
+        /// passages of 120 words, so an index of version 4 is taken up with its films read again).
+        static let current = 5
+        var version = Saved.current
+        var model: String
+        var dimension: Int
+        var files: [String]
+        var stamps: [Stamp]
+        var passageFile: [Int]
+        var snippets: [String]
+        var seconds: Double
+    }
+
+    private func save(seconds: Double) {
+        guard let folder else { return }
+        lock.lock()
+        let saved = Saved(model: embedding.name, dimension: embedding.dimension, files: files, stamps: stamps, passageFile: passageFile,
+                          snippets: snippets, seconds: seconds)
+        let numbers = vectors
+        lock.unlock()
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        guard let json = try? JSONEncoder().encode(saved) else { return }
+        try? json.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
+        let data = numbers.withUnsafeBufferPointer { Data(buffer: $0) }
+        try? data.write(to: folder.appendingPathComponent("vectors.bin"), options: .atomic)
+    }
+
+    /// Takes up the index kept on disk. False when there is none that fits this model.
+    @discardableResult
+    public func load() -> Bool {
+        guard let folder, let json = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
+              var saved = try? JSONDecoder().decode(Saved.self, from: json), saved.version == Saved.current || saved.version == 4,
+              saved.model == embedding.name, saved.dimension == embedding.dimension,
+              let data = try? Data(contentsOf: folder.appendingPathComponent("vectors.bin")),
+              data.count == saved.passageFile.count * saved.dimension * MemoryLayout<Float>.size,
+              saved.snippets.count == saved.passageFile.count, saved.stamps.count == saved.files.count,
+              saved.passageFile.allSatisfy({ $0 >= 0 && $0 < saved.files.count }) else { return false }
+        let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        if saved.version == 4 {
+            // Its films and recordings were cut into passages as documents are: the next build reads them
+            // again (only them), with the passages of speech.
+            for (place, path) in saved.files.enumerated() where DocumentText.kind(of: URL(fileURLWithPath: path)) == .media {
+                saved.stamps[place] = .unfinished
+            }
+        }
+        lock.lock()
+        adopt(files: saved.files, stamps: saved.stamps, passageFile: saved.passageFile, snippets: saved.snippets, vectors: numbers)
+        state.seconds = saved.seconds
+        lock.unlock()
+        return true
+    }
+}
+
+/// Search by meaning, as the app uses it. The real one reads the user's folders; tests put a stand-in in its
+/// place.
+public protocol SemanticSearching: AnyObject, Sendable {
+    /// The folders whose documents are indexed.
+    var folders: [URL] { get }
+    /// What the index holds now (the one kept on disk is taken up the first time).
+    func status() async -> SemanticIndexStatus
+    /// Brings the index up to date with the folders: only what is new or has changed is read, unless
+    /// `fresh` asks for everything to be read anew (the first time everything is read in any case).
+    func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus
+    func search(_ query: String, limit: Int) async -> [SemanticMatch]
+    /// What the index holds each time it changes or is being changed, also by itself (a background
+    /// update, a transcript made): a page that shows results listens, to show them anew.
+    func changes() -> AsyncStream<SemanticIndexStatus>
+    /// Keeps the index up to date by itself from now on.
+    func startWatching()
+}
+
+extension SemanticIndexStatus {
+    /// Files still to be transcribed, of either kind.
+    public var transcriptsWaiting: Int { videosWaiting + recordingsWaiting }
+}
+
+public extension SemanticSearching {
+    /// A stand-in that never changes by itself.
+    func changes() -> AsyncStream<SemanticIndexStatus> { AsyncStream { $0.finish() } }
+    func startWatching() {}
+}
+
+/// The app's own: Apple's model, an index kept in `store`, everything on a queue of its own. Once
+/// `startWatching` is called it keeps itself up to date: a few seconds after anything changes in its folders
+/// it reads what is new or changed, and it transcribes films and sound recordings one at a time, so that
+/// what is said in them is searched as well.
+public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
+    public let folders: [URL]
+    private let store: URL
+    /// Where open models converted for Core ML are kept, one folder each; nil to use Apple's model only.
+    private let models: URL?
+    /// What is said in films and recordings, and who writes it out; nil for neither.
+    private let transcripts: TranscriptStore?
+    private let transcriber: (any MediaTranscribing)?
+    private let queue = DispatchQueue(label: "com.jacknaimer.explorer.semantic", qos: .userInitiated)
+    /// Searches run here, beside a build rather than behind it.
+    private let asking = DispatchQueue(label: "com.jacknaimer.explorer.semantic.search", qos: .userInitiated)
+    /// Where the next update by itself waits for the folders to be quiet.
+    private let timing = DispatchQueue(label: "com.jacknaimer.explorer.semantic.timing", qos: .utility)
+    /// Guards what is below, which is read from any thread.
+    private let lock = NSLock()
+    /// Made on the queue, the first time anything is asked.
+    private var index: SemanticIndex?
+    private var triedModel = false
+    /// Who is told how far a build is, by the ask that brought them.
+    private var listeners: [UUID: @Sendable (SemanticIndexStatus) -> Void] = [:]
+    /// Who hears every change (`changes()`).
+    private var observers: [UUID: AsyncStream<SemanticIndexStatus>.Continuation] = [:]
+    /// When the last build ended, by the clock that stands still while the Mac sleeps, and whether it read
+    /// everything anew.
+    private var lastBuildEnded: TimeInterval = 0
+    private var lastBuildWasFresh = false
+    private var watcher: TreeWatcher?
+    /// Whether the watcher's stream is running (it cannot start while none of the folders is there).
+    private var watching = false
+    /// The look taken every `checkInterval` whatever the stream said.
+    private var check: DispatchSourceTimer?
+    private var nextUpdate: DispatchWorkItem?
+    private var updating = false
+    private var updateAgain = false
+    private var waiting = (videos: 0, recordings: 0)
+    /// How long the folders must be quiet before an update by itself (the system gathers events for two
+    /// seconds before that).
+    var quietTime: TimeInterval = 4
+    /// How often the folders are looked at whatever the system said about them: a change the stream did not
+    /// report (events dropped, a folder that came back) is picked up within this, at the cost of a fraction
+    /// of a second when nothing changed.
+    var checkInterval: TimeInterval = 15 * 60
+
+    public init(folders: [URL], store: URL, models: URL? = nil, transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
+        self.folders = folders
+        self.store = store
+        self.models = models
+        self.transcriber = transcriber
+        transcripts = transcriber == nil ? nil : TranscriptStore(file: store.appendingPathComponent("transcripts.json"))
+    }
+
+    /// For tests: how many asks are waiting on a build or running one.
+    var listenerCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return listeners.count
+    }
+
+    /// For tests: the same service over an index that is given (with a stand-in for the model), and with
+    /// the transcripts that index reads and a stand-in for the transcriber.
+    init(folders: [URL], index: SemanticIndex, transcripts: TranscriptStore? = nil, transcriber: (any MediaTranscribing)? = nil) {
+        self.folders = folders
+        store = folders.first ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
+        models = nil
+        self.transcripts = transcripts
+        self.transcriber = transcriber
+        self.index = index
+        triedModel = true
+    }
+
+    /// The index, with what is kept on disk taken up. Nil when Apple's model is not on this Mac. (On the queue.)
+    private func ready() -> SemanticIndex? {
+        lock.lock()
+        let known = index
+        let tried = triedModel
+        triedModel = true
+        lock.unlock()
+        if let known { return known }
+        guard !tried else { return nil }
+        // The model trained for search when its files are here; Apple's general one otherwise.
+        let embedding: (any TextEmbedding)? = models.flatMap { CoreMLTextEmbedding.first(in: $0) } ?? AppleTextEmbedding()
+        guard let embedding else { return nil }
+        let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts)
+        made.load()
+        lock.lock()
+        index = made
+        lock.unlock()
+        return made
+    }
+
+    private func onQueue<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
+        await withCheckedContinuation { continuation in
+            queue.async { continuation.resume(returning: work()) }
+        }
+    }
+
+    /// The index's own state with what the service adds: the films and recordings still to be transcribed.
+    private func told(_ status: SemanticIndexStatus) -> SemanticIndexStatus {
+        var told = status
+        lock.lock()
+        (told.videosWaiting, told.recordingsWaiting) = waiting
+        lock.unlock()
+        return told
+    }
+
+    /// Tells everyone who listens (`changes()`).
+    private func tell(_ status: SemanticIndexStatus) {
+        lock.lock()
+        let hearing = Array(observers.values)
+        lock.unlock()
+        for observer in hearing { observer.yield(status) }
+    }
+
+    /// What the index holds, at once: while a build runs this says so and how far it is.
+    public func status() async -> SemanticIndexStatus {
+        let known = lock.withLock { index }
+        if let known { return told(known.status) }
+        return await onQueue { [self] in
+            guard let index = ready() else {
+                var none = SemanticIndexStatus()
+                none.modelAvailable = false
+                return none
+            }
+            return told(index.status)
+        }
+    }
+
+    /// Makes the index anew, or joins the build that is running: whoever asks while one runs hears how far
+    /// it is and gets its result, and no second build follows it. (Two copies of the page each started one,
+    /// one after the other.) Reading everything anew (`fresh`) also tries again the films and
+    /// recordings whose transcript could not be made. (The app reads anew only when the kept index does not
+    /// fit; there is no button for it.)
+    public func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus {
+        if fresh, let transcripts {
+            transcripts.forgetFailures()
+        }
+        let done = await read(fresh: fresh, onProgress: onProgress)
+        if fresh, transcriber != nil { scheduleUpdate(after: 1) }
+        return done
+    }
+
+    private func read(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus {
+        let folders = self.folders
+        let asked = ProcessInfo.processInfo.systemUptime
+        let key = UUID()
+        lock.withLock { listeners[key] = onProgress }
+        let done = await onQueue { [self] in
+            defer {
+                lock.lock()
+                listeners[key] = nil
+                lock.unlock()
+            }
+            guard let index = ready() else {
+                var none = SemanticIndexStatus()
+                none.modelAvailable = false
+                return none
+            }
+            // A build that ended after this was asked for is the one that was waited for, unless this asks
+            // for everything to be read anew and that one only read what had changed (found in review,
+            // 2026-11-27).
+            lock.lock()
+            let ended = lastBuildEnded
+            let endedFresh = lastBuildWasFresh
+            lock.unlock()
+            if ended > asked, endedFresh || !fresh { return told(index.status) }
+            let done = index.build(roots: folders, fresh: fresh) { [self] progress in
+                let progress = told(progress)
+                lock.lock()
+                let hearing = Array(listeners.values)
+                lock.unlock()
+                for listener in hearing { listener(progress) }
+                tell(progress)
+            }
+            lock.lock()
+            lastBuildEnded = ProcessInfo.processInfo.systemUptime
+            lastBuildWasFresh = fresh
+            lock.unlock()
+            return told(done)
+        }
+        tell(done)
+        return done
+    }
+
+    /// Searches what the index holds now. It does not wait for a build that is running: until the build
+    /// is done the index it replaces answers.
+    public func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+        let known = lock.withLock { index }
+        guard let known else { return await onQueue { [self] in ready()?.search(query, limit: limit) ?? [] } }
+        return await withCheckedContinuation { continuation in
+            asking.async { continuation.resume(returning: known.search(query, limit: limit)) }
+        }
+    }
+
+    // MARK: Keeping itself up to date
+
+    public func changes() -> AsyncStream<SemanticIndexStatus> {
+        let (stream, continuation) = AsyncStream.makeStream(of: SemanticIndexStatus.self, bufferingPolicy: .bufferingNewest(1))
+        let key = UUID()
+        lock.withLock { observers[key] = continuation }
+        continuation.onTermination = { [weak self] _ in
+            guard let self else { return }
+            self.lock.withLock { self.observers[key] = nil }
+        }
+        return stream
+    }
+
+    /// Watches the folders from now on, looks at them `firstLookAfter` seconds from now (what changed while
+    /// Explorer was not running) and every `checkInterval` after that, and tries again the films and
+    /// recordings whose transcript could not be made the last time Explorer ran.
+    public func startWatching() {
+        startWatching(firstLookAfter: 15)
+    }
+
+    func startWatching(firstLookAfter delay: TimeInterval) {
+        let folders = self.folders
+        lock.lock()
+        guard watcher == nil else {
+            lock.unlock()
+            return
+        }
+        let made = TreeWatcher(folders: folders) { [weak self] paths in
+            guard let self, paths.contains(where: { TreeWatcher.matters($0, under: folders) }) else { return }
+            self.scheduleUpdate(after: self.quietTime)
+        }
+        watcher = made
+        let timer = DispatchSource.makeTimerSource(queue: timing)
+        // (Leeway lets the system fold the look in with other work; a tenth of the interval, at most 30 s.)
+        timer.schedule(deadline: .now() + checkInterval, repeating: checkInterval,
+                       leeway: .milliseconds(Int(min(30, checkInterval / 10) * 1000)))
+        timer.setEventHandler { [weak self] in
+            guard let self else { return }
+            self.keepWatching()
+            // At once, not after a quiet time: this is no change being written. (One update at a time; one
+            // asked for while another runs follows it.)
+            Task.detached(priority: .utility) { await self.update() }
+        }
+        check = timer
+        lock.unlock()
+        transcripts?.forgetFailures()
+        keepWatching()
+        timer.resume()
+        scheduleUpdate(after: delay)
+    }
+
+    /// Starts the watcher's stream when it is not running (it could not start while none of the folders was
+    /// there, at login say).
+    private func keepWatching() {
+        let (running, started) = lock.withLock { (watcher, watching) }
+        guard let running, !started, running.start() else { return }
+        lock.withLock { watching = true }
+    }
+
+    /// Stops watching (tests; the app watches for as long as it runs).
+    func stopWatching() {
+        lock.lock()
+        let running = watcher
+        watcher = nil
+        watching = false
+        nextUpdate?.cancel()
+        nextUpdate = nil
+        check?.cancel()
+        check = nil
+        lock.unlock()
+        running?.stop()
+    }
+
+    /// An update by itself `seconds` from now, unless another change comes first (then from that one).
+    func scheduleUpdate(after seconds: TimeInterval) {
+        let work = DispatchWorkItem { [weak self] in
+            guard let self else { return }
+            Task.detached(priority: .utility) { await self.update() }
+        }
+        lock.lock()
+        nextUpdate?.cancel()
+        nextUpdate = work
+        lock.unlock()
+        timing.asyncAfter(deadline: .now() + seconds, execute: work)
+    }
+
+    /// Brings everything up to date by itself: what is new or changed is read (films and recordings by
+    /// their names until they are transcribed), then the films and recordings not yet transcribed are,
+    /// one at a time, and read again with what is said in them. One update at a time: one asked for while
+    /// another runs follows it.
+    func update() async {
+        let joined = lock.withLock { () -> Bool in
+            if updating {
+                updateAgain = true
+                return true
+            }
+            updating = true
+            return false
+        }
+        if joined { return }
+        while true {
+            _ = await read(fresh: false) { _ in }
+            if await transcribeWaiting() > 0 {
+                _ = await read(fresh: false) { _ in }
+            }
+            let again = lock.withLock { () -> Bool in
+                let again = updateAgain
+                updateAgain = false
+                if !again { updating = false }
+                return again
+            }
+            if !again { return }
+        }
+    }
+
+    /// Transcribes the films and recordings in the folders that have no transcript yet (or have changed
+    /// since), saying how many are left as it goes. Returns how many it made.
+    private func transcribeWaiting() async -> Int {
+        guard let transcriber, let transcripts else { return 0 }
+        let folders = self.folders
+        let waitingFiles = await Task.detached(priority: .utility) { () -> [URL] in
+            transcripts.forgetMissing()
+            return DocumentText.documents(under: folders).filter {
+                DocumentText.kind(of: $0) == .media && !DocumentText.isElsewhere($0) && transcripts.text(for: $0) == nil
+            }
+        }.value
+        guard !waitingFiles.isEmpty else { return 0 }
+        func count(_ files: [URL]) -> (videos: Int, recordings: Int) {
+            let videos = files.filter { DocumentText.movieEndings.contains($0.pathExtension.lowercased()) }.count
+            return (videos, files.count - videos)
+        }
+        var left = waitingFiles
+        var made = 0
+        while !left.isEmpty {
+            let counted = count(left)
+            lock.withLock { waiting = (counted.videos, counted.recordings) }
+            if let index = lock.withLock({ index }) { tell(told(index.status)) }
+            let url = left.removeFirst()
+            let said = await transcriber.transcript(of: url)
+            transcripts.save(said ?? "", for: url, failed: said == nil)
+            made += 1
+        }
+        lock.withLock { waiting = (0, 0) }
+        return made
+    }
+}

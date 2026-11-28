@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+    <key>CFBundleDevelopmentRegion</key><string>en</string>
+    <key>CFBundleExecutable</key><string>Explorer</string>
+    <key>CFBundleIdentifier</key><string>com.jacknaimer.explorer</string>
+    <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+    <key>CFBundleName</key><string>Explorer</string>
+    <key>CFBundleIconFile</key><string>AppIcon</string>
+    <key>CFBundleDisplayName</key><string>Explorer</string>
+    <key>CFBundlePackageType</key><string>APPL</string>
+    <key>CFBundleShortVersionString</key><string>0.1</string>
+    <key>CFBundleVersion</key><string>0</string>
+    <key>LSMinimumSystemVersion</key><string>27.0</string>
+    <key>LSApplicationCategoryType</key><string>public.app-category.utilities</string>
+    <key>NSPrincipalClass</key><string>NSApplication</string>
+    <key>NSHighResolutionCapable</key><true/>
+    <key>NSSupportsSuddenTermination</key><false/>
+    <key>NSDesktopFolderUsageDescription</key><string>Explorer shows and manages the files in your Desktop folder.</string>
+    <key>NSDocumentsFolderUsageDescription</key><string>Explorer shows and manages the files in your Documents folder.</string>
+    <key>NSDownloadsFolderUsageDescription</key><string>Explorer shows and manages the files in your Downloads folder.</string>
+    <key>NSRemovableVolumesUsageDescription</key><string>Explorer shows and manages the files on external disks.</string>
+    <key>NSNetworkVolumesUsageDescription</key><string>Explorer shows and manages the files on network volumes.</string>
+    <key>NSFileProviderDomainUsageDescription</key><string>Explorer shows and manages the files in your cloud storage folders.</string>
+    <key>NSAppDataUsageDescription</key><string>Explorer shows the folders other apps keep their data in when you browse to them.</string>
+    <key>NSSystemPolicyAppDataDetailedUsageDescription</key><string>Explorer shows the folders other apps keep their data in when you browse to them.</string>
+    <key>NSAppBundlesUsageDescription</key><string>Explorer renames, moves and deletes apps when you ask it to.</string>
+    <key>NSLocalNetworkUsageDescription</key><string>Explorer looks for computers on your network that share files, to list them under Network.</string>
+    <key>NSBonjourServices</key>
+    <array>
+        <string>_smb._tcp</string>
+        <string>_rfb._tcp</string>
+        <string>_device-info._tcp</string>
+    </array>
+    <key>NSAppleEventsUsageDescription</key><string>Explorer asks Finder to move items to the Trash, so that Put Back works for every one of them. Nothing else is asked of Finder.</string>
+    <key>CFBundleDocumentTypes</key>
+    <array>
+        <dict>
+            <key>CFBundleTypeName</key><string>Folder</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>Alternate</string>
+            <key>LSItemContentTypes</key><array><string>public.folder</string></array>
+        </dict>
+        <dict>
+            <key>CFBundleTypeName</key><string>Item</string>
+            <key>CFBundleTypeRole</key><string>Viewer</string>
+            <key>LSHandlerRank</key><string>None</string>
+            <key>LSItemContentTypes</key><array><string>public.item</string></array>
+        </dict>
+    </array>
+</dict>
+</plist>

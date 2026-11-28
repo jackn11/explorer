@@ -1,0 +1,212 @@
+import AppKit
+
+/// The sidebar's outline view. It never takes the keyboard (a click in Finder's sidebar leaves the keyboard
+/// with the files), and it reports each click on a row with the modifier keys that were held.
+final class SidebarOutlineView: NSOutlineView {
+    /// Places spring open under a drag (`SpringLoading.swift`).
+    let spring = SpringLoader()
+    /// Called for a click on a row: the row, and the modifier keys held when the mouse went down.
+    var onRowClick: ((Int, NSEvent.ModifierFlags) -> Void)?
+
+    /// Called at every whole reload; tests count them (changes are applied row by row, not by reloading).
+    var onReload: (() -> Void)?
+
+    private var clickModifiers: NSEvent.ModifierFlags = []
+    /// Whether AppKit sent the action for the press being handled.
+    private var didReportClick = false
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        target = self
+        action = #selector(rowAction(_:))
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    override var acceptsFirstResponder: Bool { false }
+
+    /// Builds the menu for a right-click (or Control-click) on a row; nil for a row that has none.
+    var menuForRow: ((Int) -> NSMenu?)?
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = row(at: convert(event.locationInWindow, from: nil))
+        return row >= 0 ? menuForRow?(row) : nil
+    }
+
+    override func reloadData() {
+        onReload?()
+        super.reloadData()
+    }
+
+    /// AppKit's action for a click: it has followed the press to its release on a row.
+    @objc private func rowAction(_ sender: Any?) {
+        didReportClick = true
+        let row = clickedRow
+        if row >= 0 {
+            onRowClick?(row, clickModifiers)
+        }
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        clickModifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        didReportClick = false
+        super.mouseDown(with: event)
+        // AppKit follows the press to its release and sends the action. It does not when the app is not
+        // the active one (seen in the tests, whose windows are never active: it returns at once and leaves
+        // the release in the event queue). A click must not be lost then: when the release is still
+        // waiting and it is on the row that was pressed, the click is reported from here.
+        guard !didReportClick, let release = MouseRelease.take(after: event, in: window) else { return }
+        let pressed = row(at: convert(event.locationInWindow, from: nil))
+        guard pressed >= 0, pressed == row(at: convert(release.locationInWindow, from: nil)) else { return }
+        onRowClick?(pressed, clickModifiers)
+    }
+}
+
+/// The release of a mouse press that AppKit did not follow, still waiting in the event queue.
+enum MouseRelease {
+    /// The left-mouse-up that belongs to `press`, if it is the next mouse button event waiting. A press
+    /// that AppKit followed has had its release taken out already; what waits then, if anything, starts
+    /// with the next press and is left alone.
+    private static func waiting(after press: NSEvent, in window: NSWindow?) -> NSEvent? {
+        guard let window,
+              let next = window.nextEvent(matching: [.leftMouseDown, .leftMouseUp], until: .distantPast,
+                                          inMode: .eventTracking, dequeue: false),
+              next.type == .leftMouseUp, next.windowNumber == press.windowNumber,
+              next.timestamp >= press.timestamp else { return nil }
+        return next
+    }
+
+    /// Whether the release of `press` is waiting.
+    static func isWaiting(after press: NSEvent, in window: NSWindow?) -> Bool {
+        waiting(after: press, in: window) != nil
+    }
+
+    /// Takes the release of `press` out of the queue, if it is waiting.
+    static func take(after press: NSEvent, in window: NSWindow?) -> NSEvent? {
+        guard waiting(after: press, in: window) != nil else { return nil }
+        return window?.nextEvent(matching: .leftMouseUp, until: .distantPast, inMode: .eventTracking, dequeue: true)
+    }
+}
+
+/// The eject button of a volume's row. It remembers the modifier keys of the click that pressed it
+/// (Option and Control decide what Eject means on a disk with several volumes).
+final class SidebarEjectButton: NSButton {
+    /// The modifier keys held when the mouse went down on the button.
+    private(set) var clickModifiers: NSEvent.ModifierFlags = []
+    private var didSendAction = false
+
+    override func sendAction(_ action: Selector?, to target: Any?) -> Bool {
+        didSendAction = true
+        return super.sendAction(action, to: target)
+    }
+
+    override func mouseDown(with event: NSEvent) {
+        clickModifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+        didSendAction = false
+        super.mouseDown(with: event)
+        // As in the outline view: when AppKit did not follow the press and its release is waiting, the
+        // button's own cell follows it (and sends the action if the release is on the button).
+        guard !didSendAction, MouseRelease.isWaiting(after: event, in: window) else { return }
+        _ = cell?.trackMouse(with: event, in: bounds, of: self, untilMouseUp: true)
+    }
+}
+
+/// A row of the sidebar: a template icon, the title, and for a volume that can be ejected an eject button
+/// at the right.
+///
+/// The icon and the title are the cell view's standard `imageView` and `textField`, so AppKit sizes them for
+/// the system's sidebar icon size; the button is placed here.
+final class SidebarCellView: NSTableCellView {
+    let iconView = NSImageView()
+    let titleField = NSTextField(labelWithString: "")
+    let ejectButton = SidebarEjectButton()
+
+    /// Whether the row is drawn dimmed: a favourite that cannot be reached now.
+    private(set) var isDimmed = false
+
+    private static let buttonSide: CGFloat = 18
+    private static let buttonGap: CGFloat = 4
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 180, height: 28))
+        self.identifier = identifier
+
+        iconView.imageScaling = .scaleProportionallyDown
+        addSubview(iconView)
+        imageView = iconView
+
+        titleField.lineBreakMode = .byTruncatingTail
+        titleField.cell?.truncatesLastVisibleLine = true
+        addSubview(titleField)
+        textField = titleField
+
+        ejectButton.isBordered = false
+        ejectButton.bezelStyle = .accessoryBarAction
+        ejectButton.image = NSImage(systemSymbolName: "eject.fill", accessibilityDescription: "Eject")
+        ejectButton.imagePosition = .imageOnly
+        ejectButton.imageScaling = .scaleProportionallyDown
+        ejectButton.contentTintColor = .secondaryLabelColor
+        ejectButton.toolTip = "Eject"
+        ejectButton.setAccessibilityLabel("Eject")
+        ejectButton.isHidden = true
+        addSubview(ejectButton)
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// Fills the row.
+    func show(title: String, image: NSImage?, isDimmed: Bool, canEject: Bool) {
+        titleField.stringValue = title
+        iconView.image = image
+        self.isDimmed = isDimmed
+        titleField.textColor = isDimmed ? .tertiaryLabelColor : .labelColor
+        iconView.alphaValue = isDimmed ? 0.45 : 1
+        ejectButton.isHidden = !canEject
+        needsLayout = true
+    }
+
+    override func layout() {
+        super.layout()
+        guard !ejectButton.isHidden else { return }
+        let side = Self.buttonSide
+        ejectButton.frame = NSRect(x: bounds.maxX - side - 2, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
+        // The title ends before the button.
+        var title = titleField.frame
+        let limit = ejectButton.frame.minX - Self.buttonGap
+        if title.maxX > limit {
+            title.size.width = max(0, limit - title.minX)
+            titleField.frame = title
+        }
+    }
+}
+
+/// A heading of the sidebar ("Favorites"). The outline view styles the text of a group row itself.
+final class SidebarHeadingCellView: NSTableCellView {
+    let titleField = NSTextField(labelWithString: "")
+
+    init(identifier: NSUserInterfaceItemIdentifier) {
+        super.init(frame: NSRect(x: 0, y: 0, width: 180, height: 24))
+        self.identifier = identifier
+        titleField.lineBreakMode = .byTruncatingTail
+        addSubview(titleField)
+        textField = titleField
+    }
+
+    @available(*, unavailable)
+    required init?(coder: NSCoder) { fatalError("not used") }
+
+    /// The frame this view last gave the title, to tell AppKit's placing from its own.
+    private var placedFrame: NSRect?
+
+    /// The outline view places a heading's title itself; Finder's stands 2 points lower in its row.
+    override func layout() {
+        super.layout()
+        var frame = titleField.frame
+        guard frame != placedFrame, !frame.isEmpty else { return }
+        frame.origin.y -= 2
+        titleField.frame = frame
+        placedFrame = frame
+    }
+}

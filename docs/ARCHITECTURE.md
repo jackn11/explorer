@@ -1,0 +1,56 @@
+# How Explorer is built
+
+Explorer is a Swift package (Swift 6 language mode, macOS 27) with no dependencies. `scripts/build-app.sh`
+turns its executable into an app bundle; everything else is plain `swift build` and `swift test`.
+
+## Modules
+
+Each may use only the ones above it:
+
+| module | what it holds |
+|---|---|
+| `ExplorerCore` | The model (items, places, sorting, grouping), paths, folder listing and watching (`DirectorySource`, `DirectoryWatcher`), and the file operations with their undo (`FileOperations`, `CopyEngine`). No UI. |
+| `ExplorerSystem` | What is read from or handed to macOS and Finder: Finder's settings and sidebar lists, volumes, the network, Open and Save dialogs, the search by meaning (`SemanticIndex`, the document readers, the transcripts of films and recordings). The deprecated LSSharedFileList calls live behind the C target `CSharedFileList`. |
+| `ExplorerSearch` | The Spotlight engine (`MDQuery`) and Finder's query strings: typed keywords, criteria, saved searches. |
+| `ExplorerApp` | The AppKit UI, as a library so that tests drive it in-process. Main-actor by default. |
+| `Explorer` | The executable: an entry point only. |
+
+## Rules the code keeps
+
+- **Apple's controls, as Finder uses them.** Column view is a strip of view-based tables, the list an
+  outline view, the sidebar Finder's own lists read through LSSharedFileList, search the same Spotlight
+  queries Finder's search box makes. Words, order, shortcuts and behaviour follow Finder's.
+- **No private API.** The build checks the symbols the binary imports and refuses undeclared ones.
+- **Nothing blocks the main thread on the disk.** Every system API that calls back on a thread of its own
+  (FSEvents, MDQuery, thumbnails, copyfile, NetFS, unmounting) is wrapped below `ExplorerApp` and offered
+  to it as async functions, streams or main-actor callbacks. `ExplorerApp` never hands a closure to such an
+  API: a main-actor closure called from another thread traps at run time in Swift 6.
+- **One gateway to the outside.** In `ExplorerApp`, everything that reaches beyond the app's own views
+  goes through `AppServices` (`Sources/ExplorerApp/Services`): sounds, the clipboard, other apps, windows
+  and dialogs put on screen, stored settings. `scripts/check-sources.sh` fails the build otherwise, and the
+  tests replace every service with a silent stand-in.
+- **Errors are values.** No `try!`, no force unwraps on what comes from the disk, the system or the user.
+
+## Tests
+
+`swift test` runs more than a thousand tests with Swift Testing. The UI tests build real windows from a `TestWorld`
+(`Tests/ExplorerAppTests/Support/TestDoubles.swift`: recorders for sounds, other apps, windows and
+dialogs; a private clipboard; settings kept in memory; stand-in item sources and icons) and show them
+through `HiddenWindows`, outside every display or behind the desktop picture, never with the keyboard.
+Files a test needs are made in a scratch folder named `explorer-tests-<uuid>` and removed. Picture tests
+save what the windows look like when `EXPLORER_SNAPSHOT_DIR` is set (`scripts/uitest.sh`).
+
+Two things a test of a view cannot prove: that a click reaches the view in the real window (a view in a
+toolbar that is not opaque lets the window take the press for a drag), and that a key reaches it (a file
+view takes Option with a letter for a name being typed). For those, ask the window what a point lands on,
+and take keys that must work everywhere in `ExplorerWindow.keyCommand`.
+
+## Search by meaning
+
+Documents in the indexed folders are read by kind (`DocumentText`), cut into passages, and each passage,
+with the folders and the file's name in front of it, is turned into a vector by a model on the Mac
+(`CoreMLTextEmbedding` for an open model converted for Core ML, `AppleTextEmbedding` otherwise). A search
+turns the words typed into a vector the same way and lists the files whose passages lie closest, files
+named by what was typed first. Films and recordings are transcribed by Apple's on-device speech model
+(`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
+(`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.

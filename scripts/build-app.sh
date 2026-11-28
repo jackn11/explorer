@@ -1,0 +1,87 @@
+#!/bin/bash
+# Builds Explorer.app from source into build/Explorer.app. With --install it also puts it in
+# ~/Applications (an Explorer that is open is quit first, and started again afterwards).
+#
+#   scripts/build-app.sh             build and sign build/Explorer.app
+#   scripts/build-app.sh --install   the same, then install it in ~/Applications
+#
+# Signing: with EXPLORER_SIGN_IDENTITY set to one of your code-signing identities ("Developer ID
+# Application: …" to hand the app to others, "Apple Development: …" for your own Macs), the app is signed
+# with it and the hardened runtime; otherwise it is signed "ad hoc", which runs on the Mac that built it.
+# macOS ties the permissions you give Explorer (Full Disk Access, controlling Finder) to the app's identifier
+# and signature: an ad-hoc signature changes with every build, so those permissions may have to be given
+# again after an update. A stable identity keeps them.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+INSTALL=0
+[[ "${1:-}" == "--install" ]] && INSTALL=1
+NAME=Explorer
+APP=build/$NAME.app
+DEST="$HOME/Applications/$NAME.app"
+step() { printf '\n== %s\n' "$1"; }
+
+step "check the sources"
+scripts/check-sources.sh
+
+step "build (release, Apple silicon)"
+swift build -c release --arch arm64
+BIN=$(swift build -c release --arch arm64 --show-bin-path)/$NAME
+
+step "check imports"
+# No private API: the binary must not import the undeclared Spotlight functions Finder uses, names that
+# LSSharedFileList.h does not declare, or AppKit's private classes. (A guard, not a proof.)
+IMPORTS=$(nm -u "$BIN" 2>/dev/null | awk '{print $NF}')
+BAD=$(echo "$IMPORTS" | grep -E '^(__MD|_MDQuerySetMatches|_OBJC_CLASS_\$__(NS|QL|CF|LS|MD)|_OBJC_CLASS_\$_NSBrowserTableView$)' || true)
+LSBAD=$(echo "$IMPORTS" | grep -E '^_kLSSharedFileList' | grep -vxE '_kLSSharedFileList(FavoriteVolumes|FavoriteItems|RecentApplicationItems|RecentDocumentItems|RecentServerItems|SessionLoginItems|GlobalLoginItems|RecentItemsMaxAmount|VolumesComputerVisible|VolumesIDiskVisible|VolumesNetworkVisible|ItemBeforeFirst|ItemLast|ItemHidden|LoginItemHidden)' || true)
+if [[ -n "$BAD$LSBAD" ]]; then
+  echo "Undeclared symbols imported (private API is not allowed):"
+  echo "$BAD$LSBAD" | head -20
+  exit 1
+fi
+echo "imports: $(echo "$IMPORTS" | wc -l | tr -d ' ') symbols, none undeclared"
+
+step "assemble $NAME.app"
+rm -rf "$APP"
+mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+cp "$BIN" "$APP/Contents/MacOS/$NAME"
+cp Resources/Info.plist "$APP/Contents/Info.plist"
+BUILD_NUMBER=${EXPLORER_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}
+/usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"
+cp Resources/AppIcon.icns "$APP/Contents/Resources/AppIcon.icns"
+plutil -lint "$APP/Contents/Info.plist" > /dev/null
+
+# The linker leaves the path of every object file it read in the binary's debug entries (the folder the
+# build ran in, the user's name with it); the app needs none of them.
+step "strip debug paths"
+strip -S "$APP/Contents/MacOS/$NAME"
+
+step "sign"
+if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+  codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --options runtime --timestamp \
+    --entitlements Resources/Explorer.entitlements "$APP"
+else
+  codesign --force --sign - "$APP"
+fi
+codesign --verify --strict "$APP"
+echo "built: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"), build $BUILD_NUMBER)"
+[[ $INSTALL == 1 ]] || exit 0
+
+step "install in ~/Applications"
+running() { pgrep -fx "$DEST/Contents/MacOS/$NAME" || true; }
+WAS_RUNNING=0
+if [[ -n "$(running)" ]]; then
+  WAS_RUNNING=1
+  kill $(running)          # Explorer turns this into a normal quit, saving its windows
+  for _ in $(seq 1 50); do [[ -z "$(running)" ]] && break; sleep 0.1; done
+  [[ -z "$(running)" ]] || { echo "Explorer did not quit; not installing."; exit 1; }
+fi
+mkdir -p "$HOME/Applications"
+rm -rf "$DEST.new"
+ditto "$APP" "$DEST.new"
+rm -rf "$DEST"
+mv "$DEST.new" "$DEST"
+/System/Library/Frameworks/CoreServices.framework/Versions/A/Frameworks/LaunchServices.framework/Versions/A/Support/lsregister -f "$DEST"
+echo "installed: $DEST"
+# An Explorer that was open comes back with the windows it had.
+[[ $WAS_RUNNING == 1 ]] && open -g -a "$DEST" --args --resume-windows
+exit 0
