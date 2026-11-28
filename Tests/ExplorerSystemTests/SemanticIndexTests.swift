@@ -100,9 +100,14 @@ import Testing
         #expect(await service.status().passages == 0)
         let heard = HeardCount()
         async let first = service.build(fresh: false) { _ in }
-        // The build runs and stays at its first passages until the model is let go.
+        // The build runs and stays at its first passages until the model is let go. (It says it is building
+        // before it has listed the folder: wait for the files it found, not only for the build.)
+        func foundItsFiles() async -> Bool {
+            let status = await service.status()
+            return status.isBuilding && status.filesFound == 4
+        }
         var waited = 0
-        while !(await service.status().isBuilding), waited < 2000 {
+        while !(await foundItsFiles()), waited < 2000 {
             try await Task.sleep(for: .milliseconds(5))
             waited += 1
         }
