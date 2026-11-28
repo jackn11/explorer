@@ -82,8 +82,9 @@ extension UITests {
             let controller = BrowserWindowController(services: world.services, location: .folder(documents), places: SystemPlaces(home: Self.root))
             let window = try #require(controller.window as? ExplorerWindow)
             window.appearance = NSAppearance(named: .aqua)
-            // Tall enough for the whole sidebar but the end of its tags, as in a window of that height.
-            window.setContentSize(NSSize(width: 1000, height: 840))
+            // Tall enough for the sidebar down to its last place (Trash); the tags are below it, out of view,
+            // as in a window of that height.
+            window.setContentSize(NSSize(width: 1000, height: 670))
             try HiddenWindows.show(window, .belowDesktop)
             window.drawAsFocusedWindow()
 
