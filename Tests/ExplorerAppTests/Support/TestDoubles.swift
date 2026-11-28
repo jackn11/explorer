@@ -35,6 +35,26 @@ final class RecordingAirDropReceiving: AirDropReceivingSetting, @unchecked Senda
     }
 }
 
+/// The Mac's file viewer without the Mac: says what a test sets, records what was asked, and answers as told.
+final class RecordingFileViewer: FileViewerSetting {
+    /// What it says now: nil (cannot be told), false (Finder) or true (Explorer).
+    var isExplorer: Bool? = false
+    /// Whether making Explorer the file viewer works.
+    var succeeds = true
+    private(set) var madeExplorer = 0
+    private(set) var restoredFinder = 0
+    func makeExplorer() -> Bool {
+        madeExplorer += 1
+        if succeeds { isExplorer = true }
+        return succeeds
+    }
+    func restoreFinder() -> Bool {
+        restoredFinder += 1
+        isExplorer = false
+        return true
+    }
+}
+
 /// Connect to Server without a server: records the addresses and answers as told.
 final class RecordingServers: ServerMounting, @unchecked Sendable {
     // `@unchecked Sendable`: used from the main actor only, in tests.
@@ -67,6 +87,7 @@ final class TestWorld {
     var services: AppServices
     let servers = RecordingServers()
     let airDropReceiving = RecordingAirDropReceiving()
+    let fileViewer = RecordingFileViewer()
 
     init(settings seed: BrowserSettings = BrowserSettings()) {
         settings = SettingsStore(store: store, seed: seed)
@@ -82,6 +103,7 @@ final class TestWorld {
         services.openDialogs = openDialogs
         services.servers = servers
         services.airDropReceiving = airDropReceiving
+        services.fileViewer = fileViewer
         // The Trash journal of this world is kept in memory: no file to leave behind. (A test of the
         // journal's own file makes its own in a scratch folder.)
         services.useTrashJournal(TrashJournal())

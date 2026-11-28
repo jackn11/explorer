@@ -60,13 +60,10 @@ see [scripts/semantic/README.md](scripts/semantic/README.md). The index and the 
 
 ## Making Explorer the file viewer
 
-With this repository downloaded:
-
-```sh
-scripts/default-file-viewer.sh on       # "Show in Finder" and opening a folder go to Explorer
-scripts/default-file-viewer.sh status
-scripts/default-file-viewer.sh off      # back to Finder (do this before deleting Explorer)
-```
+The first time it opens, Explorer asks whether to become the Mac's default file viewer: folders you open,
+and "Show in Finder" in other apps, then go to Explorer (folders from your next login on). Change it any time
+with "Use Explorer as the default file viewer" in Explorer's Settings, and switch back to Finder there before
+deleting Explorer.
 
 ## Building from source
 

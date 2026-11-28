@@ -202,6 +202,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
             let shown = await FullDiskAccess.explainIfNeeded(services: services, on: windows.frontController?.window, state: self.fullDiskAccess)
             // At every other launch the answer goes to the log only.
             if !shown { LaunchFacts.recordAccess(await self.fullDiskAccess()) }
+            // Once: whether Explorer should be the Mac's file viewer.
+            await FileViewerQuestion.askIfNeeded(services: services, on: windows.frontController?.window)
         }
     }
 

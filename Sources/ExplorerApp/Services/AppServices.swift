@@ -55,6 +55,9 @@ public struct AppServices {
     /// Who may discover this Mac with AirDrop, changed through Explorer's shortcut. Tests put a stand-in
     /// here: nothing they do changes AirDrop or runs a shortcut.
     public var airDropReceiving: any AirDropReceivingSetting = ShortcutAirDropReceiving()
+    /// Whether Explorer is the Mac's file viewer, and switching it. Nothing to tell and nothing changed unless
+    /// the running app says otherwise (`live`): a test never changes the Mac's file viewer.
+    public var fileViewer: any FileViewerSetting = NoFileViewerSetting()
     /// Where the items Explorer moved to the Trash came from, for Put Back. The app's is a file of its own
     /// (`live()`); tests give one in a scratch folder, or none.
     public var trashJournal: TrashJournal?
@@ -151,6 +154,9 @@ public struct AppServices {
         services.savedSearchesFolder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Saved Searches", isDirectory: true)
         services.network = BonjourNetworkBrowser()
+        services.fileViewer = SystemFileViewerSetting(bundleIdentifier: ExplorerInfo.bundleIdentifier,
+                                                      backups: SessionStore.defaultFile.deletingLastPathComponent()
+                                                          .appendingPathComponent("Backups", isDirectory: true))
         services.heldModifiers = { NSEvent.modifierFlags }
         services.trashFolders = { await Task.detached { TrashFolders.all() }.value }
         services.trashProbe = .system
