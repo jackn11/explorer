@@ -1,6 +1,7 @@
 #!/bin/bash
 # Makes the files to hand to someone with a Mac: dist/Explorer-<version>.zip and dist/Explorer-<version>.dmg
-# (the app and a link to Applications, to drag it into). Built by scripts/build-app.sh.
+# (the app and a link to Applications, to drag it into), and dist/Explorer.dmg, the same disk image under the
+# name the README's download link uses. Built by scripts/build-app.sh.
 #
 # To give the app to others without macOS warning them about it, sign it with a Developer ID and have Apple
 # notarize it:
@@ -33,5 +34,8 @@ if [[ -n "${EXPLORER_NOTARY_PROFILE:-}" ]]; then
 fi
 # A zip keeps the times of its files in local time, which would tell the builder's time zone: UTC.
 TZ=UTC ditto -c -k --keepParent "$APP" "$ZIP"
+# The same disk image under a name that stays the same from release to release: the README's download link
+# (releases/latest/download/Explorer.dmg) names it, so upload it with every release.
+cp "$DMG" dist/Explorer.dmg
 echo
-shasum -a 256 "$ZIP" "$DMG"
+shasum -a 256 "$ZIP" "$DMG" dist/Explorer.dmg

@@ -13,7 +13,7 @@ both stay in step.
 
 ## Easy install
 
-1. Download `Explorer-<version>.dmg` from the [latest release](../../releases/latest).
+1. [Download Explorer](../../releases/latest/download/Explorer.dmg) (the latest version).
 2. Open it and drag **Explorer** into **Applications**.
 3. Open Explorer. The app is not notarized by Apple, so the first time macOS refuses to open it: go to
    System Settings > Privacy & Security, click **Open Anyway** next to Explorer, and confirm.
