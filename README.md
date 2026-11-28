@@ -2,7 +2,7 @@
 
 # Explorer
 
-A file manager for the Mac that works the way Finder does, and is fully open source, so you can change
+The open source version of Finder for the Mac, so you can change
 anything about it.
 
 ![Explorer in column view](docs/images/1-columns.png)
