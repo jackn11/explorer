@@ -63,6 +63,12 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     /// Documents in the folders that are not read because there are more than the index takes
     /// (`SemanticIndex.maxDocuments`): the oldest, by when they were last opened or changed.
     public var filesLeftOut = 0
+    /// While the search model is being fetched (once, the first time; `SemanticModelDownload`): how far,
+    /// from 0 to 1. Nothing is indexed until it is in.
+    public var modelDownload: Double?
+    /// True when the search model could not be fetched: Apple's general model is used until the app
+    /// starts again, when it is tried once more.
+    public var modelDownloadFailed = false
 
     public init() {}
 }
@@ -1248,6 +1254,16 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     private let store: URL
     /// Where open models converted for Core ML are kept, one folder each; nil to use Apple's model only.
     private let models: URL?
+    /// Fetches the search model into `models` when none is there (once per launch); nil never to fetch.
+    private let download: (any SemanticModelFetching)?
+    /// The model kept in a models folder, if one loads; and the model used when there is none.
+    private let modelIn: @Sendable (URL) -> (any TextEmbedding)?
+    private let fallback: @Sendable () -> (any TextEmbedding)?
+    /// How far a fetch of the model is (nil when none runs), whether one was tried this launch, and
+    /// whether it failed. Guarded by `lock`.
+    private var downloadProgress: Double?
+    private var downloadTried = false
+    private var downloadFailed = false
     /// What is said in films and recordings, and who writes it out; nil for neither.
     private let transcripts: TranscriptStore?
     private let transcriber: (any MediaTranscribing)?
@@ -1288,10 +1304,22 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// of a second when nothing changed.
     var checkInterval: TimeInterval = 15 * 60
 
-    public init(folders: [URL], store: URL, models: URL? = nil, transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
+    public convenience init(folders: [URL], store: URL, models: URL? = nil, download: (any SemanticModelFetching)? = nil,
+                            transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
+        self.init(folders: folders, store: store, models: models, download: download,
+                  modelIn: { CoreMLTextEmbedding.first(in: $0) }, fallback: { AppleTextEmbedding() }, transcriber: transcriber)
+    }
+
+    /// For tests: stand-ins for the models a folder holds and for Apple's model.
+    init(folders: [URL], store: URL, models: URL?, download: (any SemanticModelFetching)?,
+         modelIn: @escaping @Sendable (URL) -> (any TextEmbedding)?, fallback: @escaping @Sendable () -> (any TextEmbedding)?,
+         transcriber: (any MediaTranscribing)?) {
         chosenFolders = folders
         self.store = store
         self.models = models
+        self.download = download
+        self.modelIn = modelIn
+        self.fallback = fallback
         self.transcriber = transcriber
         transcripts = transcriber == nil ? nil : TranscriptStore(file: store.appendingPathComponent("transcripts.json"))
     }
@@ -1309,30 +1337,92 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         chosenFolders = folders
         store = folders.first ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         models = nil
+        download = nil
+        modelIn = { _ in nil }
+        fallback = { nil }
         self.transcripts = transcripts
         self.transcriber = transcriber
         self.index = index
         triedModel = true
     }
 
-    /// The index, with what is kept on disk taken up. Nil when Apple's model is not on this Mac. (On the queue.)
+    /// The index, with what is kept on disk taken up. Nil while the search model is being fetched, and when
+    /// Apple's model is not on this Mac either. (On the queue.)
     private func ready() -> SemanticIndex? {
         lock.lock()
         let known = index
         let tried = triedModel
-        triedModel = true
+        let fetching = downloadProgress != nil
+        let fetchedOnce = downloadTried
         lock.unlock()
         if let known { return known }
-        guard !tried else { return nil }
-        // The model trained for search when its files are here; Apple's general one otherwise.
-        let embedding: (any TextEmbedding)? = models.flatMap { CoreMLTextEmbedding.first(in: $0) } ?? AppleTextEmbedding()
-        guard let embedding else { return nil }
+        guard !tried, !fetching else { return nil }
+        // The model trained for search when its files are here; fetched (once a launch) when they are not;
+        // Apple's general one when it could not be.
+        if let models, let model = modelIn(models) { return adopt(model) }
+        if let models, let download, !fetchedOnce {
+            fetch(download, into: models)
+            return nil
+        }
+        guard let general = fallback() else {
+            lock.withLock { triedModel = true }
+            return nil
+        }
+        return adopt(general)
+    }
+
+    private func adopt(_ embedding: any TextEmbedding) -> SemanticIndex {
         let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts)
         made.load()
-        lock.lock()
-        index = made
-        lock.unlock()
+        lock.withLock {
+            index = made
+            triedModel = true
+        }
         return made
+    }
+
+    /// What is said while there is no index: how far the model's fetch is, or that there is no model.
+    private func notReady() -> SemanticIndexStatus {
+        var none = SemanticIndexStatus()
+        if let fraction = lock.withLock({ downloadProgress }) {
+            none.modelDownload = fraction
+        } else {
+            none.modelAvailable = false
+        }
+        return told(none)
+    }
+
+    /// Fetches the search model, telling everyone who listens how far it is, then makes the index with it
+    /// (or with Apple's model when it could not be fetched).
+    private func fetch(_ download: any SemanticModelFetching, into models: URL) {
+        lock.withLock {
+            downloadProgress = 0
+            downloadTried = true
+        }
+        tell(notReady())
+        Task.detached { [self] in
+            var failed = false
+            do {
+                try await download.install(into: models) { [weak self] fraction in self?.fetched(fraction) }
+            } catch {
+                failed = true
+            }
+            lock.withLock {
+                downloadProgress = nil
+                downloadFailed = failed
+            }
+            _ = await build(fresh: false) { _ in }
+        }
+    }
+
+    /// Notes how far the fetch is, telling listeners at each whole percent.
+    private func fetched(_ fraction: Double) {
+        let changed: Bool = lock.withLock {
+            guard let before = downloadProgress else { return false }
+            downloadProgress = fraction
+            return Int(fraction * 100) != Int(before * 100)
+        }
+        if changed { tell(notReady()) }
     }
 
     private func onQueue<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
@@ -1346,6 +1436,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         var told = status
         lock.lock()
         (told.videosWaiting, told.recordingsWaiting) = waiting
+        told.modelDownloadFailed = downloadFailed
         lock.unlock()
         return told
     }
@@ -1363,11 +1454,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         let known = lock.withLock { index }
         if let known { return told(known.status) }
         return await onQueue { [self] in
-            guard let index = ready() else {
-                var none = SemanticIndexStatus()
-                none.modelAvailable = false
-                return none
-            }
+            guard let index = ready() else { return notReady() }
             return told(index.status)
         }
     }
@@ -1397,11 +1484,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
                 listeners[key] = nil
                 lock.unlock()
             }
-            guard let index = ready() else {
-                var none = SemanticIndexStatus()
-                none.modelAvailable = false
-                return none
-            }
+            guard let index = ready() else { return notReady() }
             // A build that ended after this was asked for is the one that was waited for, unless this asks
             // for everything to be read anew and that one only read what had changed (found in review,
             // 2026-11-27).

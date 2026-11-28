@@ -58,9 +58,12 @@ Explorer asks for what a feature needs, when it first needs it:
 ## Search by meaning
 
 Semantic Search reads your Documents, Desktop and Downloads folders, or the folders you choose in Explorer's
-Settings, the files you opened or changed most recently first. It works with Apple's own language
-model as it comes, and finds far more with an open model trained for search, converted once for Core ML:
-see [scripts/semantic/README.md](scripts/semantic/README.md). The index and the transcripts are kept in
+Settings, the files you opened or changed most recently first. The first time it is used, Explorer
+downloads its search model once (about 200 MB): Snowflake's
+[arctic-embed-m v1.5](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v1.5) (Apache License 2.0),
+converted for Apple's Core ML ([scripts/semantic/README.md](scripts/semantic/README.md)). Everything then
+runs on your Mac and nothing is sent anywhere. Until the model is in, or if it can't be downloaded, Apple's
+own language model is used, which finds far less. The model, the index and the transcripts are kept in
 `~/Library/Application Support/Explorer`.
 
 ## Making Explorer the file viewer

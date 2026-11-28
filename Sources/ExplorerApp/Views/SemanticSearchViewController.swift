@@ -18,6 +18,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         static let empty = "Type what you’re looking for, in your own words."
         static let nothing = "Nothing close to that was found."
         static let far = "No close matches"
+        static let downloading = "Getting the search model, once. Semantic Search reads your documents as soon as it’s in."
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -297,6 +298,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     /// it (`statusLine`: the folders, how long it took, what was left out, what is being transcribed) is its
     /// tooltip.
     static func shortStatus(_ status: SemanticIndexStatus) -> String {
+        if let fraction = status.modelDownload { return "Getting the search model… \(Int(fraction * 100))%" }
         if status.isBuilding, !(status.changedOnly && status.filesFound == 0) {
             if status.filesFound == 0 { return "Looking for documents…" }
             return "Indexing \(status.filesRead.formatted(.number)) of \(status.filesFound.formatted(.number))…"
@@ -306,6 +308,15 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     }
 
     static func statusLine(_ status: SemanticIndexStatus, folders: [URL]) -> String {
+        if let fraction = status.modelDownload {
+            return "Downloading the search model, once (about 200 MB): \(Int(fraction * 100))%."
+        }
+        let fallback = status.modelDownloadFailed
+            ? " The search model could not be downloaded, so Apple’s general model is used until Explorer starts again." : ""
+        return statusSentence(status, folders: folders) + fallback
+    }
+
+    private static func statusSentence(_ status: SemanticIndexStatus, folders: [URL]) -> String {
         let places = folders.map { FileNames.shown($0.lastPathComponent) }.joined(separator: ", ")
         // While only what changed is read, the line stays as it is unless something did change.
         if status.isBuilding, !(status.changedOnly && status.filesFound == 0) {
@@ -352,6 +363,8 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         statusLabel.toolTip = Self.statusLine(status, folders: service.folders)
         if !matches.isEmpty {
             show(message: nil)
+        } else if status.modelDownload != nil {
+            show(message: Wording.downloading)
         } else if status.isBuilding {
             show(message: "Reading your documents…")
         } else {

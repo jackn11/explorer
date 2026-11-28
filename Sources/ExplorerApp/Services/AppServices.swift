@@ -176,9 +176,11 @@ public struct AppServices {
         services.semanticSearch = LiveSemanticSearch(
             folders: SemanticSearchFolders.current(in: UserDefaults.standard),
             store: support.appendingPathComponent("SemanticIndex", isDirectory: true),
-            // An open model trained for search, converted for Core ML, when one has been put here; Apple's
-            // general model otherwise (which finds far less).
-            models: support.appendingPathComponent("SemanticModels", isDirectory: true))
+            // An open model trained for search, converted for Core ML, kept here: fetched once, the first
+            // time it is needed, when none is here; Apple's general model (which finds far less) when it
+            // could not be fetched.
+            models: support.appendingPathComponent("SemanticModels", isDirectory: true),
+            download: SemanticModelDownload.standard)
         return services
     }
 

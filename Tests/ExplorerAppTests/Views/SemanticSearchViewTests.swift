@@ -22,7 +22,8 @@ extension UITests {
             /// Every ask to build, by whether it asked for everything anew.
             var asks: [Bool] { lock.withLock { freshness } }
 
-            init(passages: Int, closeScore: Float? = nil, building: Bool = false) {
+            init(passages: Int, closeScore: Float? = nil, building: Bool = false, downloading: Double? = nil) {
+                held.modelDownload = downloading
                 held.files = passages == 0 ? 0 : 2
                 held.passages = passages
                 held.seconds = 1.5
@@ -161,6 +162,29 @@ extension UITests {
             #expect(names(far) == [.secondaryLabelColor, .secondaryLabelColor])
             // With a model whose scores do not tell, nothing is grey and nothing is said.
             far.close()
+        }
+
+        /// While the search model is fetched (the first time): how far it is on the line and in its tooltip,
+        /// and what is happening where results go. Once it could not be fetched, the tooltip says what is
+        /// used instead.
+        @Test func whileTheModelIsFetchedThePageSaysHowFarItIs() async throws {
+            let world = TestWorld()
+            let stub = StubSearch(passages: 0, downloading: 0.45)
+            world.services.semanticSearch = stub
+            let page = SemanticSearchViewController(services: world.services)
+            page.show(.semanticSearch, selecting: [])
+            #expect(await HiddenWindows.waitUntil { page.statusLabel.stringValue == "Getting the search model… 45%" })
+            #expect(page.statusLabel.toolTip == "Downloading the search model, once (about 200 MB): 45%.")
+            #expect(page.messageLabel.stringValue == SemanticSearchViewController.Wording.downloading)
+            page.close()
+            var fellBack = SemanticIndexStatus()
+            fellBack.files = 2
+            fellBack.passages = 7
+            fellBack.seconds = 1.5
+            fellBack.modelDownloadFailed = true
+            #expect(SemanticSearchViewController.shortStatus(fellBack) == "2 documents")
+            #expect(SemanticSearchViewController.statusLine(fellBack, folders: stub.folders)
+                    == "2 documents, 7 passages from Choir, indexed in 1.5 seconds. The search model could not be downloaded, so Apple’s general model is used until Explorer starts again.")
         }
 
         /// A page opened while the index is being made (another window started it) joins that build, so
