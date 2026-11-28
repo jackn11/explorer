@@ -448,13 +448,14 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         case .airDrop: return AirDropViewController(services: services)
         case .network: return NetworkViewController(services: services)
         case .semantic: return SemanticSearchViewController(services: services)
+        case .filing: return FilingViewController(services: services)
         case .files: return services.components.makeContentView(style, services: services)
         }
     }
 
     /// What kind of view a place is shown in: a file view, or a page of its own.
     private enum Page {
-        case files, airDrop, network, semantic
+        case files, airDrop, network, semantic, filing
     }
 
     private static func page(for location: Location) -> Page {
@@ -462,6 +463,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         case .airDrop: return .airDrop
         case .network: return .network
         case .semanticSearch: return .semantic
+        case .filing: return .filing
         default: return .files
         }
     }
@@ -473,6 +475,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         if content is AirDropViewController { return .airDrop }
         if content is NetworkViewController { return .network }
         if content is SemanticSearchViewController { return .semantic }
+        if content is FilingViewController { return .filing }
         return .files
     }
 

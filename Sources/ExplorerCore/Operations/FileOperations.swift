@@ -1197,6 +1197,8 @@ import Foundation
             /// Into `into`, under its own name or `name`.
             case move(into: URL, name: String?)
             case trash
+            /// A folder to the Trash only when nothing is in it (Finder's ".DS_Store" aside): left otherwise.
+            case trashIfEmpty
         }
 
         public var item: URL
@@ -1244,7 +1246,7 @@ import Foundation
     /// skipped and said, and the rest go on. Every change is told with its reason and its proposal, under one
     /// run. Undo puts every item back, takes the trashed ones out of the Trash and moves the folders the
     /// filing made to the Trash when nothing else is in them; redo does it all again.
-    public func file(_ placements: [Placement]) async -> FilingResult {
+    public func file(_ placements: [Placement], actionName: String? = nil) async -> FilingResult {
         let trasher = self.trasher
         struct Done: Sendable {
             var made: [ChangedItem] = []
@@ -1267,6 +1269,17 @@ import Foundation
                     continue
                 }
                 switch placement.kind {
+                case .trashIfEmpty:
+                    let inside = (try? FileManager.default.contentsOfDirectory(atPath: url.path)) ?? ["?"]
+                    guard inside.allSatisfy({ $0 == ".DS_Store" }) else {
+                        done.skipped.append((index, "“\(name)” was left because something is in it."))
+                        continue
+                    }
+                    do {
+                        done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
+                    } catch {
+                        done.skipped.append((index, "“\(name)” could not be moved to the Trash."))
+                    }
                 case .trash:
                     do {
                         done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
@@ -1300,6 +1313,11 @@ import Foundation
                         continue
                     }
                     let base = newName.map(FileNames.onDisk) ?? url.lastPathComponent
+                    // Already where it is to go, under that name: nothing to do.
+                    if Location.key(url.deletingLastPathComponent()) == Location.key(folder), url.lastPathComponent == base {
+                        done.skipped.append((index, "“\(name)” is already there."))
+                        continue
+                    }
                     let free = FileNames.firstFree(base, hasExtension: !Self.isPlainFolder(url)) {
                         FileChanges.exists(folder.appendingPathComponent($0))
                     }
@@ -1353,7 +1371,8 @@ import Foundation
         let folders = done.made
         let foldersInTrash = Holder<[Trashed]>()
         let count = filed.count
-        let stepName = count == 1 ? "File “\(FileNames.shown(placements[filed[0].index].item.lastPathComponent))”" : "File \(count) Items"
+        let stepName = actionName
+            ?? (count == 1 ? "File “\(FileNames.shown(placements[filed[0].index].item.lastPathComponent))”" : "File \(count) Items")
         record(Step(name: stepName, run: run, undo: { [weak self] in
             guard let self, await self.moveBack(moved) else { return false }
             guard await self.carryBack(carriedNow.value ?? []) else { return false }

@@ -1,0 +1,1193 @@
+import AppKit
+import ExplorerCore
+import ExplorerSystem
+import UniformTypeIdentifiers
+
+/// Filing (a page of Explorer's own, in the sidebar under Semantic Search): where items were proposed to go,
+/// for the user to look at and file, and the record of every change Explorer made to where items are.
+///
+/// Two parts. **To Review**: the proposals waiting, grouped by where they would go (a folder, a folder that
+/// does not exist yet, the Trash), each with a tick, the item, where it is now, why, and who proposed it.
+/// "File N Items" files what is ticked as one step that Edit > Undo takes back; what is left unticked is
+/// declined and not proposed again; an item that moved or changed since it was proposed is never filed.
+/// **History**: the record, newest first by day, with where each item is now, and Put Back for one change
+/// or for a whole filing, which work after a restart too and are written down like any change.
+///
+/// Nothing on this page moves anything by itself.
+public final class FilingViewController: NSViewController, BrowserContentView, NSTableViewDataSource, NSTableViewDelegate,
+    NSSearchFieldDelegate {
+    enum Mode: Int {
+        case review
+        case history
+    }
+
+    enum Wording {
+        static let noRecords = "Filing isn’t set up in this copy of Explorer."
+        static let nothingToReview = "Nothing to review. When something proposes where your files belong, its suggestions wait here, and nothing moves until you file them."
+        static let noHistory = "No changes yet. Every move, rename and Move to Trash Explorer makes is written down here, with where the item is now."
+        static let nothingFound = "Nothing matches."
+        static let declineNote = "Unticked suggestions are not made again."
+    }
+
+    public weak var delegate: (any BrowserContentDelegate)?
+    public var viewController: NSViewController { self }
+    public private(set) var location: Location = .filing
+    public var sort = SortRule(key: .name)
+    public var showsHidden = false
+
+    private let services: AppServices
+    private(set) var mode: Mode = .review
+
+    // The page's parts.
+    let modeControl = NSSegmentedControl(labels: ["To Review", "History"], trackingMode: .selectOne, target: nil, action: nil)
+    let searchField = NSSearchField()
+    let infoLabel = NSTextField(labelWithString: "")
+    let banner = NSView()
+    let bannerLabel = NSTextField(labelWithString: "")
+    let bannerUndo = NSButton(title: "Undo", target: nil, action: nil)
+    let reviewTable = FilingTableView()
+    let historyTable = FilingTableView()
+    private let reviewScroll = NSScrollView()
+    private let historyScroll = NSScrollView()
+    let messageLabel = NSTextField(wrappingLabelWithString: "")
+    private let bottomBar = NSView()
+    let footLabel = NSTextField(labelWithString: "")
+    let footNote = NSTextField(labelWithString: Wording.declineNote)
+    let notNowButton = NSButton(title: "Not Now", target: nil, action: nil)
+    let fileButton = NSButton(title: "File", target: nil, action: nil)
+    let showButton = NSButton(title: "Show", target: nil, action: nil)
+    let putBackButton = NSButton(title: "Put Back", target: nil, action: nil)
+    let undoFilingButton = NSButton(title: "Undo Whole Filing", target: nil, action: nil)
+
+    // To Review.
+    private(set) var proposals: [Proposal] = []
+    /// Whether each proposal's item is still where and what it was (read off the main thread).
+    private(set) var current: [String: Bool] = [:]
+    /// The folders proposals name that exist now.
+    private(set) var existing: Set<String> = []
+    private(set) var ticked: Set<String> = []
+    /// Proposals seen before, so a tick taken off stays off when the list is read again.
+    private var seen: Set<String> = []
+    /// Folders the user chose instead of the proposed ones.
+    private(set) var retargeted: [String: URL] = [:]
+    private(set) var reviewRows: [ReviewRow] = []
+
+    // History.
+    private(set) var records: [ChangeRecord] = []
+    private(set) var whereabouts: [String: Whereabouts] = [:]
+    private(set) var historyRows: [HistoryRow] = []
+
+    /// The last filing done from this page, for the banner's Undo.
+    private(set) var lastFiling: (run: String, stepName: String)?
+    /// Reading the records and the work this page started; tests wait for them.
+    private(set) var loading: Task<Void, Never>?
+    private(set) var working: Task<Void, Never>?
+    private var generation = 0
+
+    /// How many changes History shows at most (newest first).
+    static let historyLimit = 5_000
+
+    public init(services: AppServices) {
+        self.services = services
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    @available(*, unavailable)
+    public required init?(coder: NSCoder) { fatalError("not used") }
+
+    // MARK: Rows
+
+    /// A row of To Review: the heading of a group, or a proposal.
+    enum ReviewRow: Equatable {
+        case group(ReviewGroup)
+        case proposal(String)
+    }
+
+    struct ReviewGroup: Equatable {
+        enum Kind: Equatable {
+            case move(URL)
+            case trash
+            case leave
+        }
+
+        let kind: Kind
+        let title: String
+        let isNew: Bool
+        var ids: [String]
+    }
+
+    /// A row of History: the heading of a day, or a change.
+    enum HistoryRow: Equatable {
+        case day(String)
+        case record(String)
+    }
+
+    // MARK: The view
+
+    public override func loadView() {
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
+        modeControl.segmentStyle = .rounded
+        modeControl.selectedSegment = 0
+        modeControl.target = self
+        modeControl.action = #selector(modeChosen(_:))
+        modeControl.setAccessibilityLabel("Filing")
+        searchField.placeholderString = "Filter"
+        searchField.delegate = self
+        searchField.sendsSearchStringImmediately = true
+        searchField.target = self
+        searchField.action = #selector(searchChanged(_:))
+        infoLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        infoLabel.textColor = .secondaryLabelColor
+        infoLabel.lineBreakMode = .byTruncatingTail
+        infoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+
+        // The line that says what a filing did, with its Undo.
+        banner.wantsLayer = true
+        banner.layer?.cornerRadius = 8
+        banner.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.12).cgColor
+        banner.isHidden = true
+        bannerLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        bannerLabel.lineBreakMode = .byTruncatingTail
+        bannerUndo.bezelStyle = .push
+        bannerUndo.controlSize = .small
+        bannerUndo.target = self
+        bannerUndo.action = #selector(undoLastFiling(_:))
+        for view in [bannerLabel, bannerUndo] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            banner.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            bannerLabel.leadingAnchor.constraint(equalTo: banner.leadingAnchor, constant: 12),
+            bannerLabel.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            bannerLabel.trailingAnchor.constraint(lessThanOrEqualTo: bannerUndo.leadingAnchor, constant: -10),
+            bannerUndo.trailingAnchor.constraint(equalTo: banner.trailingAnchor, constant: -10),
+            bannerUndo.centerYAnchor.constraint(equalTo: banner.centerYAnchor),
+            banner.heightAnchor.constraint(equalToConstant: 32),
+        ])
+
+        configure(reviewTable, columns: [("tick", "", 26, 26), ("name", "Name", 250, 140), ("from", "Now In", 130, 80),
+                                        ("why", "Why", 300, 120)], label: "Suggestions")
+        reviewTable.tableColumns.first?.resizingMask = []
+        configure(historyTable, columns: [("name", "Name", 180, 110), ("what", "What", 110, 80), ("from", "From", 90, 60),
+                                         ("to", "To", 90, 60), ("now", "Now", 100, 70), ("time", "Time", 64, 56),
+                                         ("why", "Why", 160, 90)], label: "Changes")
+        historyTable.allowsMultipleSelection = true
+        reviewTable.allowsMultipleSelection = true
+        reviewTable.onSpace = { [weak self] in self?.toggleTicksOfSelection() }
+        historyTable.onSpace = { [weak self] in
+            guard let self else { return }
+            self.delegate?.contentToggleQuickLook(self)
+        }
+        for (scroll, table) in [(reviewScroll, reviewTable), (historyScroll, historyTable)] {
+            scroll.documentView = table
+            scroll.hasVerticalScroller = true
+            scroll.autohidesScrollers = true
+            scroll.drawsBackground = false
+        }
+        historyScroll.isHidden = true
+
+        messageLabel.alignment = .center
+        messageLabel.font = .systemFont(ofSize: 13)
+        messageLabel.textColor = .secondaryLabelColor
+
+        // The bar at the foot: what is ticked and File, or what can be done with the selected changes.
+        footLabel.font = .systemFont(ofSize: 12, weight: .medium)
+        footLabel.lineBreakMode = .byTruncatingTail
+        footLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        footNote.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        footNote.textColor = .tertiaryLabelColor
+        footNote.lineBreakMode = .byTruncatingTail
+        footNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        fileButton.keyEquivalent = ""
+        fileButton.bezelColor = .controlAccentColor
+        for (button, action) in [(notNowButton, #selector(notNow(_:))), (fileButton, #selector(fileTicked(_:))),
+                                 (showButton, #selector(showSelected(_:))), (putBackButton, #selector(putBackSelected(_:))),
+                                 (undoFilingButton, #selector(undoSelectedFiling(_:)))] {
+            button.bezelStyle = .push
+            button.controlSize = .regular
+            button.target = self
+            button.action = action
+        }
+        let separator = NSBox()
+        separator.boxType = .separator
+        for view in [footLabel, footNote, notNowButton, fileButton, showButton, putBackButton, undoFilingButton, separator] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            bottomBar.addSubview(view)
+        }
+        NSLayoutConstraint.activate([
+            separator.topAnchor.constraint(equalTo: bottomBar.topAnchor),
+            separator.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor),
+            separator.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor),
+            footLabel.leadingAnchor.constraint(equalTo: bottomBar.leadingAnchor, constant: 16),
+            footLabel.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 10),
+            footNote.leadingAnchor.constraint(equalTo: footLabel.leadingAnchor),
+            footNote.topAnchor.constraint(equalTo: footLabel.bottomAnchor, constant: 1),
+            footLabel.trailingAnchor.constraint(lessThanOrEqualTo: showButton.leadingAnchor, constant: -12),
+            footNote.trailingAnchor.constraint(lessThanOrEqualTo: notNowButton.leadingAnchor, constant: -12),
+            fileButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
+            fileButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            notNowButton.trailingAnchor.constraint(equalTo: fileButton.leadingAnchor, constant: -8),
+            notNowButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            undoFilingButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
+            undoFilingButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            putBackButton.trailingAnchor.constraint(equalTo: undoFilingButton.leadingAnchor, constant: -8),
+            putBackButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            showButton.trailingAnchor.constraint(equalTo: putBackButton.leadingAnchor, constant: -8),
+            showButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
+            bottomBar.heightAnchor.constraint(equalToConstant: 52),
+        ])
+
+        for view in [modeControl, searchField, infoLabel, banner, reviewScroll, historyScroll, messageLabel, bottomBar] as [NSView] {
+            view.translatesAutoresizingMaskIntoConstraints = false
+            root.addSubview(view)
+        }
+        let safe = root.safeAreaLayoutGuide
+        let bannerShown = banner.heightAnchor.constraint(equalToConstant: 32)
+        bannerShown.priority = .defaultLow
+        NSLayoutConstraint.activate([
+            modeControl.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
+            modeControl.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 16),
+            searchField.centerYAnchor.constraint(equalTo: modeControl.centerYAnchor),
+            searchField.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            searchField.widthAnchor.constraint(equalToConstant: 220),
+            searchField.leadingAnchor.constraint(greaterThanOrEqualTo: modeControl.trailingAnchor, constant: 12),
+            infoLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
+            infoLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: 2),
+            infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: searchField.trailingAnchor),
+            banner.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8),
+            banner.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
+            banner.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
+            reviewScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            reviewScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            reviewScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+            historyScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            historyScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            historyScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
+            historyScroll.topAnchor.constraint(equalTo: reviewScroll.topAnchor),
+            messageLabel.centerXAnchor.constraint(equalTo: reviewScroll.centerXAnchor),
+            messageLabel.centerYAnchor.constraint(equalTo: reviewScroll.centerYAnchor, constant: -20),
+            messageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            bottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
+            bottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
+            // The bar ends above the bars at the window's foot.
+            bottomBar.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
+        ])
+        scrollTopWithBanner = reviewScroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 8)
+        scrollTopWithoutBanner = reviewScroll.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8)
+        scrollTopWithoutBanner?.isActive = true
+        view = root
+        render()
+    }
+
+    /// The last column (Why) takes the room the page has left, whatever the window's width.
+    public override func viewDidLayout() {
+        super.viewDidLayout()
+        reviewTable.sizeLastColumnToFit()
+        historyTable.sizeLastColumnToFit()
+    }
+
+    private var scrollTopWithBanner: NSLayoutConstraint?
+    private var scrollTopWithoutBanner: NSLayoutConstraint?
+
+    private func configure(_ table: FilingTableView, columns: [(String, String, CGFloat, CGFloat)], label: String) {
+        for (id, title, width, minimum) in columns {
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier(id))
+            column.title = title
+            column.width = width
+            column.minWidth = minimum
+            // Why takes what room there is; the others keep their widths unless dragged.
+            column.resizingMask = id == "why" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            table.addTableColumn(column)
+        }
+        table.style = .inset
+        table.rowHeight = 26
+        table.usesAlternatingRowBackgroundColors = false
+        // Why, the last column, takes the room the page has, so nothing runs off its right edge.
+        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        table.dataSource = self
+        table.delegate = self
+        table.target = self
+        table.doubleAction = #selector(openClicked(_:))
+        table.onOpen = { [weak self] in self?.openSelection() }
+        table.onMenu = { [weak self] in self?.menuForSelection() }
+        table.setAccessibilityLabel(label)
+    }
+
+    // MARK: BrowserContentView
+
+    public func show(_ location: Location, selecting urls: [URL]) {
+        loadViewIfNeeded()
+        self.location = .filing
+        reload()
+        delegate?.contentSummaryDidChange(self)
+    }
+
+    /// The selected rows' items, as files: a proposal's item, or where a recorded item is now.
+    public var selectedItems: [FileItem] {
+        switch mode {
+        case .review:
+            return reviewTable.selectedRowIndexes.compactMap { index in
+                guard case .proposal(let id) = reviewRows[safe: index], let proposal = proposal(id) else { return nil }
+                return Self.item(for: proposal.itemURL)
+            }
+        case .history:
+            return historyTable.selectedRowIndexes.compactMap { index in
+                guard case .record(let id) = historyRows[safe: index], let record = record(id), let now = nowURL(of: record) else { return nil }
+                return Self.item(for: now)
+            }
+        }
+    }
+
+    static func item(for url: URL, isFolder: Bool = false) -> FileItem {
+        let type = isFolder ? UTType.folder : UTType(filenameExtension: url.pathExtension)
+        return FileItem(url: url, name: url.lastPathComponent, displayName: FileNames.shown(url.lastPathComponent),
+                        isDirectory: isFolder, contentType: type)
+    }
+
+    public var summary: ContentSummary {
+        switch mode {
+        case .review:
+            ContentSummary(state: .loaded, itemCount: proposals.count, selectedCount: selectedItems.count)
+        case .history:
+            ContentSummary(state: .loaded, itemCount: records.count, selectedCount: historyTable.numberOfSelectedRows)
+        }
+    }
+
+    public func select(_ urls: [URL]) {}
+    public func focus() { view.window?.makeFirstResponder(mode == .review ? reviewTable : historyTable) }
+    public func screenFrame(for url: URL) -> NSRect? { nil }
+    public func displayedIcon(for url: URL) -> NSImage? { nil }
+    public func handleKey(_ event: NSEvent) -> Bool { false }
+
+    public func close() {
+        generation += 1
+        loading?.cancel()
+    }
+
+    // MARK: Reading the records
+
+    /// Reads the proposals and the record again, and what is true of them now (off the main thread).
+    func reload() {
+        guard let filing = services.filing else {
+            render()
+            return
+        }
+        generation += 1
+        let asked = generation
+        loading = Task { [weak self] in
+            let waiting = await filing.proposals.pending()
+            let changes = Array(await filing.changes.all().suffix(Self.historyLimit).reversed())
+            let trashFolders = filing.trashFolders
+            let facts = await Task.detached { () -> (current: [String: Bool], existing: Set<String>, whereabouts: [String: Whereabouts]) in
+                var current: [String: Bool] = [:]
+                var existing: Set<String> = []
+                for proposal in waiting {
+                    current[proposal.id] = proposal.isCurrent
+                    if let to = proposal.to, FileChanges.exists(URL(fileURLWithPath: to)) { existing.insert(to) }
+                }
+                let trash = trashFolders()
+                var whereabouts: [String: Whereabouts] = [:]
+                for record in changes {
+                    whereabouts[record.id] = ItemFinder.whereabouts(path: record.toURL, identity: record.identity, trashFolders: trash)
+                }
+                return (current, existing, whereabouts)
+            }.value
+            guard let self, asked == self.generation else { return }
+            self.proposals = waiting
+            self.current = facts.current
+            self.existing = facts.existing
+            self.records = changes
+            self.whereabouts = facts.whereabouts
+            for proposal in waiting where !self.seen.contains(proposal.id) {
+                self.seen.insert(proposal.id)
+                if proposal.action != .leave, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
+            }
+            // A page with nothing to review opens on History.
+            if waiting.isEmpty, self.mode == .review, !changes.isEmpty, self.lastFiling == nil { self.setMode(.history) }
+            self.rebuildRows()
+            self.render()
+        }
+    }
+
+    func proposal(_ id: String) -> Proposal? { proposals.first { $0.id == id } }
+    func record(_ id: String) -> ChangeRecord? { records.first { $0.id == id } }
+
+    /// Where a proposal's item would go: the folder the user chose instead, or the proposed one.
+    func destination(of proposal: Proposal) -> URL? { retargeted[proposal.id] ?? proposal.toURL }
+
+    func isCurrent(_ id: String) -> Bool { current[id] ?? false }
+
+    /// The groups of To Review: each folder (outermost path first), then the Trash, then what is left where
+    /// it is; within a group, by name. What the search field holds narrows it.
+    private func rebuildRows() {
+        let words = searchField.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
+        let shown = proposals.filter { proposal in
+            guard !words.isEmpty else { return true }
+            let text = [proposal.itemURL.lastPathComponent, proposal.reason, proposal.to ?? "", proposal.by].joined(separator: " ").lowercased()
+            return text.contains(words)
+        }
+        var folders: [String: ReviewGroup] = [:]
+        var trash = ReviewGroup(kind: .trash, title: "Move to Trash", isNew: false, ids: [])
+        var leave = ReviewGroup(kind: .leave, title: "Leave Where They Are", isNew: false, ids: [])
+        for proposal in shown.sorted(by: { $0.itemURL.lastPathComponent.localizedStandardCompare($1.itemURL.lastPathComponent) == .orderedAscending }) {
+            switch proposal.action {
+            case .trash: trash.ids.append(proposal.id)
+            case .leave: leave.ids.append(proposal.id)
+            case .move:
+                guard let folder = destination(of: proposal) else { continue }
+                let key = folder.standardized.path
+                if folders[key] == nil {
+                    folders[key] = ReviewGroup(kind: .move(folder), title: Paths.display(key), isNew: !existing.contains(key) && !FileChanges.exists(folder), ids: [])
+                }
+                folders[key]?.ids.append(proposal.id)
+            }
+        }
+        var rows: [ReviewRow] = []
+        for key in folders.keys.sorted(by: { $0.localizedStandardCompare($1) == .orderedAscending }) {
+            guard let group = folders[key] else { continue }
+            rows.append(.group(group))
+            rows += group.ids.map { .proposal($0) }
+        }
+        for group in [trash, leave] where !group.ids.isEmpty {
+            rows.append(.group(group))
+            rows += group.ids.map { .proposal($0) }
+        }
+        reviewRows = rows
+
+        let history = records.filter { record in
+            guard !words.isEmpty else { return true }
+            let text = [record.toURL.lastPathComponent, record.from ?? "", record.to, record.reason ?? "", record.by].joined(separator: " ").lowercased()
+            return text.contains(words)
+        }
+        var historyRows: [HistoryRow] = []
+        var lastDay: String?
+        for record in history {
+            let day = Self.dayTitle(record.time)
+            if day != lastDay {
+                historyRows.append(.day(day))
+                lastDay = day
+            }
+            historyRows.append(.record(record.id))
+        }
+        self.historyRows = historyRows
+    }
+
+    static func dayTitle(_ date: Date, now: Date = Date()) -> String {
+        let calendar = Calendar.current
+        if calendar.isDate(date, inSameDayAs: now) { return "Today" }
+        if let yesterday = calendar.date(byAdding: .day, value: -1, to: now), calendar.isDate(date, inSameDayAs: yesterday) { return "Yesterday" }
+        return date.formatted(.dateTime.weekday(.wide).month(.wide).day().year())
+    }
+
+    // MARK: Showing it
+
+    private func render() {
+        guard isViewLoaded else { return }
+        let hasRecords = services.filing != nil
+        modeControl.isEnabled = hasRecords
+        let waiting = proposals.filter { $0.action != .leave }.count
+        modeControl.setLabel(waiting > 0 ? "To Review  \(waiting)" : "To Review", forSegment: 0)
+        modeControl.selectedSegment = mode.rawValue
+        reviewScroll.isHidden = mode != .review
+        historyScroll.isHidden = mode != .history
+        reviewTable.reloadData()
+        historyTable.reloadData()
+
+        // The line under the switch.
+        switch mode {
+        case .review:
+            let by = Set(proposals.map(\.by)).sorted()
+            let newest = proposals.map(\.made).max()
+            if proposals.isEmpty {
+                infoLabel.stringValue = ""
+            } else {
+                var parts = ["\(proposals.count) suggestion\(proposals.count == 1 ? "" : "s")"]
+                if !by.isEmpty { parts.append("from " + by.joined(separator: ", ")) }
+                if let newest { parts.append(newest.formatted(date: .abbreviated, time: .shortened)) }
+                infoLabel.stringValue = parts.joined(separator: " · ")
+            }
+        case .history:
+            infoLabel.stringValue = records.isEmpty ? "" : "\(records.count) change\(records.count == 1 ? "" : "s") · Put Back works for one change or a whole filing, also after a restart"
+        }
+
+        // The message where the list would be.
+        let empty = mode == .review ? reviewRows.isEmpty : historyRows.isEmpty
+        messageLabel.isHidden = !empty
+        // An empty list shows only its message: no headings over nothing.
+        if empty {
+            reviewScroll.isHidden = true
+            historyScroll.isHidden = true
+        }
+        if !hasRecords {
+            messageLabel.stringValue = Wording.noRecords
+        } else if !searchField.stringValue.isEmpty {
+            messageLabel.stringValue = Wording.nothingFound
+        } else {
+            messageLabel.stringValue = mode == .review ? Wording.nothingToReview : Wording.noHistory
+        }
+        renderBanner()
+        renderFoot()
+        delegate?.contentSummaryDidChange(self)
+    }
+
+    private func renderBanner() {
+        let shown = lastFiling != nil && !bannerLabel.stringValue.isEmpty
+        banner.isHidden = !shown
+        scrollTopWithoutBanner?.isActive = !shown
+        scrollTopWithBanner?.isActive = shown
+        bannerUndo.isEnabled = canUndoLastFiling
+    }
+
+    var canUndoLastFiling: Bool {
+        guard let lastFiling else { return false }
+        let undo = services.operations.undoManager
+        return undo.canUndo && undo.undoActionName == lastFiling.stepName
+    }
+
+    /// What is ticked, and File; or what the selected changes allow.
+    private func renderFoot() {
+        let review = mode == .review
+        for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
+        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { view.isHidden = review }
+        if review {
+            let chosen = tickedProposals()
+            let newFolders = Set(chosen.compactMap { proposal -> String? in
+                guard proposal.action == .move, let folder = destination(of: proposal) else { return nil }
+                let key = folder.standardized.path
+                return existing.contains(key) || FileChanges.exists(folder) ? nil : key
+            })
+            let open = proposals.filter { $0.action != .leave && isCurrent($0.id) }.count
+            var line = open == 0 ? "" : "\(chosen.count) of \(open) ticked"
+            if !newFolders.isEmpty { line += " · \(newFolders.count) new folder\(newFolders.count == 1 ? "" : "s")" }
+            if chosen.contains(where: { $0.action == .trash }) {
+                let trashed = chosen.filter { $0.action == .trash }.count
+                line += " · \(trashed) to the Trash"
+            }
+            footLabel.stringValue = line
+            fileButton.title = chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items"
+            fileButton.isEnabled = !chosen.isEmpty && working == nil
+            notNowButton.isEnabled = !proposals.isEmpty
+            footNote.isHidden = proposals.isEmpty
+        } else {
+            let selected = selectedRecords()
+            footLabel.stringValue = selected.isEmpty ? "" : "\(selected.count) selected"
+            showButton.isEnabled = selected.count == 1 && nowURL(of: selected[0]) != nil
+            putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
+            undoFilingButton.isEnabled = selected.count >= 1 && Set(selected.map(\.run)).count == 1 && working == nil
+                && records.contains { $0.run == selected[0].run && $0.cause == nil && canPutBack($0) }
+        }
+    }
+
+    func tickedProposals() -> [Proposal] {
+        proposals.filter { ticked.contains($0.id) && isCurrent($0.id) && $0.action != .leave }
+    }
+
+    // MARK: Table data
+
+    public func numberOfRows(in tableView: NSTableView) -> Int {
+        tableView === reviewTable ? reviewRows.count : historyRows.count
+    }
+
+    public func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        if tableView === reviewTable, case .group = reviewRows[safe: row] { return true }
+        if tableView === historyTable, case .day = historyRows[safe: row] { return true }
+        return false
+    }
+
+    public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
+        self.tableView(tableView, isGroupRow: row) ? 34 : 26
+    }
+
+    public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
+        !self.tableView(tableView, isGroupRow: row)
+    }
+
+    public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+        if tableView === reviewTable {
+            switch reviewRows[safe: row] {
+            case .group(let group): return tableColumn == nil ? groupView(group) : nil
+            case .proposal(let id):
+                guard let proposal = proposal(id), let column = tableColumn else { return nil }
+                return proposalCell(proposal, column: column.identifier.rawValue)
+            case nil: return nil
+            }
+        }
+        switch historyRows[safe: row] {
+        case .day(let title): return tableColumn == nil ? dayView(title) : nil
+        case .record(let id):
+            guard let record = record(id), let column = tableColumn else { return nil }
+            return recordCell(record, column: column.identifier.rawValue)
+        case nil: return nil
+        }
+    }
+
+    public func tableViewSelectionDidChange(_ notification: Notification) {
+        renderFoot()
+        delegate?.contentSelectionDidChange(self)
+        delegate?.contentSummaryDidChange(self)
+    }
+
+    // MARK: Cells
+
+    private func groupView(_ group: ReviewGroup) -> NSView {
+        let cell = NSTableCellView()
+        let tick = NSButton(checkboxWithTitle: "", target: self, action: #selector(groupTickClicked(_:)))
+        tick.allowsMixedState = true
+        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave }
+        let count = open.filter { ticked.contains($0) }.count
+        tick.state = open.isEmpty || count == 0 ? .off : (count == open.count ? .on : .mixed)
+        tick.isEnabled = !open.isEmpty
+        tick.isHidden = group.kind == .leave
+        tick.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
+        tick.setAccessibilityLabel("File all of \(group.title)")
+        let icon = NSImageView()
+        let symbol: String
+        switch group.kind {
+        case .move: symbol = group.isNew ? "folder.badge.plus" : "folder"
+        case .trash: symbol = "trash"
+        case .leave: symbol = "pause.circle"
+        }
+        icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
+        icon.contentTintColor = group.kind == .trash ? .systemRed : .controlAccentColor
+        // A folder by its name, with where it is beside it in grey.
+        var heading = group.title
+        var place: String?
+        if case .move(let folder) = group.kind {
+            heading = FileNames.shown(folder.lastPathComponent)
+            place = "in " + Paths.display(folder.deletingLastPathComponent().standardized.path)
+        }
+        let title = NSTextField(labelWithString: heading)
+        title.font = .systemFont(ofSize: 13, weight: .semibold)
+        title.lineBreakMode = .byTruncatingTail
+        title.toolTip = group.title
+        let count2 = NSTextField(labelWithString: group.ids.count == 1 ? "· 1 item" : "· \(group.ids.count) items")
+        count2.font = .systemFont(ofSize: 11)
+        count2.textColor = .secondaryLabelColor
+        var views: [NSView] = [tick, icon, title]
+        if group.isNew { views.append(Self.badge("New Folder")) }
+        if let place {
+            let where_ = NSTextField(labelWithString: place)
+            where_.font = .systemFont(ofSize: 12)
+            where_.textColor = .secondaryLabelColor
+            where_.lineBreakMode = .byTruncatingHead
+            where_.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+            views.append(where_)
+        }
+        views.append(count2)
+        if case .move = group.kind {
+            let change = NSButton(title: "Change Folder…", target: self, action: #selector(groupElsewhere(_:)))
+            change.bezelStyle = .inline
+            change.controlSize = .small
+            change.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
+            views.append(change)
+        }
+        let stack = NSStackView(views: views)
+        stack.orientation = .horizontal
+        stack.spacing = 6
+        stack.setCustomSpacing(4, after: tick)
+        stack.alignment = .centerY
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(stack)
+        NSLayoutConstraint.activate([
+            stack.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(lessThanOrEqualTo: cell.trailingAnchor, constant: -8),
+            stack.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 2),
+            icon.widthAnchor.constraint(equalToConstant: 18),
+        ])
+        return cell
+    }
+
+    private func dayView(_ title: String) -> NSView {
+        let cell = NSTableCellView()
+        let label = NSTextField(labelWithString: title)
+        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 2),
+        ])
+        return cell
+    }
+
+    /// A small rounded label ("New Folder").
+    static func badge(_ text: String) -> NSView {
+        let label = NSTextField(labelWithString: text)
+        label.font = .systemFont(ofSize: 10, weight: .semibold)
+        label.textColor = .controlAccentColor
+        let box = NSView()
+        box.wantsLayer = true
+        box.layer?.cornerRadius = 4
+        box.layer?.backgroundColor = NSColor.controlAccentColor.withAlphaComponent(0.14).cgColor
+        label.translatesAutoresizingMaskIntoConstraints = false
+        box.addSubview(label)
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: box.leadingAnchor, constant: 5),
+            label.trailingAnchor.constraint(equalTo: box.trailingAnchor, constant: -5),
+            label.topAnchor.constraint(equalTo: box.topAnchor, constant: 1),
+            label.bottomAnchor.constraint(equalTo: box.bottomAnchor, constant: -1),
+        ])
+        return box
+    }
+
+    private func text(_ string: String, color: NSColor = .labelColor, truncating: NSLineBreakMode = .byTruncatingTail) -> NSTableCellView {
+        let cell = NSTableCellView()
+        let label = NSTextField(labelWithString: string)
+        label.textColor = color
+        label.lineBreakMode = truncating
+        label.toolTip = string
+        label.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(label)
+        cell.textField = label
+        NSLayoutConstraint.activate([
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            label.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -2),
+            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+        ])
+        return cell
+    }
+
+    private func nameCell(_ url: URL, dimmed: Bool, isFolder: Bool = false, note: String? = nil) -> NSTableCellView {
+        let cell = text(FileNames.shown(url.lastPathComponent), color: dimmed ? .tertiaryLabelColor : .labelColor, truncating: .byTruncatingMiddle)
+        let icon = NSImageView()
+        icon.image = services.icons.typeIcon(for: Self.item(for: url, isFolder: isFolder))
+        icon.alphaValue = dimmed ? 0.5 : 1
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        cell.addSubview(icon)
+        cell.imageView = icon
+        if let label = cell.textField {
+            NSLayoutConstraint.deactivate(cell.constraints.filter { $0.firstItem === label && $0.firstAttribute == .leading })
+            NSLayoutConstraint.activate([
+                icon.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+                icon.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                icon.widthAnchor.constraint(equalToConstant: 18),
+                icon.heightAnchor.constraint(equalToConstant: 18),
+                label.leadingAnchor.constraint(equalTo: icon.trailingAnchor, constant: 6),
+            ])
+        }
+        if let note { cell.toolTip = note }
+        return cell
+    }
+
+    /// A folder by its name, its whole path in the tooltip.
+    private func folderCell(_ folder: URL) -> NSTableCellView {
+        let cell = text(FileNames.shown(folder.lastPathComponent), color: .secondaryLabelColor)
+        cell.textField?.toolTip = Paths.display(folder.standardized.path)
+        return cell
+    }
+
+    private func proposalCell(_ proposal: Proposal, column: String) -> NSView? {
+        let live = isCurrent(proposal.id)
+        switch column {
+        case "tick":
+            let cell = NSTableCellView()
+            let tick = NSButton(checkboxWithTitle: "", target: self, action: #selector(tickClicked(_:)))
+            tick.state = ticked.contains(proposal.id) && live ? .on : .off
+            tick.isEnabled = live && proposal.action != .leave
+            tick.isHidden = proposal.action == .leave
+            tick.identifier = NSUserInterfaceItemIdentifier(proposal.id)
+            tick.setAccessibilityLabel("File \(proposal.itemURL.lastPathComponent)")
+            tick.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(tick)
+            NSLayoutConstraint.activate([
+                tick.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
+                tick.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
+        case "name":
+            return nameCell(proposal.itemURL, dimmed: !live)
+        case "from":
+            return folderCell(proposal.itemURL.deletingLastPathComponent())
+        case "why":
+            if !live { return text("Changed since it was suggested: won’t be filed", color: .systemOrange) }
+            var why = proposal.reason
+            if let name = proposal.name { why += " (as “\(name)”)" }
+            let cell = text(why, color: .secondaryLabelColor)
+            cell.textField?.toolTip = why + " — suggested by " + proposal.by
+            return cell
+        default:
+            return nil
+        }
+    }
+
+    private func recordCell(_ record: ChangeRecord, column: String) -> NSView? {
+        switch column {
+        case "name":
+            let gone: Bool
+            switch whereabouts[record.id] {
+            case .gone?, .diskNotConnected?: gone = true
+            default: gone = false
+            }
+            return nameCell(record.toURL, dimmed: gone, isFolder: record.kind == "folder" || record.action == .newFolder)
+        case "what":
+            return text(Self.what(record), color: record.cause == nil ? .labelColor : .secondaryLabelColor)
+        case "from":
+            guard let from = record.fromURL else { return text("—", color: .tertiaryLabelColor) }
+            return folderCell(from.deletingLastPathComponent())
+        case "to":
+            if record.action == .trash { return text("Trash", color: .secondaryLabelColor) }
+            return folderCell(record.toURL.deletingLastPathComponent())
+        case "now":
+            return text(Self.now(whereabouts[record.id], record: record), color: Self.nowColor(whereabouts[record.id]), truncating: .byTruncatingHead)
+        case "why":
+            return text(record.reason ?? "", color: .secondaryLabelColor)
+        case "time":
+            return text(record.time.formatted(date: .omitted, time: .shortened), color: .secondaryLabelColor)
+        default:
+            return nil
+        }
+    }
+
+    /// What a change was, in Finder's words; an undo or a redo says so.
+    static func what(_ record: ChangeRecord) -> String {
+        let base: String
+        switch record.action {
+        case .move: base = "Moved"
+        case .rename: base = "Renamed"
+        case .trash: base = "Moved to Trash"
+        case .putBack: base = "Put Back"
+        case .newFolder: base = "New Folder"
+        }
+        switch record.cause {
+        case .undo?: return base + " (Undo)"
+        case .redo?: return base + " (Redo)"
+        case nil: return base
+        }
+    }
+
+    /// Where the item is now, in words: its folder, the Trash, or why it can't be found.
+    static func now(_ place: Whereabouts?, record: ChangeRecord) -> String {
+        switch place {
+        case .there?:
+            return ItemFinder.isInTrash(record.toURL, trashFolders: []) ? "In the Trash" : "Still there"
+        case .movedTo(let url)?: return "Moved to " + url.deletingLastPathComponent().lastPathComponent
+        case .inTrash?: return "In the Trash"
+        case .changedSince?: return "Saved over since"
+        case .gone?: return "No longer on this Mac"
+        case .diskNotConnected?: return "Disk not connected"
+        case nil: return ""
+        }
+    }
+
+    static func nowColor(_ place: Whereabouts?) -> NSColor {
+        switch place {
+        case .there?: return .secondaryLabelColor
+        case .gone?, .diskNotConnected?: return .tertiaryLabelColor
+        default: return .systemOrange
+        }
+    }
+
+    // MARK: Ticks and the mode
+
+    @objc private func modeChosen(_ sender: NSSegmentedControl) {
+        setMode(Mode(rawValue: sender.selectedSegment) ?? .review)
+        render()
+    }
+
+    func setMode(_ new: Mode) {
+        mode = new
+        if isViewLoaded { modeControl.selectedSegment = new.rawValue }
+    }
+
+    @objc private func searchChanged(_ sender: Any?) {
+        rebuildRows()
+        render()
+    }
+
+    public func controlTextDidChange(_ notification: Notification) {
+        rebuildRows()
+        render()
+    }
+
+    @objc private func tickClicked(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue else { return }
+        setTicked([id], sender.state == .on)
+    }
+
+    @objc private func groupTickClicked(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
+        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave }
+        let allOn = open.allSatisfy { ticked.contains($0) }
+        setTicked(open, !allOn)
+    }
+
+    /// Ticks or unticks proposals and shows it.
+    func setTicked(_ ids: [String], _ on: Bool) {
+        for id in ids where isCurrent(id) && proposal(id)?.action != .leave {
+            if on { ticked.insert(id) } else { ticked.remove(id) }
+        }
+        let selected = reviewTable.selectedRowIndexes
+        reviewTable.reloadData()
+        reviewTable.selectRowIndexes(selected, byExtendingSelection: false)
+        renderFoot()
+    }
+
+    /// Space in To Review: the selected rows' ticks change together (all on when any is off).
+    func toggleTicksOfSelection() {
+        let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
+            if case .proposal(let id) = reviewRows[safe: index] { return id }
+            return nil
+        }
+        guard !ids.isEmpty else { return }
+        setTicked(ids, !ids.allSatisfy { ticked.contains($0) })
+    }
+
+    private func groupKey(_ group: ReviewGroup) -> String {
+        switch group.kind {
+        case .move(let folder): return "move:" + folder.standardized.path
+        case .trash: return "trash"
+        case .leave: return "leave"
+        }
+    }
+
+    private func group(forKey key: String) -> ReviewGroup? {
+        for row in reviewRows {
+            if case .group(let group) = row, groupKey(group) == key { return group }
+        }
+        return nil
+    }
+
+    /// A group's items filed into another folder the user chooses.
+    @objc private func groupElsewhere(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
+        chooseFolder(for: group.ids)
+    }
+
+    /// The selected suggestions filed into another folder the user chooses.
+    @objc func fileSelectedElsewhere(_ sender: Any?) {
+        let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
+            if case .proposal(let id) = reviewRows[safe: index], proposal(id)?.action == .move { return id }
+            return nil
+        }
+        chooseFolder(for: ids)
+    }
+
+    private func chooseFolder(for ids: [String]) {
+        guard !ids.isEmpty else { return }
+        Task { [weak self] in
+            guard let self else { return }
+            let chosen = await self.services.windows.chooseFolders(message: "Choose where these go", in: self.view.window)
+            guard let folder = chosen.first else { return }
+            self.retarget(ids, to: folder)
+        }
+    }
+
+    /// Files these proposals into `folder` instead of the proposed one.
+    func retarget(_ ids: [String], to folder: URL) {
+        for id in ids where proposal(id)?.action == .move { retargeted[id] = folder }
+        rebuildRows()
+        render()
+    }
+
+    // MARK: Filing
+
+    /// Not Now: leaves the suggestions waiting, as they are.
+    @objc private func notNow(_ sender: Any?) {
+        setMode(.history)
+        render()
+    }
+
+    /// Files what is ticked as one step; declines what is left unticked; notes what changed since.
+    @objc func fileTicked(_ sender: Any?) {
+        guard working == nil, let filing = services.filing else { return }
+        let chosen = tickedProposals()
+        guard !chosen.isEmpty else { return }
+        let declined = proposals.filter { $0.action != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
+        let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
+        let left = proposals.filter { $0.action == .leave }.map(\.id)
+        let placements = chosen.map { proposal in
+            FileOperations.Placement(item: proposal.itemURL,
+                                     kind: proposal.action == .trash ? .trash : .move(into: destination(of: proposal) ?? proposal.itemURL.deletingLastPathComponent(), name: proposal.name),
+                                     expected: proposal.identity, reason: proposal.reason, proposal: proposal.id)
+        }
+        let moved = retargeted
+        working = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.services.operations.file(placements)
+            let filedIDs = result.filed.compactMap(\.proposal)
+            for id in filedIDs {
+                if let folder = moved[id], let proposal = self.proposal(id) {
+                    await filing.proposals.filed(id, to: folder, name: proposal.name)
+                } else {
+                    await filing.proposals.decide([id], .filed)
+                }
+            }
+            await filing.proposals.decide(result.skipped.compactMap(\.proposal) + stale, .outOfDate)
+            await filing.proposals.decide(declined, .declined)
+            await filing.proposals.decide(left, .filed)
+            let undoName = self.services.operations.undoManager.undoActionName
+            self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
+            var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
+            if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
+            if !result.skipped.isEmpty { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(result.skipped[0].sentence)" }
+            self.bannerLabel.stringValue = line
+            self.working = nil
+            self.retargeted = [:]
+            self.reload()
+            await self.loading?.value
+        }
+    }
+
+    @objc func undoLastFiling(_ sender: Any?) {
+        guard canUndoLastFiling else { return }
+        services.operations.undoManager.undo()
+        bannerLabel.stringValue = "The filing was undone."
+        lastFiling = nil
+        Task { [weak self] in
+            await self?.services.operations.idle()
+            self?.bannerLabel.stringValue = ""
+            self?.reload()
+        }
+    }
+
+    // MARK: History's actions
+
+    func selectedRecords() -> [ChangeRecord] {
+        historyTable.selectedRowIndexes.compactMap { index in
+            if case .record(let id) = historyRows[safe: index] { return record(id) }
+            return nil
+        }
+    }
+
+    /// Where a recorded item is now, when it can be found.
+    func nowURL(of record: ChangeRecord) -> URL? {
+        switch whereabouts[record.id] {
+        case .there?, .changedSince?: return record.toURL
+        case .movedTo(let url)?, .inTrash(let url)?: return url
+        default: return nil
+        }
+    }
+
+    /// True when the change can be taken back: the item is found, and it had a place before.
+    func canPutBack(_ record: ChangeRecord) -> Bool {
+        guard let from = record.fromURL, record.action != .newFolder, let now = nowURL(of: record) else { return false }
+        // Already back where it was.
+        if Location.key(now) == Location.key(from) { return false }
+        switch whereabouts[record.id] {
+        case .there?, .movedTo?, .inTrash?: return true
+        default: return false
+        }
+    }
+
+    /// The selected change's item, selected in the folder it is in now (the window's Show in Enclosing
+    /// Folder, which goes by the page's selected items).
+    @objc private func showSelected(_ sender: Any?) {
+        guard selectedRecords().contains(where: { nowURL(of: $0) != nil }) else { return }
+        (view.window?.windowController as? BrowserWindowController)?.showInEnclosingFolder(sender)
+    }
+
+    /// Put Back: each selected change taken back, the item returned to where it was before it, as one step.
+    @objc func putBackSelected(_ sender: Any?) {
+        let chosen = selectedRecords().filter(canPutBack)
+        putBack(chosen, actionName: chosen.count == 1 ? "Put Back" : "Put Back \(chosen.count) Items")
+    }
+
+    /// Undo Whole Filing: every change of the selected change's run taken back, newest first, and the folders
+    /// it made moved to the Trash when nothing is in them.
+    @objc func undoSelectedFiling(_ sender: Any?) {
+        guard let run = selectedRecords().first?.run else { return }
+        let changes = records.filter { $0.run == run && $0.cause == nil }
+        putBack(changes.filter(canPutBack), actionName: "Undo Filing", alsoFolders: changes.filter { $0.action == .newFolder })
+    }
+
+    private func putBack(_ chosen: [ChangeRecord], actionName: String, alsoFolders: [ChangeRecord] = []) {
+        guard working == nil, !chosen.isEmpty || !alsoFolders.isEmpty else { return }
+        let when = chosen.first.map { $0.time.formatted(date: .abbreviated, time: .shortened) } ?? ""
+        var placements: [FileOperations.Placement] = chosen.compactMap { record in
+            guard let now = nowURL(of: record), let from = record.fromURL else { return nil }
+            return FileOperations.Placement(item: now, kind: .move(into: from.deletingLastPathComponent(), name: from.lastPathComponent),
+                                            expected: record.identity, reason: "Put back from \(Self.what(record).lowercased()) of \(when)")
+        }
+        // The folders a filing made, innermost first, only if nothing is in them once the items are back.
+        placements += alsoFolders.sorted { $0.to.count > $1.to.count }.map {
+            FileOperations.Placement(item: $0.toURL, kind: .trashIfEmpty, reason: "Made by the filing that was undone")
+        }
+        working = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.services.operations.file(placements, actionName: actionName)
+            var line = result.filed.count == 1 ? "Put back 1 item." : "Put back \(result.filed.count) items."
+            if !result.skipped.isEmpty { line += " \(result.skipped.count) left: \(result.skipped[0].sentence)" }
+            self.bannerLabel.stringValue = line
+            self.lastFiling = result.filed.isEmpty ? nil : (result.run, self.services.operations.undoManager.undoActionName)
+            self.working = nil
+            self.reload()
+            await self.loading?.value
+        }
+    }
+
+    // MARK: Open and menus
+
+    @objc private func openClicked(_ sender: Any?) {
+        openSelection()
+    }
+
+    private func openSelection() {
+        let items = selectedItems
+        guard !items.isEmpty else { return }
+        delegate?.content(self, open: items, modifiers: [])
+    }
+
+    private func menuForSelection() -> NSMenu? {
+        let menu = NSMenu()
+        switch mode {
+        case .review:
+            let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
+                if case .proposal(let id) = reviewRows[safe: index] { return id }
+                return nil
+            }
+            guard !ids.isEmpty else { return nil }
+            menu.addItem(withTitle: "Tick", action: #selector(tickSelected(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Untick", action: #selector(untickSelected(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "File Elsewhere…", action: #selector(fileSelectedElsewhere(_:)), keyEquivalent: "").target = self
+            menu.addItem(.separator())
+            menu.addItem(withTitle: "Open", action: #selector(openClicked(_:)), keyEquivalent: "").target = self
+        case .history:
+            guard !selectedRecords().isEmpty else { return nil }
+            menu.addItem(withTitle: "Show in Enclosing Folder", action: #selector(showSelected(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Put Back", action: #selector(putBackSelected(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Undo Whole Filing", action: #selector(undoSelectedFiling(_:)), keyEquivalent: "").target = self
+        }
+        return menu
+    }
+
+    @objc private func tickSelected(_ sender: Any?) { tickSelection(true) }
+    @objc private func untickSelected(_ sender: Any?) { tickSelection(false) }
+
+    private func tickSelection(_ on: Bool) {
+        let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
+            if case .proposal(let id) = reviewRows[safe: index] { return id }
+            return nil
+        }
+        setTicked(ids, on)
+    }
+}
+
+/// The page's lists: Return opens the selection, Space does what the page says (ticks in To Review, Quick
+/// Look in History), and a right-click selects the row under it before asking for the menu.
+final class FilingTableView: NSTableView {
+    var onOpen: (() -> Void)?
+    var onSpace: (() -> Void)?
+    var onMenu: (() -> NSMenu?)?
+
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 36 || event.keyCode == 76 {
+            onOpen?()
+            return
+        }
+        if event.keyCode == 49, let onSpace {
+            onSpace()
+            return
+        }
+        super.keyDown(with: event)
+    }
+
+    override func menu(for event: NSEvent) -> NSMenu? {
+        let row = self.row(at: convert(event.locationInWindow, from: nil))
+        if row >= 0, !selectedRowIndexes.contains(row) { selectRowIndexes([row], byExtendingSelection: false) }
+        return onMenu?()
+    }
+}
+
+private extension Array {
+    subscript(safe index: Int) -> Element? { indices.contains(index) ? self[index] : nil }
+}

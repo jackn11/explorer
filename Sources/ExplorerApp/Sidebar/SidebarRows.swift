@@ -41,6 +41,7 @@ nonisolated struct SidebarDestinations: Sendable {
         switch item.kind {
         case .recents: return .show(.recents)
         case .semanticSearch: return .show(.semanticSearch)
+        case .filing: return .show(.filing)
         case .shared: return .show(.shared)
         case .computer: return .show(.computer)
         case .tag(let name, _): return .show(.tag(name))
@@ -124,6 +125,7 @@ nonisolated struct SidebarGlyphs: Sendable {
         switch item.kind {
         case .recents: return SidebarGlyph("clock")
         case .semanticSearch: return SidebarGlyph("sparkle.magnifyingglass")
+        case .filing: return SidebarGlyph("tray.and.arrow.down")
         // Two people, as in Finder's sidebar (seen in a Finder window, 2026-11-25).
         case .shared: return SidebarGlyph("person.2")
         case .airDrop: return SidebarGlyph("dot.radiowaves.left.and.right", picture: "SidebarAirDrop")

@@ -49,11 +49,14 @@ public enum ItemFinder {
 
     /// True for a place inside one of `trashFolders`, or under a folder named `.Trash` or `.Trashes`.
     public static func isInTrash(_ url: URL, trashFolders: [URL]) -> Bool {
-        let path = url.standardizedFileURL.path
+        let path = url.standardized.path
         if path.contains("/.Trash/") || path.contains("/.Trashes/") { return true }
+        guard !trashFolders.isEmpty else { return false }
+        // Both sides resolved the same way, so "/var" and "/private/var" (and links) agree.
+        let resolved = url.resolvingSymlinksInPath().path
         return trashFolders.contains { folder in
-            let base = folder.standardizedFileURL.path
-            return path.hasPrefix(base.hasSuffix("/") ? base : base + "/")
+            let base = folder.resolvingSymlinksInPath().path
+            return resolved.hasPrefix(base.hasSuffix("/") ? base : base + "/")
         }
     }
 

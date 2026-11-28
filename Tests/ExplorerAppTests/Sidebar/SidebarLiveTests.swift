@@ -15,6 +15,7 @@ extension UITests {
             case .shared: return "shared"
             case .airDrop: return "airDrop"
             case .semanticSearch: return "semanticSearch"
+            case .filing: return "filing"
             case .iCloudDrive: return "iCloudDrive"
             case .home: return "home"
             case .folder: return "folder"

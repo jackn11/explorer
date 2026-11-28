@@ -38,9 +38,9 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
         self.made = made
         self.by = by
         self.batch = batch
-        self.item = item.standardizedFileURL.path
+        self.item = item.standardized.path
         self.action = action
-        self.to = to?.standardizedFileURL.path
+        self.to = to?.standardized.path
         self.name = name
         self.reason = reason
         if let read = ChangedItem.read(item) {
@@ -150,7 +150,7 @@ public actor ProposalStore {
     /// Notes that a proposal was filed somewhere else or under another name than proposed.
     public func filed(_ id: String, to folder: URL, name: String?, at time: Date = Date()) {
         refresh()
-        let decided = Decided(id: id, decision: .filed, time: time, to: folder.standardizedFileURL.path, name: name)
+        let decided = Decided(id: id, decision: .filed, time: time, to: folder.standardized.path, name: name)
         write([Line(decision: decided)])
         decisions[id] = decided
     }

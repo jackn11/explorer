@@ -122,6 +122,7 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case .airDrop: kind = "airdrop"
             case .network: kind = "network"
             case .semanticSearch: kind = "semanticsearch"
+            case .filing: kind = "filing"
             case .savedSearch(let url):
                 kind = "savedsearch"
                 path = Paths.display(url.standardizedFileURL.path)
@@ -158,6 +159,7 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case "airdrop": return .airDrop
             case "network": return .network
             case "semanticsearch": return .semanticSearch
+            case "filing": return .filing
             case "savedsearch":
                 guard let path, path.hasPrefix("/") else { return nil }
                 return .savedSearch(URL(fileURLWithPath: path, isDirectory: false))

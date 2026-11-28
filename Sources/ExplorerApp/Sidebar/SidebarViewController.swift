@@ -168,9 +168,24 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         return changed
     }
 
+    /// Explorer's Filing row put in under Semantic Search (or under Recents), where the record of changes is
+    /// kept.
+    static func withFiling(_ snapshot: SidebarSnapshot, shown: Bool) -> SidebarSnapshot {
+        guard shown, let top = snapshot.sections.firstIndex(where: { $0.kind == .top }) else { return snapshot }
+        var changed = snapshot
+        var items = changed.sections[top].items
+        guard !items.contains(where: { $0.kind == .filing }) else { return snapshot }
+        let row = SidebarItem(id: "filing", title: "Filing", kind: .filing)
+        let after = items.firstIndex { $0.kind == .semanticSearch } ?? items.firstIndex { $0.kind == .recents }
+        items.insert(row, at: after.map { $0 + 1 } ?? items.count)
+        changed.sections[top] = SidebarSection(kind: .top, title: changed.sections[top].title, items: items)
+        return changed
+    }
+
     /// Brings the outline view in line with what is to be shown, changing as little as possible.
     private func render() {
-        let next = SidebarLayout(snapshot: Self.withSemanticSearch(content.snapshot, shown: services.semanticSearch != nil),
+        let next = SidebarLayout(snapshot: Self.withFiling(Self.withSemanticSearch(content.snapshot, shown: services.semanticSearch != nil),
+                                                            shown: services.filing != nil),
                                  allTags: content.allTags, showsAllTags: showsAllTags)
         guard next != layout || !hasLoaded else { return }
         layout = next

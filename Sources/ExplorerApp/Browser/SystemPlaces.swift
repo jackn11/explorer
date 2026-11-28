@@ -148,6 +148,7 @@ public nonisolated enum PlaceTitle {
         case .airDrop: return "AirDrop"
         case .network: return "Network"
         case .semanticSearch: return "Semantic Search"
+        case .filing: return "Filing"
         // A smart folder by its file's name, as Finder titles it.
         case .savedSearch(let url): return url.deletingPathExtension().lastPathComponent
         case .tag(let name): return name

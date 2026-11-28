@@ -152,8 +152,8 @@ public actor ChangeLog {
         let id = String(format: "%013d-%04d-%@", Int64(time.timeIntervalSince1970 * 1000), counter % 10_000,
                         String(UUID().uuidString.prefix(6)).lowercased())
         var record = ChangeRecord(id: id, time: time, by: by, run: change.run, action: change.action, cause: change.cause,
-                                  undoes: change.undoes, from: change.from?.standardizedFileURL.path,
-                                  to: change.to.standardizedFileURL.path, reason: change.reason, proposal: change.proposal)
+                                  undoes: change.undoes, from: change.from?.standardized.path,
+                                  to: change.to.standardized.path, reason: change.reason, proposal: change.proposal)
         let item = change.item ?? ChangedItem.read(change.to)
         record.volume = item?.identity?.volume
         record.file = item?.identity?.file
