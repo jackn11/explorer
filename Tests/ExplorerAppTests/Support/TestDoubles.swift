@@ -36,6 +36,14 @@ final class RecordingAirDropReceiving: AirDropReceivingSetting, @unchecked Senda
 }
 
 /// The Mac's file viewer without the Mac: says what a test sets, records what was asked, and answers as told.
+/// Updates that only count: how often a check was asked for, and the automatic-check switch.
+final class RecordingUpdates: AppUpdating {
+    var checksAutomatically = true
+    var canCheck = true
+    private(set) var checks = 0
+    func checkNow() { checks += 1 }
+}
+
 final class RecordingFileViewer: FileViewerSetting {
     /// What it says now: nil (cannot be told), false (Finder) or true (Explorer).
     var isExplorer: Bool? = false

@@ -183,6 +183,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         let windows = start()
+        showUpdatesItem(in: NSApp.mainMenu)
         launch = Task { [weak self] in
             guard let self, let services = self.services else { return }
             var restored = false
@@ -313,6 +314,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         SettingsWindowController.show(services: services)
     }
 
+    /// Explorer > Check for Updates…: looks for a newer Explorer now and says what it found.
+    @objc func checkForUpdates(_ sender: Any?) {
+        _ = start()
+        services?.updates?.checkNow()
+    }
+
+    /// Shows Check for Updates… in the app's menu when there is something to look for.
+    func showUpdatesItem(in bar: NSMenu?) {
+        let item = bar?.items.first?.submenu?.items.first { $0.action == #selector(checkForUpdates(_:)) }
+        item?.isHidden = services?.updates == nil
+    }
+
     /// Edit > Show Clipboard / Hide Clipboard: Finder's small window of what is on the clipboard.
     @objc func toggleClipboard(_ sender: Any?) {
         _ = start()
@@ -331,6 +344,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     func validateMenuItem(_ menuItem: NSMenuItem) -> Bool {
         if menuItem.action == #selector(closeAllWindows(_:)) {
             return !(windows?.controllers.isEmpty ?? true)
+        }
+        if menuItem.action == #selector(checkForUpdates(_:)) {
+            return services?.updates?.canCheck ?? false
         }
         if menuItem.action == #selector(toggleClipboard(_:)) {
             // Finder's titles for the two states.

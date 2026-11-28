@@ -18,13 +18,14 @@ final class SettingsWindowController: NSObject {
     let sidebarBox = NSButton(checkboxWithTitle: "Let Explorer change Finder’s sidebar favourites", target: nil, action: nil)
     /// Explorer or Finder as the Mac's file viewer (asked once at the first launch, `FileViewerQuestion`).
     let fileViewerBox = NSButton(checkboxWithTitle: "Use Explorer as the default file viewer", target: nil, action: nil)
+    let updatesBox = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
     let note = NSTextField(wrappingLabelWithString: "")
 
     init(services: AppServices) {
         self.services = services
         super.init()
         fileViewerBox.toolTip = "Folders you open, and “Show in Finder” in other apps, go to Explorer. Folders follow from the next login."
-        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox] {
+        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, updatesBox] {
             box.target = self
             box.action = #selector(boxChanged(_:))
         }
@@ -64,6 +65,9 @@ final class SettingsWindowController: NSObject {
         let isExplorer = services.fileViewer.isExplorer
         fileViewerBox.isHidden = isExplorer == nil
         fileViewerBox.state = isExplorer == true ? .on : .off
+        // Hidden where there is nothing to look for.
+        updatesBox.isHidden = services.updates == nil
+        updatesBox.state = services.updates?.checksAutomatically == true ? .on : .off
     }
 
     @objc func boxChanged(_ sender: NSButton) {
@@ -77,6 +81,8 @@ final class SettingsWindowController: NSObject {
         } else if sender === fileViewerBox {
             if on { services.fileViewer.makeExplorer() } else { services.fileViewer.restoreFinder() }
             refresh()
+        } else if sender === updatesBox {
+            services.updates?.checksAutomatically = on
         } else if sender === sidebarBox {
             if on {
                 services.store.set(true, forKey: SidebarFavorites.consentKey)
@@ -95,7 +101,7 @@ final class SettingsWindowController: NSObject {
         note.textColor = .secondaryLabelColor
         note.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         note.preferredMaxLayoutWidth = 420
-        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, note])
+        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, updatesBox, fileViewerBox, note])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10

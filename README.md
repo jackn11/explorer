@@ -7,7 +7,8 @@ anything about it.
 
 <p align="center"><img src="docs/images/1-columns.png" width="70%" alt="Explorer in column view"></p>
 
-Explorer is a native AppKit app written in Swift, with no third-party code and no private API. Where
+Explorer is a native AppKit app written in Swift, with no private API. Its one library from outside Apple
+is [Sparkle](https://sparkle-project.org), which installs updates. Where
 Finder keeps something (its sidebar, its settings, its searches, its tags), Explorer reads Finder's own, so
 both stay in step.
 
@@ -18,7 +19,8 @@ both stay in step.
 3. Open Explorer. The app is not notarized by Apple, so the first time macOS refuses to open it: go to
    System Settings > Privacy & Security, click **Open Anyway** next to Explorer, and confirm.
 
-Explorer needs macOS 27 or later, on a Mac with Apple silicon.
+Explorer needs macOS 27 or later, on a Mac with Apple silicon. It looks for a newer version once a day and
+asks before installing one (Explorer > Check for Updates… looks now; switch it off in Explorer's Settings).
 
 ## What it does
 

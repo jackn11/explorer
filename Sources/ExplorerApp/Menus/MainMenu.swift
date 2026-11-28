@@ -30,6 +30,11 @@ enum MainMenu {
     private static func appMenu() -> NSMenu {
         let menu = NSMenu()
         menu.addItem(item("About Explorer", #selector(NSApplication.orderFrontStandardAboutPanel(_:))))
+        // Not in Finder, which macOS updates. Hidden until the app has something to look for
+        // (`AppServices.updates`).
+        let updates = item("Check for Updates…", #selector(AppDelegate.checkForUpdates(_:)))
+        updates.isHidden = true
+        menu.addItem(updates)
         menu.addItem(.separator())
         menu.addItem(item("Settings…", #selector(AppDelegate.showSettings(_:)), ","))
         menu.addItem(.separator())

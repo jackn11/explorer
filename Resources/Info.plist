@@ -17,6 +17,12 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsSuddenTermination</key><false/>
+    <!-- Updates (Sparkle, Sources/ExplorerApp/Services/Updates.swift): the list of releases, published with
+         each release (scripts/make-release.sh); the public half of the key each release is signed with; and
+         looking once a day without first asking (Explorer's Settings switch it off). -->
+    <key>SUFeedURL</key><string>https://github.com/jackn11/explorer/releases/latest/download/appcast.xml</string>
+    <key>SUPublicEDKey</key><string>DQUsSbSfizbVltZcVOEuLBy/qjFZWvXluyzoSvdrG6I=</string>
+    <key>SUEnableAutomaticChecks</key><true/>
     <key>NSDesktopFolderUsageDescription</key><string>Explorer shows and manages the files in your Desktop folder.</string>
     <key>NSDocumentsFolderUsageDescription</key><string>Explorer shows and manages the files in your Documents folder.</string>
     <key>NSDownloadsFolderUsageDescription</key><string>Explorer shows and manages the files in your Downloads folder.</string>
