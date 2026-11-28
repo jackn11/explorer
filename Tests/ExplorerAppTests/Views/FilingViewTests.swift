@@ -247,6 +247,18 @@ extension UITests {
             #expect(!page.records.isEmpty && page.proposals.isEmpty)
             #expect(page.mode == .review && page.modeControl.selectedSegment == 0)
             #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview && !page.messageLabel.isHidden)
+            // Nothing to file: the bar at the foot, and the line along its top, are not there.
+            #expect(page.bottomBar.isHidden)
+            // History has a change to act on: there the bar is.
+            page.setMode(.history)
+            page.render()
+            #expect(!page.bottomBar.isHidden)
+            // With a suggestion waiting, To Review has it too.
+            let other = scratch.makeFile("Downloads/b.pdf")
+            await records.proposals.add([Proposal(by: "test model", item: other, action: .move, to: scratch.url.appendingPathComponent("Documents/Bills"), reason: "a bill")])
+            page.setMode(.review)
+            await show(page)
+            #expect(!page.bottomBar.isHidden && page.fileButton.title == "File 1 Item")
         }
 
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {

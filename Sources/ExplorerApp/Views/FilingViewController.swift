@@ -51,7 +51,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private let reviewScroll = NSScrollView()
     private let historyScroll = NSScrollView()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
-    private let bottomBar = NSView()
+    let bottomBar = NSView()
     let footLabel = NSTextField(labelWithString: "")
     let footNote = NSTextField(labelWithString: Wording.declineNote)
     let notNowButton = NSButton(title: "Not Now", target: nil, action: nil)
@@ -653,6 +653,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What is ticked, and File; or what the selected changes allow.
     private func renderFoot() {
         let review = mode == .review
+        // With nothing to file and nothing in History there is nothing for the bar to hold: no bar, and no line
+        // across the page where its top would be.
+        bottomBar.isHidden = review ? proposals.isEmpty : records.isEmpty
         for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
         for view in [showButton, putBackButton, undoFilingButton] as [NSView] { view.isHidden = review }
         if review {
