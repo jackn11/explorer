@@ -158,17 +158,20 @@ extension SpotlightTests {
 
         /// Explorer's keyword reader finds what Apple's own reader finds, in the sealed system folders.
         /// True for an item whose file was changed (its contents, its name or its attributes) within the
-        /// last day. In the sealed system folders that is the system at work on the few bundles it keeps up
+        /// last week. In the sealed system folders that is the system at work on the few bundles it keeps up
         /// to date there, and Spotlight's records of those stay half written for a good while: once the six
         /// MobileDevices bundles in CoreTypes had just been touched, and for the next
         /// quarter of an hour at least their creation date was "on or after" any day and "before" none, and
         /// they had no content dates at all. Explorer's query for `date:>10/1/26`, which also asks about
-        /// the file's own dates, found them; Apple's reader did not (593 against 587). Records in that
-        /// state say nothing about how the two read typed text, so such items are left out.
+        /// the file's own dates, found them; Apple's reader did not (593 against 587). A day was not long
+        /// enough: after the system rewrote the same six bundles one evening, Apple's reader still missed
+        /// them more than a day later (594 against 588), though every date Spotlight kept for them was after
+        /// the day asked about. Records in that state say nothing about how the two read typed text, so such
+        /// items are left out.
         static func wasChangedLately(_ path: String) -> Bool {
             let values = try? URL(fileURLWithPath: path).resourceValues(forKeys: [.attributeModificationDateKey])
             guard let changed = values?.attributeModificationDate else { return false }
-            return changed > Date().addingTimeInterval(-86_400)
+            return changed > Date().addingTimeInterval(-7 * 86_400)
         }
 
         @Test func typedKeywordsFindWhatMdfindInterpretFinds() async throws {
@@ -185,7 +188,7 @@ extension SpotlightTests {
                 }
                 guard runner != interpreted else { return (nil, runner) }
                 // Unequal counts: which items one side has and the other has not. Items the system changed
-                // within the last day are left out of the comparison (`wasChangedLately`).
+                // within the last week are left out of the comparison (`wasChangedLately`).
                 let theirs = try await Mdfind.paths(interpreting: pair.text, in: pair.folder)
                 let differing = Set(ours).symmetricDifference(theirs).filter { !Self.wasChangedLately($0) }
                 let mismatch = differing.isEmpty ? nil
