@@ -162,11 +162,9 @@ final class FilingAskSheet: NSViewController {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 520, height: 300))
         let title = NSTextField(labelWithString: "Suggest places for your loose files")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
-        let count = looseCount == 1 ? "1 file is" : "\(looseCount) files are"
-        let body = NSTextField(wrappingLabelWithString: "\(count) loose at the top of Downloads and on the Desktop. Explorer asks OpenAI where each "
-            + "belongs among your folders, and the suggestions wait in To Review. Nothing moves until you file them.")
-        let sent = NSTextField(wrappingLabelWithString: "OpenAI is sent the names of your folders, the names of a few files in each, and the first "
-            + "words of each loose file. Every request and answer is kept in Filing Runs, so you can read exactly what was sent.")
+        let body = NSTextField(wrappingLabelWithString: "\(looseCount == 1 ? "1 loose file" : "\(looseCount) loose files") in Downloads and on the Desktop.")
+        let sent = NSTextField(wrappingLabelWithString: "OpenAI sees your folder names and each file’s first words.")
+        sent.toolTip = "Every request and answer is kept in Filing Runs."
         sent.textColor = .secondaryLabelColor
         sent.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         for (choice, label) in Self.models {
