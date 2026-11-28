@@ -23,9 +23,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     enum Wording {
         static let noRecords = "Filing isn’t set up in this copy of Explorer."
-        static let nothingToReview = "Nothing to review. When something proposes where your files belong, its suggestions wait here, and nothing moves until you file them."
-        static let nothingToReviewAsk = "Nothing to review. Suggest Places looks at the loose files in Downloads and on the Desktop and suggests where each belongs among your folders. Nothing moves until you file the suggestions."
-        static let noHistory = "No changes yet. Every move, rename and Move to Trash Explorer makes is written down here, with where the item is now."
+        static let nothingToReview = "Nothing to review."
+        static let nothingToReviewAsk = "Nothing to review. Suggest Places finds homes for loose files."
+        static let noHistory = "No changes yet."
         static let nothingFound = "Nothing matches."
         static let declineNote = "Unticked suggestions are not made again."
     }
@@ -301,7 +301,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             historyScroll.topAnchor.constraint(equalTo: reviewScroll.topAnchor),
             messageLabel.centerXAnchor.constraint(equalTo: reviewScroll.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: reviewScroll.centerYAnchor, constant: -20),
-            messageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 460),
+            messageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 600),
             bottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             // The bar ends above the bars at the window's foot.
