@@ -22,6 +22,8 @@ extension FilingViewController {
             self.startSuggesting()
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
+        // Swift owns it: AppKit must not release it a second time when it closes.
+        sheetWindow.isReleasedWhenClosed = false
         window.beginSheet(sheetWindow)
     }
 

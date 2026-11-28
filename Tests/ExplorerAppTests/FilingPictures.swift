@@ -118,6 +118,7 @@ extension UITests {
             sheet.loadViewIfNeeded()
             let sheetWindow = ExplorerWindow(contentRect: NSRect(origin: .zero, size: sheet.view.fittingSize), styleMask: [.titled, .fullSizeContentView],
                                              backing: .buffered, defer: false)
+            sheetWindow.isReleasedWhenClosed = false
             sheetWindow.contentViewController = sheet
             sheetWindow.titleVisibility = .hidden
             sheetWindow.titlebarAppearsTransparent = true
