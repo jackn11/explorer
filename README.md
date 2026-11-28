@@ -4,7 +4,7 @@
 
 The open source version of Finder for the Mac, so you can change anything about it.
 
-**[Download Explorer](../../releases/latest/download/Explorer.dmg)** (macOS 27 or later, Apple silicon), then
+**[Download Explorer](../../releases/latest/download/Explorer.dmg)** (macOS 26 or later, Apple silicon), then
 follow [Easy install](#easy-install).
 
 <p align="center"><img src="docs/images/1-columns.png" width="70%" alt="Explorer in column view"></p>
@@ -30,7 +30,7 @@ Everything you use in Finder works the same way. What's different:
 
 ## Easy install
 
-Explorer needs macOS 27 or later, on a Mac with Apple silicon.
+Explorer needs macOS 26 or later, on a Mac with Apple silicon.
 
 1. [Download Explorer](../../releases/latest/download/Explorer.dmg) (the latest version).
 2. Open it and drag **Explorer** into **Applications**.
@@ -108,7 +108,7 @@ is [Sparkle](https://sparkle-project.org), which installs updates.
 
 ### Building from source
 
-Needs Xcode 27 or later (Swift 6.4) on macOS 27.
+Needs Xcode 27 or later (Swift 6.4). The app it builds runs on macOS 26 and later.
 
 ```sh
 git clone <this repository> explorer
