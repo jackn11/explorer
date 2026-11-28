@@ -12,7 +12,7 @@ public protocol FileViewKeyResponder: AnyObject {
     /// Command-Down or Command-O: open what is selected. `modifiers` are the other modifier keys held
     /// (the shortcut's own Command is left out).
     func openSelection(modifiers: NSEvent.ModifierFlags)
-    /// Return or Enter: rename the selected item in place.
+    /// F2, or Return and Enter while they rename: rename the selected item in place.
     func beginRename()
 }
 
@@ -22,7 +22,8 @@ public protocol FileViewKeyResponder: AnyObject {
 /// - "/" and "~" start a path in the address bar.
 /// - Space opens or closes Quick Look, unless a name is being typed (then it is part of the name).
 /// - Tab and Shift-Tab select the next and previous item by name.
-/// - Return and Enter rename the selected item in place, as in Finder.
+/// - F2 renames the selected item in place, as in Windows. Return and Enter do too, as in Finder, unless
+///   Explorer's Settings say that they open the selection (`BrowserSettings.returnOpens`), as in Windows.
 /// - Command-Down and Command-O open the selection (they normally arrive as menu commands; they come here
 ///   when a key press is handed to the view directly, as Quick Look does while its panel is open).
 /// - Everything else goes on to AppKit: arrows, and the letters that select by name.
@@ -41,7 +42,7 @@ public final class FileViewKeyHandler {
         case selectPreviousByName
         /// Open the selection; the modifiers are the keys held besides the shortcut's Command.
         case open(NSEvent.ModifierFlags)
-        /// Return or Enter: rename the selected item.
+        /// F2, or Return and Enter while they rename: rename the selected item.
         case rename
         /// The Delete key (forward delete, fn-Delete on a Mac keyboard): the selection goes to the Trash, as
         /// with Command-Delete. Not in Finder; as in Windows.
@@ -56,6 +57,8 @@ public final class FileViewKeyHandler {
     /// The view whose keys these are: commands that belong to the window (Move to Trash) are sent up the
     /// responder chain from it.
     public weak var view: NSResponder?
+    /// Whether Return and Enter open the selection (asked at each key press: the setting can change).
+    public var returnOpens: () -> Bool = { false }
     /// When the last character that selects by name was typed, by the event's own clock.
     private var lastTypedAt: TimeInterval?
 
@@ -76,7 +79,7 @@ public final class FileViewKeyHandler {
     /// Looks at one key press. Returns true when it was taken; false means it is AppKit's.
     public func handle(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown else { return false }
-        switch Self.action(for: event, isTyping: isTyping(at: event.timestamp)) {
+        switch Self.action(for: event, isTyping: isTyping(at: event.timestamp), returnOpens: returnOpens()) {
         case .beginPathEntry(let text):
             lastTypedAt = nil
             responder?.beginPathEntry(with: text)
@@ -108,7 +111,7 @@ public final class FileViewKeyHandler {
 
     /// What a key press means, given whether a name is being typed. No state: the same event always
     /// gives the same answer.
-    public static func action(for event: NSEvent, isTyping: Bool) -> Action {
+    public static func action(for event: NSEvent, isTyping: Bool, returnOpens: Bool = false) -> Action {
         let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let characters = event.characters ?? ""
         let plain = event.charactersIgnoringModifiers ?? ""
@@ -131,7 +134,11 @@ public final class FileViewKeyHandler {
         if event.keyCode == 48 || characters == "\t" || characters == "\u{19}" {
             return held.contains(.shift) ? .selectPreviousByName : .selectNextByName
         }
-        if event.keyCode == 36 || event.keyCode == 76 || characters == "\r" || characters == "\u{3}" { return .rename }
+        if event.keyCode == 36 || event.keyCode == 76 || characters == "\r" || characters == "\u{3}" {
+            return returnOpens ? .open([]) : .rename
+        }
+        // F2, alone or with Shift: rename, as in Windows (Finder does nothing with it).
+        if event.keyCode == 120 || plain.unicodeScalars.first?.value == UInt32(NSF2FunctionKey) { return .rename }
         // Forward delete, alone (with Shift it is left alone: on Windows that deletes for good).
         if !held.contains(.shift), event.keyCode == 117 || characters.unicodeScalars.first?.value == UInt32(NSDeleteFunctionKey) {
             return .moveToTrash

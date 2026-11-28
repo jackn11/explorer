@@ -746,6 +746,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
             self.delegate?.content(self, open: [item], modifiers: [])
         }
         keys.responder = self
+        keys.returnOpens = { [weak self] in self?.services.settings.current.returnOpens ?? false }
         collection.onType = { [weak self] characters, time in self?.typeSelect(characters, at: time) }
         collection.willSelectAll = { [weak self] in self?.showAllGroups() }
         collection.onDoubleClick = { [weak self] path, modifiers in self?.open(at: path, modifiers: modifiers) }
