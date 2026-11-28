@@ -61,7 +61,7 @@ import Testing
         let model = Model()
         var records = FilingRecords.inMemory()
         records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: .inMemory(key: key, automatic: automatic),
-                                      model: { _, _ in model })
+                                      model: { _ in model })
         return (FilingAutopilot(filing: records, asking: records.asking!), model, records)
     }
 

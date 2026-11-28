@@ -1,0 +1,457 @@
+import AppKit
+import ExplorerCore
+import ExplorerSystem
+import Testing
+@testable import ExplorerApp
+
+/// The sheet before a run of Suggest Places, and what it sets up: paying with credit bought on the spot, or
+/// with a key of one's own for any server. The credit service is a stand-in, the setup is kept in memory, and
+/// no page is ever opened in a browser. Every key, token and address is made up.
+extension UITests {
+    @Suite struct FilingAskSheetTests {
+        nonisolated static let offer = FilingCreditClient.Offer(
+            server: URL(string: "https://openrouter.ai/api/v1")!, factor: 1.5,
+            models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "about 30¢ per 100 files", input: 2.0, cached: 0.10, output: 10.0),
+                     .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "about 2¢ per 100 files", input: 0.10, cached: 0.01, output: 0.50)],
+            topUps: [500, 1000, 2000])
+
+        /// A credit service in memory: what the account holds can be changed between looks.
+        nonisolated final class Credit: @unchecked Sendable {
+            // The lock guards everything below.
+            private let lock = NSLock()
+            private var held: FilingCreditClient.Account?
+            private var failing = false
+            private var purchases: [Int] = []
+            private var lookCount = 0
+
+            var account: FilingCreditClient.Account? {
+                get { lock.lock(); defer { lock.unlock() }; return held }
+                set { lock.lock(); held = newValue; lock.unlock() }
+            }
+            var fails: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return failing }
+                set { lock.lock(); failing = newValue; lock.unlock() }
+            }
+            var bought: [Int] { lock.lock(); defer { lock.unlock() }; return purchases }
+            var looks: Int { lock.lock(); defer { lock.unlock() }; return lookCount }
+
+            private func note(_ cents: Int?) {
+                lock.lock()
+                if let cents { purchases.append(cents) } else { lookCount += 1 }
+                lock.unlock()
+            }
+
+            var desk: FilingCreditDesk {
+                FilingCreditDesk(
+                    offer: { [self] in
+                        if fails { throw URLError(.notConnectedToInternet) }
+                        return UITests.FilingAskSheetTests.offer
+                    },
+                    account: { [self] in
+                        note(nil)
+                        if fails { throw URLError(.notConnectedToInternet) }
+                        return account
+                    },
+                    buy: { [self] cents in
+                        if fails { throw FilingCreditClient.Failure.refused(status: 429, code: "too_many", message: "Too many requests. Try again later.") }
+                        note(cents)
+                        return URL(string: "https://pay.example/c/\(cents)")!
+                    })
+            }
+
+            static func holding(left: Int, bought: Int, pending: Bool = false, disabled: Bool = false, key: String? = "sk-made-up-credit") -> FilingCreditClient.Account {
+                FilingCreditClient.Account(leftCents: left, boughtCents: bought, pending: pending, disabled: disabled, key: key,
+                                           offer: UITests.FilingAskSheetTests.offer)
+            }
+        }
+
+        private func makeSheet(_ setup: FilingSetup, credit: Credit? = nil, looseCount: Int = 3, opened: @escaping (URL) -> Void = { _ in }) async -> FilingAskSheet {
+            let sheet = FilingAskSheet(setup: setup, credit: credit?.desk, looseCount: looseCount, pollEvery: .milliseconds(20),
+                                       notifications: NotificationCenter(), openPage: opened)
+            sheet.loadViewIfNeeded()
+            await sheet.creditWork?.value
+            return sheet
+        }
+
+        private func shown(_ sheet: FilingAskSheet) -> Set<FilingAskSheet.Row> {
+            Set(FilingAskSheet.Row.allCases.filter { sheet.isShown($0) })
+        }
+
+        // MARK: A key of one's own
+
+        @Test func withoutACreditServiceTheSheetTakesAKeyForOpenAI() async throws {
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice()))
+            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic])
+            #expect(sheet.serverPopup.itemTitles == ["OpenAI", "OpenRouter", "Another server…"] && sheet.serverPopup.indexOfSelectedItem == 0)
+            #expect(sheet.ownModelPopup.itemTitles == ["gpt-6.2-sol: the most accurate (about 20¢ per 100 files)",
+                                                       "gpt-6-luna: cheaper (about 1¢ per 100 files)", "Another model…"])
+            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
+            #expect(sheet.keyField.placeholderString == "Paste your key")
+            #expect(!sheet.suggestButton.isEnabled)
+
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.confirm(nil)
+            #expect(answer == nil)
+            sheet.keyField.stringValue = "  sk-new  "
+            sheet.ownModelPopup.selectItem(at: 1)
+            sheet.somethingChanged(nil)
+            #expect(sheet.suggestButton.isEnabled)
+            sheet.confirm(nil)
+            #expect(answer == FilingAskSheet.Answer(choice: FilingChoice(provider: .ownKey, server: "https://api.openai.com/v1", model: "gpt-6-luna"),
+                                                    key: "sk-new", automatic: false))
+        }
+
+        @Test func aKeptKeyNeedsNoTypingAndNoLooseFilesMeansNothingToAsk() async throws {
+            let setup = FilingSetup.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey, model: "gpt-6-luna"), automatic: true)
+            let kept = await makeSheet(setup)
+            #expect(kept.suggestButton.isEnabled && kept.ownModelPopup.indexOfSelectedItem == 1 && kept.automaticBox.state == .on)
+            #expect(kept.keyField.placeholderString == "Kept in your Keychain (type a new key to change it)")
+            var answer: FilingAskSheet.Answer?
+            kept.onDone = { answer = $0 }
+            kept.automaticBox.state = .off
+            kept.confirm(nil)
+            #expect(answer?.key == nil && answer?.choice.model == "gpt-6-luna" && answer?.automatic == false)
+
+            let none = await makeSheet(setup, looseCount: 0)
+            #expect(!none.suggestButton.isEnabled)
+            none.onDone = { answer = $0 }
+            none.cancel(nil)
+            #expect(answer == nil)
+        }
+
+        @Test func openRouterKeepsTheSameModelUnderItsNameThereAndAnyOtherModelCanBeNamed() async throws {
+            let sheet = await makeSheet(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey, model: "gpt-6-luna")))
+            sheet.serverPopup.selectItem(at: 1)
+            sheet.serverChanged(nil)
+            #expect(sheet.ownModelPopup.itemTitles == ["openai/gpt-6.2-sol: the most accurate (about 20¢ per 100 files)",
+                                                       "openai/gpt-6-luna: cheaper (about 1¢ per 100 files)", "Another model…"])
+            #expect(sheet.ownModelPopup.indexOfSelectedItem == 1 && sheet.modelText == "openai/gpt-6-luna")
+            #expect(sheet.sentLabel.stringValue == "OpenRouter and the model’s maker see your folder names and each file’s first words.")
+            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic] && sheet.suggestButton.isEnabled)
+
+            sheet.ownModelPopup.selectItem(at: 2)
+            sheet.somethingChanged(nil)
+            #expect(shown(sheet) == [.server, .key, .ownModel, .ownModelName, .automatic])
+            #expect(!sheet.suggestButton.isEnabled)
+            sheet.ownModelField.stringValue = " another-maker/another-model "
+            sheet.somethingChanged(nil)
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.confirm(nil)
+            #expect(answer?.choice == FilingChoice(provider: .ownKey, server: "https://openrouter.ai/api/v1", model: "another-maker/another-model"))
+
+            // Back to OpenAI: a model it has no name for is not carried along; its first is chosen.
+            sheet.serverPopup.selectItem(at: 0)
+            sheet.serverChanged(nil)
+            #expect(sheet.modelText == "gpt-6.2-sol" && !sheet.isShown(.ownModelName))
+        }
+
+        @Test func anotherServerTakesItsAddressAndTheModelsNameThere() async throws {
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice(provider: .ownKey)))
+            sheet.serverPopup.selectItem(at: 2)
+            sheet.serverChanged(nil)
+            #expect(shown(sheet) == [.server, .address, .key, .ownModelName, .automatic])
+            #expect(sheet.sentLabel.stringValue == "The server you name sees your folder names and each file’s first words.")
+            sheet.keyField.stringValue = "none"
+            sheet.ownModelField.stringValue = "some-model"
+            // A key is not sent across the internet unprotected.
+            sheet.addressField.stringValue = "http://models.example/v1"
+            sheet.somethingChanged(nil)
+            #expect(!sheet.suggestButton.isEnabled)
+            sheet.addressField.stringValue = "http://localhost:11434/v1/chat/completions"
+            sheet.somethingChanged(nil)
+            #expect(sheet.suggestButton.isEnabled)
+            #expect(sheet.sentLabel.stringValue == "localhost sees your folder names and each file’s first words.")
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.confirm(nil)
+            #expect(answer?.choice == FilingChoice(provider: .ownKey, server: "http://localhost:11434/v1", model: "some-model"))
+            #expect(answer?.key == "none")
+
+            // Opened again, the sheet shows that server and that model.
+            let setup = FilingSetup.inMemory()
+            let given = try #require(answer)
+            #expect(given.save(to: setup))
+            let again = await makeSheet(setup)
+            #expect(again.server == .other && again.addressField.stringValue == "http://localhost:11434/v1" && again.modelText == "some-model")
+            #expect(again.suggestButton.isEnabled)
+        }
+
+        // MARK: Credit
+
+        @Test func someoneWithoutAKeyIsOfferedCreditFirst() async throws {
+            let credit = Credit()
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+            #expect(sheet.providerControl.selectedSegment == 0)
+            #expect(sheet.creditValue.stringValue == "None yet")
+            #expect(sheet.creditButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } == ["Add $5", "Add $10", "Add $20"])
+            #expect(sheet.creditModelPopup.itemTitles == ["Most accurate (about 30¢ per 100 files)", "Cheaper (about 2¢ per 100 files)"])
+            #expect(sheet.sentLabel.stringValue == "OpenRouter and the model’s maker see your folder names and each file’s first words.")
+            #expect(!sheet.suggestButton.isEnabled && sheet.statusLabel.stringValue.isEmpty)
+
+            // The other way is one click away, and back.
+            sheet.providerControl.selectedSegment = 1
+            sheet.somethingChanged(nil)
+            #expect(shown(sheet) == [.provider, .server, .key, .ownModel, .automatic])
+            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
+            sheet.providerControl.selectedSegment = 0
+            sheet.somethingChanged(nil)
+            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+        }
+
+        @Test func buyingOpensThePageToPayOnAndTheCreditShowsWhenThePaymentIsThrough() async throws {
+            let credit = Credit()
+            var opened: [URL] = []
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit) { opened.append($0) }
+            let ten = try #require(sheet.creditButtons.arrangedSubviews.compactMap { $0 as? NSButton }.first { $0.tag == 1000 })
+            sheet.addCredit(ten)
+            // One purchase at a time: the buttons wait, and a second press does nothing.
+            #expect(!ten.isEnabled && sheet.statusLabel.stringValue == "Opening the page to pay on…")
+            sheet.addCredit(ten)
+            await sheet.buying?.value
+            #expect(credit.bought == [1000])
+            #expect(opened.map(\.absoluteString) == ["https://pay.example/c/1000"])
+            #expect(sheet.statusLabel.stringValue == "Pay in your browser. The credit shows here when the payment is through.")
+            #expect(ten.isEnabled && !sheet.suggestButton.isEnabled)
+
+            // The payment is on its way, then through.
+            credit.account = Credit.holding(left: 0, bought: 1000, pending: true, key: nil)
+            let onItsWay = await HiddenWindows.waitUntil { sheet.creditValue.stringValue == "$0 left (more on its way)" }
+            #expect(onItsWay && !sheet.suggestButton.isEnabled)
+            credit.account = Credit.holding(left: 1000, bought: 1000)
+            await sheet.looking?.value
+            #expect(sheet.creditValue.stringValue == "$10 left" && sheet.statusLabel.stringValue == "Credit added.")
+            #expect(sheet.suggestButton.isEnabled)
+            // The looking has stopped.
+            let looks = credit.looks
+            try await Task.sleep(for: .milliseconds(120))
+            #expect(credit.looks == looks)
+
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.creditModelPopup.selectItem(at: 1)
+            sheet.confirm(nil)
+            #expect(answer?.choice.provider == .credit && answer?.choice.creditModel == "openai/gpt-6-luna" && answer?.key == nil)
+        }
+
+        @Test func comingBackToTheAppLooksAtTheCreditAtOnce() async throws {
+            let credit = Credit()
+            // A look only every minute: what shows the payment here is the coming back.
+            let center = NotificationCenter()
+            let sheet = FilingAskSheet(setup: .inMemory(choice: FilingChoice()), credit: credit.desk, looseCount: 3, pollEvery: .seconds(60),
+                                       notifications: center)
+            sheet.loadViewIfNeeded()
+            await sheet.creditWork?.value
+            let five = try #require(sheet.creditButtons.arrangedSubviews.compactMap { $0 as? NSButton }.first)
+            sheet.addCredit(five)
+            await sheet.buying?.value
+            credit.account = Credit.holding(left: 500, bought: 500)
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            let arrived = await HiddenWindows.waitUntil { sheet.creditValue.stringValue == "$5 left" }
+            #expect(arrived && sheet.statusLabel.stringValue == "Credit added." && sheet.suggestButton.isEnabled)
+            #expect(sheet.awaitingMoreThan == nil)
+            // Closed, the sheet looks no more.
+            sheet.cancel(nil)
+            let looks = credit.looks
+            center.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(credit.looks == looks)
+        }
+
+        @Test func theCreditLeftSaysWhetherARunCanStart() async throws {
+            let credit = Credit()
+            credit.account = Credit.holding(left: 412, bought: 500)
+            let some = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(some.creditValue.stringValue == "$4.12 left" && some.suggestButton.isEnabled)
+
+            credit.account = Credit.holding(left: 0, bought: 500)
+            let spent = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(spent.creditValue.stringValue == "$0 left" && !spent.suggestButton.isEnabled)
+
+            credit.account = Credit.holding(left: 305, bought: 500, disabled: true)
+            let held = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(held.creditValue.stringValue == "On hold" && !held.suggestButton.isEnabled)
+
+            #expect(FilingAskSheet.dollars(5) == "$0.05" && FilingAskSheet.dollars(1250) == "$12.50" && FilingAskSheet.dollars(2000) == "$20")
+        }
+
+        @Test func whenTheCreditServiceDoesNotAnswerAKeyFromBeforeStillAsks() async throws {
+            let credit = Credit()
+            credit.fails = true
+            let before = FilingSetup.inMemory(choice: FilingChoice(), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit", offer: Self.offer)
+            let known = await makeSheet(before, credit: credit)
+            #expect(known.creditValue.stringValue == "Could not be checked" && known.suggestButton.isEnabled)
+            // What was offered last time is still shown.
+            #expect(known.creditModelPopup.numberOfItems == 2 && known.creditButtons.arrangedSubviews.count == 3)
+
+            let new = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(new.creditValue.stringValue == "Not available right now" && !new.suggestButton.isEnabled)
+            #expect(new.creditButtons.arrangedSubviews.isEmpty)
+        }
+
+        @Test func aPurchaseThatCannotStartSaysWhy() async throws {
+            let credit = Credit()
+            var opened: [URL] = []
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit) { opened.append($0) }
+            credit.fails = true
+            let five = try #require(sheet.creditButtons.arrangedSubviews.compactMap { $0 as? NSButton }.first)
+            sheet.addCredit(five)
+            await sheet.buying?.value
+            #expect(sheet.statusLabel.stringValue == "The page to pay on could not be opened: Too many requests. Try again later.")
+            #expect(opened.isEmpty && sheet.looking == nil && five.isEnabled)
+        }
+
+        // MARK: What the sheet sets up
+
+        @Test func whatIsSetUpNamesTheServerTheKeyAndTheModel() {
+            // A key of one's own, for OpenAI: asked at the listed price.
+            let own = FilingSetup.inMemory(key: "sk-own", choice: FilingChoice(provider: .ownKey))
+            #expect(own.service() == FilingService(server: FilingService.openAI, key: "sk-own", model: "gpt-6.2-sol",
+                                                   price: FilingPrice(input: 2.0, cached: 0.10, output: 10.0)))
+            // Another server and a model whose price nobody knows.
+            let local = FilingSetup.inMemory(key: "none", choice: FilingChoice(provider: .ownKey, server: "http://localhost:11434/v1", model: " some-model "))
+            #expect(local.service() == FilingService(server: URL(string: "http://localhost:11434/v1")!, key: "none", model: "some-model", price: nil))
+            // Not ready: no key, no model, or no address worth the name.
+            #expect(FilingSetup.inMemory(choice: FilingChoice(provider: .ownKey)).service() == nil)
+            #expect(FilingSetup.inMemory(key: "k", choice: FilingChoice(provider: .ownKey, model: " ")).service() == nil)
+            #expect(FilingSetup.inMemory(key: "k", choice: FilingChoice(provider: .ownKey, server: "http://models.example/v1")).service() == nil)
+
+            // Credit: the server and the model are the credit service's, the price is what the user pays.
+            let credit = FilingSetup.inMemory(key: "sk-own", choice: FilingChoice(provider: .credit, creditModel: "openai/gpt-6-luna"),
+                                              creditKey: "sk-made-up-credit", offer: Self.offer)
+            let service = credit.service()
+            #expect(service?.server == Self.offer.server && service?.key == "sk-made-up-credit" && service?.model == "openai/gpt-6-luna")
+            #expect(service?.onCredit == true && own.service()?.onCredit == false)
+            #expect(abs((service?.price?.input ?? 0) - 0.15) < 1e-9 && abs((service?.price?.output ?? 0) - 0.75) < 1e-9)
+            // A model no longer offered: the first one that is.
+            credit.saveChoice(FilingChoice(provider: .credit, creditModel: "gone"))
+            #expect(credit.service()?.model == "openai/gpt-6.2-sol" && credit.service()?.price?.input == 3.0)
+            // Credit never bought: nothing to ask with, whatever key of one's own is kept.
+            #expect(FilingSetup.inMemory(key: "sk-own", choice: FilingChoice(provider: .credit), offer: Self.offer).service() == nil)
+        }
+
+        @Test func anAnswerIsKeptWholeOrNotAtAll() {
+            let setup = FilingSetup.inMemory(key: "sk-old", choice: FilingChoice(provider: .ownKey), automatic: false)
+            let answer = FilingAskSheet.Answer(choice: FilingChoice(provider: .ownKey, server: "https://openrouter.ai/api/v1", model: "openai/gpt-6-luna"),
+                                               key: "sk-new", automatic: true)
+            #expect(answer.save(to: setup))
+            #expect(setup.secret(.ownKey) == "sk-new" && setup.choice() == answer.choice && setup.automatic())
+            // No key typed: the kept one stays.
+            #expect(FilingAskSheet.Answer(choice: FilingChoice(provider: .credit), key: nil, automatic: false).save(to: setup))
+            #expect(setup.secret(.ownKey) == "sk-new" && setup.choice().provider == .credit && !setup.automatic())
+
+            // The Keychain refuses: nothing changes.
+            var refusing = FilingSetup.inMemory(choice: FilingChoice(provider: .credit))
+            refusing.saveSecret = { _, _ in false }
+            #expect(!answer.save(to: refusing))
+            #expect(refusing.choice() == FilingChoice(provider: .credit) && !refusing.automatic())
+        }
+
+        /// The credit service, answering from a list.
+        nonisolated final class Service: URLProtocol {
+            nonisolated(unsafe) static var replies: [(Int, String)] = []
+            nonisolated(unsafe) static var asked: [URLRequest] = []
+
+            override class func canInit(with request: URLRequest) -> Bool { true }
+            override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+            override func startLoading() {
+                Self.asked.append(request)
+                let (status, body) = Self.replies.isEmpty ? (500, "{}") : Self.replies.removeFirst()
+                let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+                client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+                client?.urlProtocol(self, didLoad: Data(body.utf8))
+                client?.urlProtocolDidFinishLoading(self)
+            }
+            override func stopLoading() {}
+        }
+
+        @Test func theCreditServicesAnswersAreKeptAsTheyCome() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [Service.self]
+            let client = FilingCreditClient(service: URL(string: "https://credit.example")!, session: URLSession(configuration: configuration))
+            let offer = #""server":"https://openrouter.ai/api/v1","factor":1.5,"top_ups":[500,1000,2000],"models":["#
+                + #"{"id":"openai/gpt-6.2-sol","name":"Most accurate","about":"about 30¢ per 100 files","input":2.0,"cached":0.1,"output":10.0}]"#
+            let account = #"{"credit":{"left_cents":500,"bought_cents":500},"pending":false,"disabled":false,"key":"sk-made-up-credit","# + offer + "}"
+            Service.asked = []
+            Service.replies = [(200, #"{"url":"https://pay.example/c/cs_1","account":"xc_made_up"}"#), (200, account),
+                               (200, #"{"url":"https://pay.example/c/cs_2"}"#)]
+
+            // Nothing bought yet: no account to read, and the service is not even asked.
+            let setup = FilingSetup.inMemory(choice: FilingChoice())
+            let desk = FilingCreditDesk.live(client: client, setup: setup)
+            let none = try await desk.account()
+            #expect(none == nil && Service.asked.isEmpty)
+            // The first purchase brings the account's token, kept before the page is handed out.
+            let firstPage = try await desk.buy(500)
+            #expect(firstPage.absoluteString == "https://pay.example/c/cs_1")
+            #expect(setup.secret(.creditAccount) == "xc_made_up" && setup.service() == nil)
+            // A look brings the key and what is offered: from then on a run needs nothing from the service.
+            let looked = try await desk.account()
+            let found = try #require(looked)
+            #expect(found.leftCents == 500)
+            #expect(Service.asked[1].value(forHTTPHeaderField: "Authorization") == "Bearer xc_made_up")
+            #expect(setup.secret(.creditKey) == "sk-made-up-credit" && setup.offer()?.topUps == [500, 1000, 2000])
+            #expect(setup.service() == FilingService(server: URL(string: "https://openrouter.ai/api/v1")!, key: "sk-made-up-credit",
+                                                     model: "openai/gpt-6.2-sol", price: FilingPrice(input: 3.0, cached: 0.1 * 1.5, output: 15.0), onCredit: true))
+            // A later purchase names the same account.
+            let secondPage = try await desk.buy(1000)
+            #expect(secondPage.absoluteString == "https://pay.example/c/cs_2")
+            #expect(Service.asked[2].value(forHTTPHeaderField: "Authorization") == "Bearer xc_made_up")
+
+            // When the Keychain will not keep a new account, no page to pay on is handed out.
+            Service.replies = [(200, #"{"url":"https://pay.example/c/cs_3","account":"xc_another"}"#)]
+            var refusing = FilingSetup.inMemory(choice: FilingChoice())
+            refusing.saveSecret = { _, _ in false }
+            let unkept = FilingCreditDesk.live(client: client, setup: refusing)
+            await #expect(throws: FilingCreditDesk.Failure.self) { _ = try await unkept.buy(500) }
+            #expect(refusing.secret(.creditAccount) == nil)
+        }
+
+        /// A model that answers "leave" for one file, and keeps what it was made from.
+        nonisolated final class Model: FilingModel, @unchecked Sendable {
+            let name: String
+            let price: (input: Double, cached: Double, output: Double)?
+            init(_ service: FilingService) {
+                name = service.model
+                price = service.price.map { ($0.input, $0.cached, $0.output) }
+            }
+            func answer(_ request: String, schema: Data) async throws -> FilingReply {
+                FilingReply(text: #"{"files":[{"file":"Downloads/a.pdf","action":"leave","to":"","reason":"unclear"}]}"#, model: name,
+                            inputTokens: 20_000, cachedTokens: 0, outputTokens: 2_000)
+            }
+        }
+
+        @Test func aRunOnCreditAsksTheCreditServicesServerAndCostsWhatTheUserPays() async throws {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            scratch.makeFile("Downloads/a.pdf", contents: "something")
+            var records = FilingRecords.inMemory()
+            let setup = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit", offer: Self.offer)
+            let asked = Asked()
+            records.asking = FilingAsking(home: scratch.url, reading: .bytes, runs: FilingRunStore(), setup: setup, model: { service in
+                asked.note(service)
+                return Model(service)
+            })
+            world.services.useFiling(records)
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.startSuggesting()
+            await page.suggesting?.value
+            #expect(asked.services == [FilingService(server: Self.offer.server, key: "sk-made-up-credit", model: "openai/gpt-6.2-sol",
+                                                     price: FilingPrice(input: 3.0, cached: 0.10 * 1.5, output: 15.0), onCredit: true)])
+            // 20,000 tokens in and 2,000 out at one and a half times the listed price: 6 + 3 cents.
+            #expect(page.bannerLabel.stringValue.contains("openai/gpt-6.2-sol") && page.bannerLabel.stringValue.contains("$0.09"))
+        }
+
+        nonisolated final class Asked: @unchecked Sendable {
+            // The lock guards the list.
+            private let lock = NSLock()
+            private var kept: [FilingService] = []
+            var services: [FilingService] { lock.lock(); defer { lock.unlock() }; return kept }
+            func note(_ service: FilingService) { lock.lock(); kept.append(service); lock.unlock() }
+        }
+    }
+}

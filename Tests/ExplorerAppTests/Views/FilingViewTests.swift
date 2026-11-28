@@ -179,7 +179,7 @@ extension UITests {
         private func asking(_ scratch: BrowserScratch, model: PageModel, key: String?) -> FilingRecords {
             var records = FilingRecords.inMemory()
             records.asking = FilingAsking(home: scratch.url, reading: .bytes, runs: FilingRunStore(folder: scratch.url.appendingPathComponent("Library/Runs")),
-                                          setup: .inMemory(key: key), model: { _, _ in model })
+                                          setup: .inMemory(key: key), model: { _ in model })
             return records
         }
 
@@ -229,32 +229,7 @@ extension UITests {
             page.loadViewIfNeeded()
             page.startSuggesting()
             #expect(page.suggesting == nil && model.asked == 0)
-            #expect(page.bannerLabel.stringValue == "Suggest Places needs an OpenAI key." && !page.banner.isHidden)
-        }
-
-        @Test func theSheetAsksForAKeyOnlyWhenNoneIsKept() throws {
-            let sheet = FilingAskSheet(choice: .cheaper, hasKey: false, looseCount: 3)
-            sheet.loadViewIfNeeded()
-            #expect(!sheet.suggestButton.isEnabled)
-            #expect(sheet.modelPopup.indexOfSelectedItem == 1)
-            var answer: FilingAskSheet.Answer?
-            sheet.onDone = { answer = $0 }
-            sheet.keyField.stringValue = "  sk-new  "
-            sheet.keyChanged(nil)
-            #expect(sheet.suggestButton.isEnabled)
-            sheet.confirm(nil)
-            #expect(answer?.key == "sk-new" && answer?.choice == .cheaper)
-
-            let kept = FilingAskSheet(choice: .best, hasKey: true, looseCount: 3)
-            kept.loadViewIfNeeded()
-            #expect(kept.suggestButton.isEnabled)
-            kept.onDone = { answer = $0 }
-            kept.confirm(nil)
-            #expect(answer?.key == nil && answer?.choice == .best)
-
-            let none = FilingAskSheet(choice: .best, hasKey: true, looseCount: 0)
-            none.loadViewIfNeeded()
-            #expect(!none.suggestButton.isEnabled)
+            #expect(page.bannerLabel.stringValue == "Suggest Places needs credit or a key first." && !page.banner.isHidden)
         }
     }
 }

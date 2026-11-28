@@ -4,6 +4,8 @@ import Foundation
 /// Asks an OpenAI model through the Responses API, as the filing lab did (`run.py`): the whole request as one
 /// input, the answer held to a strict JSON schema, the model's default reasoning effort. Busy or failing
 /// servers are tried again, three times, after 5, 10 and 15 seconds.
+///
+/// This is how OpenAI's own server is asked. Every other server is asked through `ChatFiling`.
 public struct OpenAIFiling: FilingModel {
     /// The models the lab measured, with their listed prices (dollars per million tokens).
     public enum Choice: String, CaseIterable, Sendable {
@@ -43,8 +45,15 @@ public struct OpenAIFiling: FilingModel {
 
     public init(choice: Choice, key: String, endpoint: URL = URL(string: "https://api.openai.com/v1/responses")!,
                 session: URLSession = .shared, waits: [Double] = [5, 10, 15]) {
-        name = choice.rawValue
-        price = choice.price
+        self.init(model: choice.rawValue, price: choice.price, key: key, endpoint: endpoint, session: session, waits: waits)
+    }
+
+    /// Any model by its name, with its price where that is known.
+    public init(model: String, price: (input: Double, cached: Double, output: Double)?, key: String,
+                endpoint: URL = URL(string: "https://api.openai.com/v1/responses")!,
+                session: URLSession = .shared, waits: [Double] = [5, 10, 15]) {
+        name = model
+        self.price = price
         self.key = key
         self.endpoint = endpoint
         self.session = session

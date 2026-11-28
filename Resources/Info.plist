@@ -17,6 +17,12 @@
     <key>NSPrincipalClass</key><string>NSApplication</string>
     <key>NSHighResolutionCapable</key><true/>
     <key>NSSupportsSuddenTermination</key><false/>
+    <!-- Suggest Places can ask a model that runs on this Mac or on its own network, whose server speaks plain
+         http. Every other connection stays https only. -->
+    <key>NSAppTransportSecurity</key>
+    <dict>
+        <key>NSAllowsLocalNetworking</key><true/>
+    </dict>
     <!-- Updates (Sparkle, Sources/ExplorerApp/Services/Updates.swift): the list of releases, published with
          each release (scripts/make-release.sh); the public half of the key each release is signed with; and
          looking once a day without first asking (Explorer's Settings switch it off). -->

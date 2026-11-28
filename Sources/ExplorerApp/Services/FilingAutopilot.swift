@@ -2,13 +2,13 @@ import ExplorerCore
 import ExplorerSystem
 import Foundation
 
-/// Suggest Places without pressing it: once the user has given a key and left "Suggest automatically for new
+/// Suggest Places without pressing it: once the user has given a key or bought credit and left "Suggest automatically for new
 /// files" ticked, Explorer looks at the top of Downloads and the Desktop once a minute and asks about files and
 /// folders it has not asked about before, once they have not changed for two minutes (a download still arriving is left alone).
-/// Their suggestions wait in To Review, and nothing moves until the user files them. Without a key, or with the
-/// box unticked, nothing is ever sent.
+/// Their suggestions wait in To Review, and nothing moves until the user files them. Without a key or credit, or
+/// with the box unticked, nothing is ever sent.
 ///
-/// Each run is kept in Filing Runs like any other. A run that fails (a refused key, no network) pauses the
+/// Each run is kept in Filing Runs like any other. A run that fails (a refused key, no credit left, no network) pauses the
 /// asking for half an hour, so a fault never turns into a request a minute.
 @MainActor public final class FilingAutopilot {
     public nonisolated static let checkEvery: Duration = .seconds(60)
@@ -60,14 +60,14 @@ import Foundation
     /// One look: asks about the loose files that are new and settled. Nil when nothing was asked.
     @discardableResult
     public func check(now: Date = Date()) async -> FilingRun? {
-        guard running == nil, asking.setup.automatic(), let key = asking.setup.key() else { return nil }
+        guard running == nil, asking.setup.automatic(), let service = asking.setup.service() else { return nil }
         if let pausedUntil, now < pausedUntil { return nil }
         guard asking.gate.take() else { return nil }
         defer { asking.gate.release() }
         let home = asking.home, reading = asking.reading
         let known = await filing.proposals.all()
         let seen = asked.union(known.map { Self.mark(HomeSurvey.path(of: $0.proposal.itemURL, home: home), $0.proposal.modified) })
-        let model = asking.model(asking.setup.choice(), key)
+        let model = asking.model(service)
         let work = Task.detached { () -> FilingRun? in
             let fresh = Self.newLooseFiles(home: home, seen: seen, now: now)
             guard !fresh.isEmpty else { return nil }

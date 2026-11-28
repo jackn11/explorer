@@ -55,7 +55,7 @@ extension UITests {
             // Suggest Places asks a stand-in that takes two seconds and answers for the files written below.
             let model = PictureModel()
             let asking = FilingAsking(home: root, reading: .bytes, runs: FilingRunStore(folder: root.appendingPathComponent("Library/Filing Runs")),
-                                      setup: .inMemory(key: "sk-picture"), model: { _, _ in model })
+                                      setup: .inMemory(key: "sk-picture"), model: { _ in model })
             let records = FilingRecords(changes: ChangeLog(), proposals: ProposalStore(), trashFolders: { [trashFolder] }, asking: asking)
             world.services.useFiling(records)
 
@@ -113,21 +113,49 @@ extension UITests {
             await page.loading?.value
             try await take("filing-3-history")
 
-            // Suggest Places: the sheet, as the page shows it.
-            let sheet = FilingAskSheet(choice: .best, hasKey: false, looseCount: 5)
-            sheet.loadViewIfNeeded()
-            let sheetWindow = ExplorerWindow(contentRect: NSRect(origin: .zero, size: sheet.view.fittingSize), styleMask: [.titled, .fullSizeContentView],
-                                             backing: .buffered, defer: false)
-            sheetWindow.isReleasedWhenClosed = false
-            sheetWindow.contentViewController = sheet
-            sheetWindow.titleVisibility = .hidden
-            sheetWindow.titlebarAppearsTransparent = true
-            sheetWindow.appearance = NSAppearance(named: .aqua)
-            try HiddenWindows.show(sheetWindow, .belowDesktop)
-            await HiddenWindows.settle(1)
-            try HiddenWindows.checkNothingVisible()
-            try HiddenWindows.saveSnapshot(sheetWindow, named: "filing-4-sheet")
-            sheetWindow.orderOut(nil)
+            // Suggest Places: the sheet in each of its states, as the page shows it.
+            let offer = FilingCreditClient.Offer(
+                server: URL(string: "https://openrouter.ai/api/v1")!, factor: 1.5,
+                models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "about 30¢ per 100 files", input: 2.0, cached: 0.10, output: 10.0),
+                         .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "about 2¢ per 100 files", input: 0.10, cached: 0.01, output: 0.50)],
+                topUps: [500, 1000, 2000])
+            func desk(_ account: FilingCreditClient.Account?) -> FilingCreditDesk {
+                FilingCreditDesk(offer: { offer }, account: { account }, buy: { _ in URL(string: "https://pay.example/c/1")! })
+            }
+            func picture(_ name: String, _ sheet: FilingAskSheet, _ arrange: (FilingAskSheet) -> Void = { _ in }) async throws {
+                sheet.loadViewIfNeeded()
+                await sheet.creditWork?.value
+                arrange(sheet)
+                let sheetWindow = ExplorerWindow(contentRect: NSRect(origin: .zero, size: sheet.view.fittingSize), styleMask: [.titled, .fullSizeContentView],
+                                                 backing: .buffered, defer: false)
+                sheetWindow.isReleasedWhenClosed = false
+                sheetWindow.contentViewController = sheet
+                sheetWindow.titleVisibility = .hidden
+                sheetWindow.titlebarAppearsTransparent = true
+                sheetWindow.appearance = NSAppearance(named: .aqua)
+                try HiddenWindows.show(sheetWindow, .belowDesktop)
+                await HiddenWindows.settle(1)
+                try HiddenWindows.checkNothingVisible()
+                try HiddenWindows.saveSnapshot(sheetWindow, named: name)
+                sheetWindow.orderOut(nil)
+            }
+            let newcomer = FilingSetup.inMemory(choice: FilingChoice())
+            try await picture("filing-4-sheet-credit-none", FilingAskSheet(setup: newcomer, credit: desk(nil), looseCount: 5))
+            let paid = FilingCreditClient.Account(leftCents: 412, boughtCents: 500, key: "sk-picture", offer: offer)
+            try await picture("filing-4-sheet-credit-some", FilingAskSheet(setup: newcomer, credit: desk(paid), looseCount: 5))
+            try await picture("filing-4-sheet-own-key", FilingAskSheet(setup: newcomer, credit: desk(nil), looseCount: 5)) { sheet in
+                sheet.providerControl.selectedSegment = 1
+                sheet.somethingChanged(nil)
+            }
+            try await picture("filing-4-sheet-other-server", FilingAskSheet(setup: newcomer, credit: desk(nil), looseCount: 5)) { sheet in
+                sheet.providerControl.selectedSegment = 1
+                sheet.serverPopup.selectItem(at: 2)
+                sheet.serverChanged(nil)
+                sheet.addressField.stringValue = "http://localhost:11434/v1"
+                sheet.ownModelField.stringValue = "a-model-on-this-mac"
+                sheet.somethingChanged(nil)
+            }
+            try await picture("filing-4-sheet-no-credit-service", FilingAskSheet(setup: newcomer, credit: nil, looseCount: 5))
 
             // New loose files, then the page while it asks, and after.
             for (name, text) in [("Electricity bill October.pdf", "Electricity bill for October"), ("Hotel Lisbon booking.pdf", "Hotel booking, Lisbon"),

@@ -159,10 +159,13 @@ public struct AppServices {
             .appendingPathComponent("TrashJournal.json")))
         // The record of changes and the proposals, beside the session: appended, never rewritten.
         let records = SessionStore.defaultFile.deletingLastPathComponent()
-        // Asking a model where loose files go: every run kept whole in "Filing Runs", the key in the Keychain.
+        // Asking a model where loose files go: every run kept whole in "Filing Runs", the keys in the Keychain.
+        // Credit can be bought where this copy was built with a credit service's address.
         let asking = FilingAsking(home: FileManager.default.homeDirectoryForCurrentUser, reading: FilingReading.live,
                                   runs: FilingRunStore(folder: records.appendingPathComponent("Filing Runs", isDirectory: true)),
-                                  setup: .live, model: { OpenAIFiling(choice: $0, key: $1) })
+                                  setup: .live,
+                                  credit: ExplorerInfo.creditService.map { FilingCreditDesk.live(client: FilingCreditClient(service: $0), setup: FilingSetup.live) },
+                                  model: { $0.asker() })
         services.useFiling(FilingRecords(changes: ChangeLog(file: records.appendingPathComponent("Changes.jsonl")),
                                          proposals: ProposalStore(file: records.appendingPathComponent("Proposals.jsonl")),
                                          trashFolders: { TrashFolders.all() }, asking: asking))
