@@ -34,6 +34,8 @@ What's different:
 - **A path you can type.** The folder's full path stands along the bottom of the window: click it and type
   to go anywhere. Option-C copies the selected item's path.
 - **Send to Open Dialog** (Command-Return) hands the selected file to another app's Open or Save dialog.
+- **F2 renames**, as in Windows. Tick "Return opens the selected item" in Settings and Return opens files
+  and folders instead of renaming them.
 
 | | |
 |---|---|
