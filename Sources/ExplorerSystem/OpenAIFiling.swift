@@ -16,14 +16,15 @@ public struct OpenAIFiling: FilingModel {
         /// refuses for a file that is no copy) and files of one client filed under a client with a like name.
         case cheaper = "gpt-6-luna"
 
-        /// What fresh input, input read back from OpenAI's prompt cache, and output cost. Fresh input is priced as
-        /// a 30-minute cache write ($2.50 and $0.125; plain input is listed at $2.00 and $0.10), because that is how
-        /// OpenAI counts it: its usage reports all the fresh input of a request of 1,024 tokens or more as
-        /// `cache_write_tokens` (seen 2026-11-28 on a direct request), and every request here is longer than that.
+        /// What fresh input, input read back from OpenAI's prompt cache, and output cost: the listed prices.
+        /// Left to itself OpenAI writes every request of 1,024 tokens or more to its prompt cache and charges a
+        /// quarter more for that input ($2.50 and $0.125). No request here is repeated word for word, so nothing
+        /// would ever be read back: the requests ask for nothing to be written (`PromptCache.none`), and fresh
+        /// input costs what is listed.
         public var price: (input: Double, cached: Double, output: Double) {
             switch self {
-            case .best: (2.5, 0.10, 10.0)
-            case .cheaper: (0.125, 0.01, 0.50)
+            case .best: (2.0, 0.10, 10.0)
+            case .cheaper: (0.10, 0.01, 0.50)
             }
         }
     }
@@ -70,6 +71,7 @@ public struct OpenAIFiling: FilingModel {
         let body: [String: Any] = [
             "model": name, "input": request,
             "text": ["format": ["type": "json_schema", "name": "filing", "schema": shape, "strict": true]],
+            PromptCache.key: PromptCache.none,
         ]
         return try JSONSerialization.data(withJSONObject: body)
     }
@@ -113,6 +115,19 @@ public struct OpenAIFiling: FilingModel {
                            cachedTokens: (usage["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0,
                            outputTokens: usage["output_tokens"] as? Int ?? 0)
     }
+}
+
+/// What a request says about OpenAI's prompt cache.
+///
+/// OpenAI's models from GPT-5.6 on write a request's whole text to a cache as it arrives, at a quarter more
+/// than the listed input price, so that a later request beginning with the very same text can read it back
+/// for a twentieth. That pays for a conversation that grows turn by turn. A filing request is one message that
+/// never comes again, so the write is paid and nothing is read: measured, 3,212 of 3,215 prompt tokens were
+/// counted as cache writes and none as read, request after request. "Explicit" mode writes only up to marks a
+/// request places, and these requests place none: nothing is written, and input costs the listed price.
+enum PromptCache {
+    static let key = "prompt_cache_options"
+    static let none: [String: String] = ["mode": "explicit"]
 }
 
 /// How the filing assistant reads files on a Mac: everything Explorer's search reads for a loose file (documents,

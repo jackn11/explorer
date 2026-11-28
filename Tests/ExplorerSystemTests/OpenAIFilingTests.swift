@@ -67,6 +67,9 @@ import Testing
         #expect(body["model"] as? String == "gpt-6.2-sol")
         #expect(body["input"] as? String == "the request")
         #expect(body["reasoning"] == nil)
+        // Nothing is to be written to the prompt cache: these requests are never repeated word for word.
+        #expect(body["prompt_cache_options"] as? [String: String] == ["mode": "explicit"])
+        #expect(OpenAIFiling.Choice.best.price.input == 2.0 && OpenAIFiling.Choice.cheaper.price.input == 0.10)
         let format = (body["text"] as? [String: Any])?["format"] as? [String: Any]
         #expect(format?["type"] as? String == "json_schema" && format?["strict"] as? Bool == true && format?["name"] as? String == "filing")
         let items = (((format?["schema"] as? [String: Any])?["properties"] as? [String: Any])?["files"] as? [String: Any])?["items"] as? [String: Any]

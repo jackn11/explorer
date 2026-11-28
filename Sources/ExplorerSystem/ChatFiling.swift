@@ -63,6 +63,9 @@ public struct ChatFiling: FilingModel {
     /// The body of a request: the model, the text as one message, and the shape its answer must have.
     public func body(_ request: String, schema: Data, shape: Shape = .schema) throws -> Data {
         var body: [String: Any] = ["model": name]
+        // One of OpenAI's models behind a router (named "openai/…" there): nothing is to be written to its prompt
+        // cache (`PromptCache`). No other server is sent a setting it may not know.
+        if name.lowercased().hasPrefix("openai/") { body[PromptCache.key] = PromptCache.none }
         var text = request
         switch shape {
         case .schema:

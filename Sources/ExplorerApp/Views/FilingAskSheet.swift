@@ -119,7 +119,7 @@ final class FilingAskSheet: NSViewController {
     /// What the measured models are called in the list, with what is known of each.
     static func label(forModel name: String) -> String {
         switch OpenAIFiling.Choice(rawValue: name.split(separator: "/").last.map(String.init) ?? name) {
-        case .best?: "\(name): the most accurate (about 25¢ per 100 files)"
+        case .best?: "\(name): the most accurate (about 20¢ per 100 files)"
         case .cheaper?: "\(name): cheaper (about 1¢ per 100 files)"
         case nil: name
         }

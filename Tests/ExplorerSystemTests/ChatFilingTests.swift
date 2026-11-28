@@ -83,6 +83,8 @@ import Testing
         #expect(messages == [["role": "user", "content": "the request"]])
         // Nothing about reasoning effort: the model's own default, as it was measured.
         #expect(body["reasoning"] == nil && body["reasoning_effort"] == nil)
+        // One of OpenAI's models behind a router: nothing is to be written to its prompt cache.
+        #expect(body["prompt_cache_options"] as? [String: String] == ["mode": "explicit"])
         let format = try #require(body["response_format"] as? [String: Any])
         #expect(format["type"] as? String == "json_schema")
         let named = try #require(format["json_schema"] as? [String: Any])
@@ -102,6 +104,8 @@ import Testing
         #expect(reply.text == Self.files)
         #expect(Server.asked.count == 2)
         #expect((Server.bodies[1]["response_format"] as? [String: String]) == ["type": "json_object"])
+        // A model that is not OpenAI's is sent nothing about OpenAI's prompt cache.
+        #expect(Server.bodies[0]["prompt_cache_options"] == nil && Server.bodies[1]["prompt_cache_options"] == nil)
         let said = try #require((Server.bodies[1]["messages"] as? [[String: String]])?.first?["content"])
         #expect(said.hasPrefix("the request\n\nAnswer with one JSON object and nothing else"))
         #expect(said.contains(#"{"files": [{"file""#))
