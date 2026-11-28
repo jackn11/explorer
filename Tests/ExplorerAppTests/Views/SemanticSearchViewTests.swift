@@ -173,8 +173,9 @@ extension UITests {
             #expect(page.statusLabel.stringValue.hasPrefix("2 documents, 7 passages from Choir"))
             // It joined the build that was running and started none of its own.
             #expect(stub.buildCount == 0)
-            // There is no button to read everything again: the index keeps itself up to date.
-            #expect(!page.view.subviews.contains { $0 is NSButton })
+            // There is no button to read everything again: the index keeps itself up to date. The one
+            // button chooses the folders it reads.
+            #expect(page.view.subviews.compactMap { ($0 as? NSButton)?.title } == ["Choose Folders…"])
             page.close()
             // The line while a build runs says how far it is.
             var running = SemanticIndexStatus()

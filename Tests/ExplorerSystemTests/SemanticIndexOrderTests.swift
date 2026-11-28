@@ -19,11 +19,13 @@ import Testing
         try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-daysAgo * 86_400)], ofItemAtPath: url.path)
     }
 
-    /// Notes the first line of every passage it is asked for (the document's name comes first in it).
+    /// Notes which of the test's documents each passage it is asked for comes from (each passage names its
+    /// document).
     private final class Recorder: TextEmbedding, @unchecked Sendable {
+        static let names = ["newest", "middle", "oldest"]
         private let lock = NSLock()
         private var asked: [String] = []
-        /// The documents in the order they were first read, by the first word of their passages.
+        /// The documents in the order they were first read.
         var documents: [String] {
             lock.withLock { asked }.reduce(into: [String]()) { if !$0.contains($1) { $0.append($1) } }
         }
@@ -34,8 +36,8 @@ import Testing
         var passageBudget: Int { 40 }
         func cost(of text: String) -> Int { text.split(whereSeparator: { $0.isWhitespace }).count }
         func vector(for text: String, isQuery: Bool) -> [Float]? {
-            if !isQuery, let first = text.split(whereSeparator: { $0 == "\n" || $0 == " " }).first {
-                lock.withLock { asked.append(String(first)) }
+            if !isQuery, let name = Self.names.first(where: { text.contains($0) }) {
+                lock.withLock { asked.append(name) }
             }
             return [1, Float(text.count % 7)]
         }

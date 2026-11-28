@@ -55,8 +55,9 @@ extension UITests {
             #expect(search.folders.map(\.path) == ["/fixtures/home/Notes"])
             // Without Semantic Search there is no list.
             world.services.semanticSearch = nil
-            settings.refresh()
-            #expect(settings.foldersScroll.isHidden && settings.foldersTitle.isHidden)
+            let without = SettingsWindowController(services: world.services)
+            without.refresh()
+            #expect(without.foldersScroll.isHidden && without.foldersTitle.isHidden)
         }
 
         @Test func theUsualPlacesUntilFoldersAreChosen() {
