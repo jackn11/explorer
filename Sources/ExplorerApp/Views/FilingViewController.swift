@@ -670,17 +670,23 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
 
     public func tableView(_ tableView: NSTableView, isGroupRow row: Int) -> Bool {
+        // History's days are ordinary rows with a plain label, as Finder's date groups are, not banded headings.
         if tableView === reviewTable, case .group = reviewRows[safe: row] { return true }
+        return false
+    }
+
+    private func isDay(_ tableView: NSTableView, _ row: Int) -> Bool {
         if tableView === historyTable, case .day = historyRows[safe: row] { return true }
         return false
     }
 
     public func tableView(_ tableView: NSTableView, heightOfRow row: Int) -> CGFloat {
-        self.tableView(tableView, isGroupRow: row) ? 34 : 26
+        if isDay(tableView, row) { return 30 }
+        return self.tableView(tableView, isGroupRow: row) ? 34 : 26
     }
 
     public func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        !self.tableView(tableView, isGroupRow: row)
+        !self.tableView(tableView, isGroupRow: row) && !isDay(tableView, row)
     }
 
     public func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
@@ -694,7 +700,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
         }
         switch historyRows[safe: row] {
-        case .day(let title): return tableColumn == nil ? dayView(title) : nil
+        case .day(let title): return tableColumn?.identifier.rawValue == "name" ? dayView(title) : nil
         case .record(let id):
             guard let record = record(id), let column = tableColumn else { return nil }
             return recordCell(record, column: column.identifier.rawValue)
@@ -781,12 +787,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private func dayView(_ title: String) -> NSView {
         let cell = NSTableCellView()
         let label = NSTextField(labelWithString: title)
-        label.font = .systemFont(ofSize: 13, weight: .semibold)
+        label.font = .systemFont(ofSize: 12, weight: .semibold)
+        label.textColor = .secondaryLabelColor
         label.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(label)
         NSLayoutConstraint.activate([
-            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 8),
-            label.centerYAnchor.constraint(equalTo: cell.centerYAnchor, constant: 2),
+            label.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 2),
+            label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -5),
         ])
         return cell
     }
