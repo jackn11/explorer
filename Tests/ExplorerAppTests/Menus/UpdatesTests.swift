@@ -7,6 +7,8 @@ import Testing
 extension UITests {
     @Suite struct UpdatesTests {
         @Test func checkForUpdatesIsInTheAppMenuOnlyWhenThereIsSomethingToLookFor() throws {
+            // The app object the delegate's start reaches for (NSApp), there even when this test runs alone.
+            _ = NSApplication.shared
             // Without updates (a copy built without a list of releases): hidden, and switched off.
             let plain = TestWorld()
             let quiet = AppDelegate(services: { plain.services })
