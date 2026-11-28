@@ -200,7 +200,7 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
             self.table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         }
         keys.responder = self
-        keys.returnOpens = { [weak self] in self?.settings.current.returnOpens ?? false }
+        keys.returnOpens = { [weak self] in self?.settings.current.returnOpens ?? true }
         table.extraKeys = { [weak self] event in self?.arrowKey(event) ?? false }
         table.contextMenu = { [weak self] row in self?.menu(forRow: row) }
         table.didBecomeFirstResponder = { [weak self] in

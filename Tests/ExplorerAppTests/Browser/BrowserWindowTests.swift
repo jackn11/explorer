@@ -1481,20 +1481,24 @@ extension UITests {
             HiddenWindows.key("\r", keyCode: 36, in: try #require(controller.window))
         }
 
+        private func pressF2(_ controller: BrowserWindowController) throws {
+            HiddenWindows.key("\u{F705}", keyCode: 120, in: try #require(controller.window))
+        }
+
         /// Selects one item and waits until the view shows it selected.
         private func select(_ name: String, in project: URL, _ controller: BrowserWindowController) async {
             controller.content.select([project.appendingPathComponent(name)])
             #expect(await HiddenWindows.waitUntil { controller.content.selectedItems.map(\.name) == [name] })
         }
 
-        /// With "Return opens the selected item" switched on in Settings (as in Windows): Return opens the
-        /// selected file with its app and no name editor opens; F2 renames, with the setting on or off.
-        @Test(arguments: [ViewStyle.list, .column]) func withReturnOpensReturnOpensTheItemAndF2Renames(style: ViewStyle) async throws {
+        /// As it is unless switched off in Settings (as in Windows): Return opens the selected file with its
+        /// app and no name editor opens; F2 renames, with the setting on or off.
+        @Test(arguments: [ViewStyle.list, .column]) func returnOpensTheItemAndF2Renames(style: ViewStyle) async throws {
             defer { HiddenWindows.closeAll() }
             let scratch = try Scratch()
             let (controller, world, project) = try await openProject(style, scratch)
             let window = try #require(controller.window)
-            world.services.settings.update { $0.returnOpens = true }
+            #expect(world.services.settings.current.returnOpens)
             await select("notes.txt", in: project, controller)
             try pressReturn(controller)
             #expect(await HiddenWindows.waitUntil { world.workspace.opened.flatMap(\.urls).contains { $0.lastPathComponent == "notes.txt" } })
@@ -1502,7 +1506,7 @@ extension UITests {
             HiddenWindows.key("\u{F705}", keyCode: 120, in: window)
             #expect(editorText(controller) == "notes.txt")
             HiddenWindows.key("\u{1b}", keyCode: 53, in: window)
-            // Off again: F2 still renames, and Return does too.
+            // Switched off: F2 still renames, and Return does too.
             world.services.settings.update { $0.returnOpens = false }
             await select("notes.txt", in: project, controller)
             HiddenWindows.key("\u{F705}", keyCode: 120, in: window)
@@ -1514,6 +1518,8 @@ extension UITests {
             let scratch = try Scratch()
             let (controller, world, project) = try await openProject(style, scratch)
             let window = try #require(controller.window)
+            // Return set to rename, as in Finder, in Settings.
+            world.services.settings.update { $0.returnOpens = false }
             await select("notes.txt", in: project, controller)
 
             // Return opens the editor with the name, selected up to its extension: typing replaces the
@@ -1846,7 +1852,7 @@ extension UITests {
             // A name being typed: the key deletes in the text, and nothing goes to the Trash.
             await select("README.md", in: project, controller)
             controller.content.focus()
-            try pressReturn(controller)
+            try pressF2(controller)
             #expect(editorText(controller) != nil)
             HiddenWindows.key(delete, keyCode: 117, modifiers: [.function], in: window)
             await controller.fileChange?.value
@@ -2555,10 +2561,10 @@ extension UITests {
             #expect(isOn(#selector(BrowserWindowController.copy(_:))))
             #expect(isOn(#selector(BrowserWindowController.openSelection(_:))))
             #expect(isOn(#selector(BrowserWindowController.quickLookSelection(_:))))
-            // No way round the menu: Return opens no editor, and the command itself moves nothing (nobody
+            // No way round the menu: F2 opens no editor, and the command itself moves nothing (nobody
             // noted where this item was, so Put Back only says so).
             #expect(!controller.content.beginRename(with: nil))
-            try pressReturn(controller)
+            try pressF2(controller)
             #expect(editorText(controller) == nil)
             controller.moveToTrash(nil)
             await controller.fileChange?.value

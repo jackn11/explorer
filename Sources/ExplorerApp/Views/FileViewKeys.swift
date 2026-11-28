@@ -22,8 +22,8 @@ public protocol FileViewKeyResponder: AnyObject {
 /// - "/" and "~" start a path in the address bar.
 /// - Space opens or closes Quick Look, unless a name is being typed (then it is part of the name).
 /// - Tab and Shift-Tab select the next and previous item by name.
-/// - F2 renames the selected item in place, as in Windows. Return and Enter do too, as in Finder, unless
-///   Explorer's Settings say that they open the selection (`BrowserSettings.returnOpens`), as in Windows.
+/// - F2 renames the selected item in place, as in Windows. Return and Enter open the selection, as in
+///   Windows, unless Explorer's Settings say that they rename it, as in Finder (`BrowserSettings.returnOpens`).
 /// - Command-Down and Command-O open the selection (they normally arrive as menu commands; they come here
 ///   when a key press is handed to the view directly, as Quick Look does while its panel is open).
 /// - Everything else goes on to AppKit: arrows, and the letters that select by name.
@@ -58,7 +58,7 @@ public final class FileViewKeyHandler {
     /// responder chain from it.
     public weak var view: NSResponder?
     /// Whether Return and Enter open the selection (asked at each key press: the setting can change).
-    public var returnOpens: () -> Bool = { false }
+    public var returnOpens: () -> Bool = { true }
     /// When the last character that selects by name was typed, by the event's own clock.
     private var lastTypedAt: TimeInterval?
 
@@ -111,7 +111,7 @@ public final class FileViewKeyHandler {
 
     /// What a key press means, given whether a name is being typed. No state: the same event always
     /// gives the same answer.
-    public static func action(for event: NSEvent, isTyping: Bool, returnOpens: Bool = false) -> Action {
+    public static func action(for event: NSEvent, isTyping: Bool, returnOpens: Bool = true) -> Action {
         let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
         let characters = event.characters ?? ""
         let plain = event.charactersIgnoringModifiers ?? ""

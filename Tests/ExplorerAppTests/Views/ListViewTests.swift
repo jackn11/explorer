@@ -754,8 +754,8 @@ extension UITests {
             HiddenWindows.key("\u{1b}", keyCode: 53, in: rig.window)
             #expect(!(rig.window.firstResponder is NSTextView))
             #expect(rig.spy.renames.isEmpty)
-            // Return commits what was typed to the window.
-            rig.returnKey()
+            // F2 starts it again; Return commits what was typed to the window.
+            rig.f2()
             rig.type("list")
             rig.returnKey()
             #expect(rig.spy.renames.map(\.name) == ["list.txt"])

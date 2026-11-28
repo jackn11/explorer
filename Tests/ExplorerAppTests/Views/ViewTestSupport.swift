@@ -190,6 +190,7 @@ struct ViewRig<Content: BrowserContentView> {
     func shiftTab() { key("\u{19}", code: 48, [.shift]) }
     func space() { key(" ", code: 49) }
     func returnKey() { key("\r", code: 36) }
+    func f2() { key("\u{F705}", code: 120) }
 
     func arrow(_ function: Int, _ code: UInt16, _ modifiers: NSEvent.ModifierFlags = []) {
         guard let scalar = UnicodeScalar(function) else { return }

@@ -606,9 +606,13 @@ extension UITests {
             #expect(names(rig) == ["Alpha"])
             rig.shiftTab()
             #expect(names(rig) == ["zebra.pdf"])
-            // Return opens nothing: it starts renaming the selected item, and Escape gives that up.
+            // Return opens the selected item, as a double-click does.
             rig.returnKey()
-            #expect(rig.spy.opens.isEmpty)
+            #expect(rig.spy.opens.map { $0.items.map(\.name) } == [["zebra.pdf"]])
+            #expect(!(rig.window.firstResponder is NSTextView))
+            // F2 starts renaming it, and Escape gives that up.
+            rig.f2()
+            #expect(rig.spy.opens.count == 1)
             #expect(rig.window.firstResponder is NSTextView)
             HiddenWindows.key("\u{1b}", keyCode: 53, in: rig.window)
             #expect(!(rig.window.firstResponder is NSTextView))

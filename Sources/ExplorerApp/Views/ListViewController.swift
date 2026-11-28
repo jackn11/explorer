@@ -528,7 +528,7 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
             }
         }
         keys.responder = self
-        keys.returnOpens = { [weak self] in self?.services.settings.current.returnOpens ?? false }
+        keys.returnOpens = { [weak self] in self?.services.settings.current.returnOpens ?? true }
         outline.contextMenu = { [weak self] row in self?.menu(forRow: row) }
         outline.renameOnClick = { [weak self] in self?.beginRename(with: nil) }
         outline.setAccessibilityLabel("Files")

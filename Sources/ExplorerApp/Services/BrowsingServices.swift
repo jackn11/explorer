@@ -195,8 +195,8 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
     /// Explorer's Settings: Explorer starts with one new window.
     public var reopensWindows = false
     /// Return (and Enter) open the selection instead of renaming it, as in Windows; F2 renames either way.
-    /// Off unless it is switched on in Explorer's Settings: Return renames, as in Finder.
-    public var returnOpens = false
+    /// On unless it is switched off in Explorer's Settings, which makes Return rename, as in Finder.
+    public var returnOpens = true
     /// Finder's "Show warning before changing an extension".
     public var warnsBeforeChangingExtension = true
     /// Finder's "Show warning before emptying the Trash". Followed, never stored.
@@ -232,7 +232,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
             "iconTextSize": Double(iconTextSize), "columnWidth": Double(columnWidth),
             "columnShowsPreview": columnShowsPreview, "sidebarWidth": Double(sidebarWidth),
             "previewPaneWidth": Double(previewPaneWidth), "usesRelativeDates": usesRelativeDates,
-            Self.reopensWindowsKey: reopensWindows, "returnOpens": returnOpens, "columnShowsThumbnails": columnShowsThumbnails,
+            Self.reopensWindowsKey: reopensWindows, Self.returnOpensKey: returnOpens, "columnShowsThumbnails": columnShowsThumbnails,
             "listShowsThumbnails": listShowsThumbnails, "iconShowsThumbnails": iconShowsThumbnails,
             "listCalculatesAllSizes": listCalculatesAllSizes, "columnResizesToFitNames": columnResizesToFitNames,
             "warnsBeforeChangingExtension": warnsBeforeChangingExtension,
@@ -250,6 +250,11 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
     /// from on to off unless chosen: what was stored under the old name ("reopensWindows", written as on
     /// with every other setting) is not followed.
     static let reopensWindowsKey = "reopensWindowsFromLastTime"
+
+    /// The name "Return opens the selected item" is stored under. A new one since 2026-11-28, when it went
+    /// from off to on unless chosen: what was stored under the old name ("returnOpens", written as off with
+    /// every other setting) is not followed.
+    static let returnOpensKey = "returnOpensSelection"
 
     /// Reads what `dictionary()` wrote. A missing or malformed value keeps its default, so settings added
     /// later never reset the ones already saved.
@@ -275,7 +280,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
         bool("columnShowsPreview", \.columnShowsPreview)
         bool("usesRelativeDates", \.usesRelativeDates)
         bool(Self.reopensWindowsKey, \.reopensWindows)
-        bool("returnOpens", \.returnOpens)
+        bool(Self.returnOpensKey, \.returnOpens)
         bool("columnShowsThumbnails", \.columnShowsThumbnails)
         bool("listShowsThumbnails", \.listShowsThumbnails)
         bool("listCalculatesAllSizes", \.listCalculatesAllSizes)
