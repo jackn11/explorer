@@ -16,10 +16,14 @@ public struct OpenAIFiling: FilingModel {
         /// refuses for a file that is no copy) and files of one client filed under a client with a like name.
         case cheaper = "gpt-6-luna"
 
+        /// What fresh input, input read back from OpenAI's prompt cache, and output cost. Fresh input is priced as
+        /// a 30-minute cache write ($2.50 and $0.125; plain input is listed at $2.00 and $0.10), because that is how
+        /// OpenAI counts it: its usage reports all the fresh input of a request of 1,024 tokens or more as
+        /// `cache_write_tokens` (seen 2026-11-28 on a direct request), and every request here is longer than that.
         public var price: (input: Double, cached: Double, output: Double) {
             switch self {
-            case .best: (2.0, 0.10, 10.0)
-            case .cheaper: (0.10, 0.01, 0.50)
+            case .best: (2.5, 0.10, 10.0)
+            case .cheaper: (0.125, 0.01, 0.50)
             }
         }
     }

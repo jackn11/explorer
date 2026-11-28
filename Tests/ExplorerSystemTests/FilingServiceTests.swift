@@ -66,7 +66,7 @@ import Testing
     }
 
     @Test func theMeasuredModelsHaveTheirListedPriceUnderEitherName() {
-        #expect(FilingPrice.listed(for: "gpt-6.2-sol") == FilingPrice(input: 2.0, cached: 0.10, output: 10.0))
+        #expect(FilingPrice.listed(for: "gpt-6.2-sol") == FilingPrice(input: 2.5, cached: 0.10, output: 10.0))
         #expect(FilingPrice.listed(for: "openai/gpt-6-luna") == FilingPrice(input: 0.10, cached: 0.01, output: 0.50))
         #expect(FilingPrice.listed(for: "some-model") == nil)
         // Bought as credit at one and a half times the listed price.

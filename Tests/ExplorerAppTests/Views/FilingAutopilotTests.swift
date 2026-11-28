@@ -178,19 +178,19 @@ import Testing
 
     @Test func theMonthsLimitStopsWhatExplorerAsksByItself() async throws {
         let home = try Home()
-        // The stand-in has no listed price: a request counts as the usual 7 cents. The limit takes one request.
-        let (autopilot, model, records) = setUp(home, limit: 0.07)
+        // The stand-in has no listed price: a request counts as the usual 8 cents. The limit takes one request.
+        let (autopilot, model, records) = setUp(home, limit: 0.08)
         let money = records.asking!.money
         _ = await autopilot.check(now: home.start)
         _ = await autopilot.check(now: home.start + 10 * minute)
         #expect(model.asked.count == 1)
-        #expect(abs(money.spent(inMonthOf: home.start + 10 * minute, automaticOnly: true) - 0.07) < 0.0001 && money.note == nil)
+        #expect(abs(money.spent(inMonthOf: home.start + 10 * minute, automaticOnly: true) - 0.08) < 0.0001 && money.note == nil)
         // The limit is reached: the next new file is noticed and not asked about, and the page is told why.
         try home.make("Downloads/late.pdf", "arrived later", age: -12 * minute)
         _ = await autopilot.check(now: home.start + 13 * minute)
         #expect(await autopilot.check(now: home.start + 24 * minute) == nil)
         #expect(model.asked.count == 1)
-        #expect(money.note == "Automatic suggestions are paused: this month’s limit of $0.07 is reached.")
+        #expect(money.note == "Automatic suggestions are paused: this month’s limit of $0.08 is reached.")
         // A higher limit lets it go on.
         money.limit = 1
         _ = await autopilot.check(now: home.start + 25 * minute)
@@ -199,7 +199,7 @@ import Testing
 
     @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
         let home = try Home()
-        // 600 files in one folder: 16 requests, more than the dollar Explorer spends on one run by itself.
+        // 600 files in one folder: 16 requests at 8 cents, more than the dollar Explorer spends on one run by itself.
         let big = home.url.appendingPathComponent("Downloads/Camera roll")
         try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
         for number in 0..<600 { try home.make("Downloads/Camera roll/IMG_\(number).jpg", "p", age: 900) }
@@ -210,7 +210,7 @@ import Testing
         // Everything else was asked about; the large folder waits, and the page says so.
         #expect(model.asked.count == 1 && !model.asked[0].contains("Camera roll") && model.asked[0].contains("Downloads/Water.pdf"))
         #expect(run.proposals.count == 4)
-        #expect(records.asking!.money.note == "A new folder is waiting: looking at it costs about $1.12, more than Explorer spends by itself. Suggest Places asks about it.")
+        #expect(records.asking!.money.note == "A new folder is waiting: looking at it costs about $1.28, more than Explorer spends by itself. Suggest Places asks about it.")
         // It is not counted again every minute, and never asked about by itself.
         #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
         #expect(await autopilot.check(now: home.start + 45 * minute) == nil)
@@ -232,7 +232,7 @@ import Testing
         #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["Electricity.pdf"])
         #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file; 1 best left where it is."))
         // What a run the user started cost is written down too, apart from what Explorer spends by itself.
-        #expect(abs(records.asking!.money.spent() - 0.07) < 0.0001 && records.asking!.money.spent(automaticOnly: true) == 0)
+        #expect(abs(records.asking!.money.spent() - 0.08) < 0.0001 && records.asking!.money.spent(automaticOnly: true) == 0)
 
         // A folder is asked about with everything in it.
         page.suggest(for: [home.url.appendingPathComponent("Documents/Misc")])
