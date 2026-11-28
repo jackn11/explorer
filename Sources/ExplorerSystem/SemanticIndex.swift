@@ -1,6 +1,7 @@
 import Accelerate
 import AppKit
 import CoreML
+import CoreServices
 import Foundation
 import NaturalLanguage
 import PDFKit
@@ -59,6 +60,9 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     /// True while a build only reads what is new or has changed since the index was made (the rest is
     /// kept as it is): `filesFound` then counts those documents alone, and may be none.
     public var changedOnly = false
+    /// Documents in the folders that are not read because there are more than the index takes
+    /// (`SemanticIndex.maxDocuments`): the oldest, by when they were last opened or changed.
+    public var filesLeftOut = 0
 
     public init() {}
 }
@@ -588,14 +592,52 @@ public enum DocumentText {
     /// The digits and the marks ordinary writing has.
     private static let plainMarks = Set("0123456789.,;:!?()\"'’“”-–—%/&".unicodeScalars)
 
+    /// Folders never read, wherever they are: what tools fetch and make, not what people write (dependencies,
+    /// build output, caches, environments). Hidden folders (.git) and packages are passed over already.
+    static let passedOverFolders: Set<String> = [
+        "node_modules", "bower_components", "Pods", "Carthage", "DerivedData", "build", "dist", "target", "vendor",
+        "venv", "__pycache__", "site-packages", "Caches",
+    ]
+
+    /// Documents with their stamps, the one opened or changed most recently first: by when it was last opened
+    /// (`opened`, by path, as Spotlight keeps it), or else last changed. Ties go by path.
+    static func newestFirst(_ documents: [(url: URL, stamp: SemanticIndex.Stamp)], opened: [String: TimeInterval]) -> [(url: URL, stamp: SemanticIndex.Stamp)] {
+        let keyed = documents.map { document in (document: document, recent: max(opened[document.url.path] ?? 0, document.stamp.modified)) }
+        return keyed.sorted { $0.recent != $1.recent ? $0.recent > $1.recent : $0.document.url.path < $1.document.url.path }.map(\.document)
+    }
+
+    /// When the files under some folders were last opened, by path, as Spotlight keeps it: one query for the
+    /// files that have the date at all (those ever opened), so that it costs the same for a million files as
+    /// for a hundred. Empty where Spotlight keeps nothing (a folder it does not index).
+    static func lastOpenedDates(under roots: [URL]) -> [String: TimeInterval] {
+        guard !roots.isEmpty,
+              let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemLastUsedDate == *" as CFString, [kMDItemPath, kMDItemLastUsedDate] as CFArray, nil)
+        else { return [:] }
+        MDQuerySetSearchScope(query, roots.map(\.path) as CFArray, 0)
+        guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [:] }
+        var dates: [String: TimeInterval] = [:]
+        for row in 0..<MDQueryGetResultCount(query) {
+            guard let raw = MDQueryGetResultAtIndex(query, row) else { continue }
+            let item = unsafeBitCast(raw, to: MDItem.self)
+            guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String,
+                  let date = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date else { continue }
+            dates[path] = date.timeIntervalSinceReferenceDate
+        }
+        return dates
+    }
+
     /// The documents under some folders, in the order of their paths. Hidden files and what is inside
     /// packages are left out; a package that is itself a document (a Keynote file kept as a folder) is one.
     public static func documents(under roots: [URL]) -> [URL] {
         var found: [URL] = []
         for root in roots {
-            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isPackageKey],
+            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isPackageKey, .isDirectoryKey],
                                                                options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
             for case let url as URL in walker {
+                if passedOverFolders.contains(url.lastPathComponent), (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    walker.skipDescendants()
+                    continue
+                }
                 guard let kind = kind(of: url), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey]) else { continue }
                 if values.isRegularFile == true || (values.isPackage == true && (kind == .iWork || kind == .rich)) { found.append(url) }
             }
@@ -607,6 +649,9 @@ public enum DocumentText {
 /// The passages of some documents as vectors, and the search over them. Building and searching block: both
 /// are called off the main thread (`LiveSemanticSearch` does).
 public final class SemanticIndex: @unchecked Sendable {
+    /// The most documents the index takes: in folders with more, the ones opened or changed most recently.
+    /// Twenty thousand documents of a few passages each is some hundreds of megabytes of vectors in memory.
+    public static let maxDocuments = 20_000
     private let embedding: any TextEmbedding
     /// Where the index is kept between launches; nil keeps it in memory only.
     private let folder: URL?
@@ -731,7 +776,11 @@ public final class SemanticIndex: @unchecked Sendable {
     /// Reading everything in a few large folders takes a minute or two; with nothing changed this takes
     /// a fraction of a second, which is what lets the page bring the index up to date each time it is shown.
     @discardableResult
+    /// Reads the documents of `roots` into the index: those opened or changed most recently first, and what
+    /// is read is searched within `searchableAfter` seconds, before the build is done (then at longer and
+    /// longer intervals, so that a large first build does not spend its time copying what it has).
     public func build(roots: [URL], budget: TimeInterval = 600, workers: Int = 4, passaging: Passaging = Passaging(), fresh: Bool = false,
+                      searchableAfter: TimeInterval = 3, maxDocuments: Int = SemanticIndex.maxDocuments,
                       onProgress: (@Sendable (SemanticIndexStatus) -> Void)? = nil) -> SemanticIndexStatus {
         // Time by a clock that stands still while the Mac sleeps: otherwise a Mac that sleeps in the middle
         // of a build spends the whole budget asleep.
@@ -762,8 +811,13 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         var kept: [Read] = []
         var toRead: [(url: URL, stamp: Stamp)] = []
-        for url in DocumentText.documents(under: roots) {
-            let stamp = Stamp.of(url)
+        // The documents opened or changed most recently first, and no more than `maxDocuments` of them: in
+        // folders with an enormous number of files the oldest are left out, rather than the index (which is
+        // kept in memory) and its builds growing without end.
+        let found = DocumentText.newestFirst(DocumentText.documents(under: roots).map { ($0, Stamp.of($0)) },
+                                             opened: DocumentText.lastOpenedDates(under: roots))
+        let leftOut = max(0, found.count - maxDocuments)
+        for (url, stamp) in found.prefix(maxDocuments) {
             if let known = places[url.path], known.stamp == stamp {
                 kept.append(Read(path: url.path, stamp: stamp, passages: known.passages.map { passage in
                     (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
@@ -772,10 +826,23 @@ public final class SemanticIndex: @unchecked Sendable {
                 toRead.append((url, stamp))
             }
         }
+        // The documents opened or changed most recently are read first (`found` is in that order): they are
+        // the likeliest to be looked for, and with what is read searched as the build goes, they are found
+        // within seconds.
         let documents = toRead
+        // A changed document keeps its old passages until it is read again, so that it is not missing from a
+        // search made in the meantime.
+        var earlier: [String: [(snippet: String, vector: [Float])]] = [:]
+        for (url, _) in documents {
+            guard let known = places[url.path] else { continue }
+            earlier[url.path] = known.passages.map { passage in
+                (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
+            }
+        }
         let unchanged = keeping && documents.isEmpty && kept.count == oldFiles.count
         lock.lock()
         state.filesFound = documents.count
+        state.filesLeftOut = leftOut
         lock.unlock()
         if !documents.isEmpty { onProgress?(status) }
 
@@ -784,6 +851,9 @@ public final class SemanticIndex: @unchecked Sendable {
         nonisolated(unsafe) var next = 0
         nonisolated(unsafe) var read: [Read] = kept
         nonisolated(unsafe) var lastReport = Date.distantPast
+        nonisolated(unsafe) var nextSearchable = now() + searchableAfter
+        nonisolated(unsafe) var searchableEvery = max(searchableAfter, 0)
+        nonisolated(unsafe) var makingSearchable = false
         DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : max(1, workers)) { _ in
             while true {
                 progress.lock()
@@ -833,7 +903,21 @@ public final class SemanticIndex: @unchecked Sendable {
                 if !passages.isEmpty { read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages)) }
                 let report = Date().timeIntervalSince(lastReport) > 0.25
                 if report { lastReport = Date() }
+                // Time to make what is read so far searchable (one worker does it; the others read on).
+                var snapshot: [Read]?
+                if !makingSearchable, now() >= nextSearchable, index + 1 < documents.count {
+                    makingSearchable = true
+                    snapshot = read
+                }
                 progress.unlock()
+                if let snapshot {
+                    self.makeSearchable(snapshot, keepingEarlier: earlier)
+                    progress.lock()
+                    makingSearchable = false
+                    searchableEvery = min(max(searchableEvery * 2, 1), 60)
+                    nextSearchable = now() + searchableEvery
+                    progress.unlock()
+                }
                 self.lock.lock()
                 self.state.filesRead += 1
                 if !keeping { self.state.seconds = now() - started }
@@ -853,21 +937,7 @@ public final class SemanticIndex: @unchecked Sendable {
             onProgress?(same)
             return same
         }
-        read.sort { $0.path < $1.path }
-        var files: [String] = []
-        var stamps: [Stamp] = []
-        var passageFile: [Int] = []
-        var snippets: [String] = []
-        var vectors: [Float] = []
-        for (index, file) in read.enumerated() {
-            files.append(file.path)
-            stamps.append(file.stamp)
-            for passage in file.passages {
-                passageFile.append(index)
-                snippets.append(passage.snippet)
-                vectors.append(contentsOf: passage.vector)
-            }
-        }
+        let (files, stamps, passageFile, snippets, vectors) = Self.laidOut(read)
         lock.lock()
         adopt(files: files, stamps: stamps, passageFile: passageFile, snippets: snippets, vectors: vectors)
         state.isBuilding = false
@@ -878,6 +948,36 @@ public final class SemanticIndex: @unchecked Sendable {
         save(seconds: done.seconds)
         onProgress?(done)
         return done
+    }
+
+    /// The documents read, in the order of their paths, as the index keeps them.
+    private static func laidOut(_ read: [Read]) -> (files: [String], stamps: [Stamp], passageFile: [Int], snippets: [String], vectors: [Float]) {
+        var files: [String] = []
+        var stamps: [Stamp] = []
+        var passageFile: [Int] = []
+        var snippets: [String] = []
+        var vectors: [Float] = []
+        for (index, file) in read.sorted(by: { $0.path < $1.path }).enumerated() {
+            files.append(file.path)
+            stamps.append(file.stamp)
+            for passage in file.passages {
+                passageFile.append(index)
+                snippets.append(passage.snippet)
+                vectors.append(contentsOf: passage.vector)
+            }
+        }
+        return (files, stamps, passageFile, snippets, vectors)
+    }
+
+    /// While a build runs: what it has read so far is searched, with the changed documents not read again yet
+    /// still found by their earlier passages. Nothing is saved: the build saves when it is done.
+    private func makeSearchable(_ read: [Read], keepingEarlier earlier: [String: [(snippet: String, vector: [Float])]]) {
+        let done = Set(read.map(\.path))
+        let waiting = earlier.filter { !done.contains($0.key) }.map { Read(path: $0.key, stamp: .unfinished, passages: $0.value) }
+        let (files, stamps, passageFile, snippets, vectors) = Self.laidOut(read + waiting)
+        lock.lock()
+        adopt(files: files, stamps: stamps, passageFile: passageFile, snippets: snippets, vectors: vectors)
+        lock.unlock()
     }
 
     /// Takes the passages as the index's own and makes them ready to be compared. (Called with the lock held.)
@@ -1120,6 +1220,9 @@ public protocol SemanticSearching: AnyObject, Sendable {
     func changes() -> AsyncStream<SemanticIndexStatus>
     /// Keeps the index up to date by itself from now on.
     func startWatching()
+    /// Reads these folders from now on: what is in them is indexed, what is only in the folders read before
+    /// is taken out of the index.
+    func setFolders(_ folders: [URL])
 }
 
 extension SemanticIndexStatus {
@@ -1131,6 +1234,7 @@ public extension SemanticSearching {
     /// A stand-in that never changes by itself.
     func changes() -> AsyncStream<SemanticIndexStatus> { AsyncStream { $0.finish() } }
     func startWatching() {}
+    func setFolders(_ folders: [URL]) {}
 }
 
 /// The app's own: Apple's model, an index kept in `store`, everything on a queue of its own. Once
@@ -1138,7 +1242,9 @@ public extension SemanticSearching {
 /// it reads what is new or changed, and it transcribes films and sound recordings one at a time, so that
 /// what is said in them is searched as well.
 public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
-    public let folders: [URL]
+    /// The folders read now (changed with `setFolders`).
+    public var folders: [URL] { lock.withLock { chosenFolders } }
+    private var chosenFolders: [URL]
     private let store: URL
     /// Where open models converted for Core ML are kept, one folder each; nil to use Apple's model only.
     private let models: URL?
@@ -1175,13 +1281,15 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// How long the folders must be quiet before an update by itself (the system gathers events for two
     /// seconds before that).
     var quietTime: TimeInterval = 4
+    /// The most films and recordings transcribed: those opened or changed most recently.
+    var mostTranscribed = 200
     /// How often the folders are looked at whatever the system said about them: a change the stream did not
     /// report (events dropped, a folder that came back) is picked up within this, at the cost of a fraction
     /// of a second when nothing changed.
     var checkInterval: TimeInterval = 15 * 60
 
     public init(folders: [URL], store: URL, models: URL? = nil, transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
-        self.folders = folders
+        chosenFolders = folders
         self.store = store
         self.models = models
         self.transcriber = transcriber
@@ -1198,7 +1306,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// For tests: the same service over an index that is given (with a stand-in for the model), and with
     /// the transcripts that index reads and a stand-in for the transcriber.
     init(folders: [URL], index: SemanticIndex, transcripts: TranscriptStore? = nil, transcriber: (any MediaTranscribing)? = nil) {
-        self.folders = folders
+        chosenFolders = folders
         store = folders.first ?? URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
         models = nil
         self.transcripts = transcripts
@@ -1389,6 +1497,23 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         lock.withLock { watching = true }
     }
 
+    /// Reads these folders from now on. While it keeps itself up to date it watches them instead of the
+    /// others; either way the index is brought up to date with them a moment later.
+    public func setFolders(_ folders: [URL]) {
+        let watched = lock.withLock { () -> Bool? in
+            guard chosenFolders != folders else { return nil }
+            chosenFolders = folders
+            return watcher != nil
+        }
+        guard let watched else { return }
+        if watched {
+            stopWatching()
+            startWatching(firstLookAfter: 1)
+        } else {
+            scheduleUpdate(after: 1)
+        }
+    }
+
     /// Stops watching (tests; the app watches for as long as it runs).
     func stopWatching() {
         lock.lock()
@@ -1450,11 +1575,14 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     private func transcribeWaiting() async -> Int {
         guard let transcriber, let transcripts else { return 0 }
         let folders = self.folders
+        let limit = mostTranscribed
         let waitingFiles = await Task.detached(priority: .utility) { () -> [URL] in
             transcripts.forgetMissing()
-            return DocumentText.documents(under: folders).filter {
-                DocumentText.kind(of: $0) == .media && !DocumentText.isElsewhere($0) && transcripts.text(for: $0) == nil
-            }
+            // Only the films and recordings opened or changed most recently are transcribed, newest first: a
+            // library of thousands would keep the Mac busy for days. The others are found by their names.
+            let media = DocumentText.documents(under: folders).filter { DocumentText.kind(of: $0) == .media && !DocumentText.isElsewhere($0) }
+            let recent = DocumentText.newestFirst(media.map { ($0, SemanticIndex.Stamp.of($0)) }, opened: DocumentText.lastOpenedDates(under: folders))
+            return recent.prefix(limit).map(\.url).filter { transcripts.text(for: $0) == nil }
         }.value
         guard !waitingFiles.isEmpty else { return 0 }
         func count(_ files: [URL]) -> (videos: Int, recordings: Int) {

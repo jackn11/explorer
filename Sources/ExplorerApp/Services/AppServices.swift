@@ -166,11 +166,11 @@ public struct AppServices {
         services.volumePlace = { VolumePlaces.shared.place(for: $0) }
         services.finderPreferences = { FinderPreferences.load() }
         services.itemInfo = { item in await Task.detached(priority: .utility) { ItemInfo.text(for: item) }.value }
-        // The folders the search by meaning reads: the usual places for documents.
-        let home = FileManager.default.homeDirectoryForCurrentUser
+        // The folders the search by meaning reads: the ones chosen in Settings, or the usual places for
+        // documents.
         let support = SessionStore.defaultFile.deletingLastPathComponent()
         services.semanticSearch = LiveSemanticSearch(
-            folders: ["Documents", "Desktop", "Downloads"].map { home.appendingPathComponent($0, isDirectory: true) },
+            folders: SemanticSearchFolders.current(in: UserDefaults.standard),
             store: support.appendingPathComponent("SemanticIndex", isDirectory: true),
             // An open model trained for search, converted for Core ML, when one has been put here; Apple's
             // general model otherwise (which finds far less).

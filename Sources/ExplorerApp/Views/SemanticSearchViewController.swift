@@ -31,6 +31,8 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     private(set) var status = SemanticIndexStatus()
     let field = NSSearchField()
     let statusLabel = NSTextField(labelWithString: "")
+    /// Opens Explorer's Settings, where the folders read are chosen.
+    let foldersButton = NSButton(title: "Choose Folders…", target: nil, action: nil)
     let table = SemanticTableView()
     let scrollView = NSScrollView()
     let messageLabel = NSTextField(wrappingLabelWithString: "")
@@ -105,7 +107,13 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         messageLabel.textColor = .secondaryLabelColor
         messageLabel.translatesAutoresizingMaskIntoConstraints = false
 
-        for view in [field, statusLabel, scrollView, messageLabel] as [NSView] { root.addSubview(view) }
+        foldersButton.bezelStyle = .inline
+        foldersButton.controlSize = .small
+        foldersButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        foldersButton.target = self
+        foldersButton.action = #selector(chooseFolders(_:))
+        foldersButton.translatesAutoresizingMaskIntoConstraints = false
+        for view in [field, statusLabel, foldersButton, scrollView, messageLabel] as [NSView] { root.addSubview(view) }
         let safe = root.safeAreaLayoutGuide
         NSLayoutConstraint.activate([
             field.topAnchor.constraint(equalTo: safe.topAnchor, constant: 12),
@@ -113,7 +121,9 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
             field.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
             statusLabel.topAnchor.constraint(equalTo: field.bottomAnchor, constant: 8),
             statusLabel.leadingAnchor.constraint(equalTo: field.leadingAnchor, constant: 2),
-            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: field.trailingAnchor),
+            statusLabel.trailingAnchor.constraint(lessThanOrEqualTo: foldersButton.leadingAnchor, constant: -8),
+            foldersButton.centerYAnchor.constraint(equalTo: statusLabel.centerYAnchor),
+            foldersButton.trailingAnchor.constraint(equalTo: field.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 8),
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
@@ -278,6 +288,11 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     }
 
     /// The line under the field: what is indexed, or how far the indexing is.
+    /// The folders are chosen in Explorer's Settings.
+    @objc func chooseFolders(_ sender: Any?) {
+        SettingsWindowController.show(services: services)
+    }
+
     static func statusLine(_ status: SemanticIndexStatus, folders: [URL]) -> String {
         let places = folders.map { FileNames.shown($0.lastPathComponent) }.joined(separator: ", ")
         // While only what changed is read, the line stays as it is unless something did change.
@@ -289,8 +304,10 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         guard status.passages > 0 else { return "Nothing indexed yet in \(places)." }
         let seconds = status.seconds < 10 ? String(format: "%.1f", status.seconds) : String(Int(status.seconds.rounded()))
         let model = status.model.isEmpty ? "" : " Model: \(status.model)."
+        let leftOut = status.filesLeftOut > 0
+            ? " \(status.filesLeftOut.formatted(.number)) older documents left out (the most recent are read)." : ""
         return "\(status.files.formatted(.number)) documents, \(status.passages.formatted(.number)) passages from \(places), indexed in \(seconds) seconds."
-            + transcribing(status) + model
+            + leftOut + transcribing(status) + model
     }
 
     /// " Transcribing 2 videos and 1 recording…" while what is said in them is being written out; "" otherwise.

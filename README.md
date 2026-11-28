@@ -53,7 +53,8 @@ Explorer asks for what a feature needs, when it first needs it:
 
 ## Search by meaning
 
-Semantic Search reads your Documents, Desktop and Downloads folders. It works with Apple's own language
+Semantic Search reads your Documents, Desktop and Downloads folders, or the folders you choose in Explorer's
+Settings, the files you opened or changed most recently first. It works with Apple's own language
 model as it comes, and finds far more with an open model trained for search, converted once for Core ML:
 see [scripts/semantic/README.md](scripts/semantic/README.md). The index and the transcripts are kept in
 `~/Library/Application Support/Explorer`.
