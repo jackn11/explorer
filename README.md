@@ -5,7 +5,7 @@
 The open source version of Finder for the Mac, so you can change
 anything about it.
 
-![Explorer in column view](docs/images/1-columns.png)
+<p align="center"><img src="docs/images/1-columns.png" width="70%" alt="Explorer in column view"></p>
 
 Explorer is a native AppKit app written in Swift, with no third-party code and no private API. Where
 Finder keeps something (its sidebar, its settings, its searches, its tags), Explorer reads Finder's own, so
