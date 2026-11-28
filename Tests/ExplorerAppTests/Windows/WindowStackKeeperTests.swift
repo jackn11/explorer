@@ -85,6 +85,7 @@ extension UITests {
             let keeper = WindowStackKeeper(windows: screen)
             var clock: TimeInterval = 100
             keeper.now = { clock }
+            keeper.isActive = { true }   // the launch has made Explorer active by the time its window opens
             let old = testWindow()
             let new = testWindow()
             try HiddenWindows.show(old, .offDisplay)
@@ -100,6 +101,49 @@ extension UITests {
             keeper.putBack(except: new)
             try await Task.sleep(for: .milliseconds(400))
             #expect(screen.orders.count == 2, "the second pass of the launch, and nothing for the later window")
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// The request for the new window can come before Explorer becomes the active app (2026-11-27: the
+        /// log said "became active too long ago" and the window behind another app's came forward). The
+        /// others then go back once Explorer has become active; an activation too late, or with no launch
+        /// waiting, moves nothing.
+        @Test func aLaunchThatComesBeforeTheActivationWaitsForIt() async throws {
+            defer { HiddenWindows.closeAll() }
+            let screen = RecordingWindows()
+            let keeper = WindowStackKeeper(windows: screen)
+            var clock: TimeInterval = 100
+            keeper.now = { clock }
+            var active = false
+            keeper.isActive = { active }
+            let old = testWindow()
+            let new = testWindow()
+            try HiddenWindows.show(old, .offDisplay)
+            try HiddenWindows.show(new, .offDisplay)
+            screen.windowStack = [window(1), window(old.windowNumber, explorer: true), window(2)]
+            keeper.appResignedActive()
+            // The request first: nothing moves yet.
+            keeper.putBack(except: new)
+            #expect(screen.orders.isEmpty)
+            // Then Explorer becomes active, and every window with it: the old one goes back.
+            clock += 0.5
+            active = true
+            keeper.appWillBecomeActive()
+            screen.windowStack = [window(new.windowNumber, explorer: true), window(old.windowNumber, explorer: true), window(1), window(2)]
+            keeper.appDidBecomeActive()
+            #expect(screen.orders.count == 1 && screen.orders.first?.window == old.windowNumber && screen.orders.first?.below == 1)
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(screen.orders.count == 2, "at once and a moment later")
+            // Becoming active again with no launch waiting moves nothing.
+            keeper.appDidBecomeActive()
+            // A request whose activation comes too late moves nothing either.
+            active = false
+            keeper.putBack(except: new)
+            clock += 5
+            active = true
+            keeper.appDidBecomeActive()
+            try await Task.sleep(for: .milliseconds(400))
+            #expect(screen.orders.count == 2)
             try HiddenWindows.checkNothingVisible()
         }
 

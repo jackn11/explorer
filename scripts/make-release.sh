@@ -31,6 +31,7 @@ if [[ -n "${EXPLORER_NOTARY_PROFILE:-}" ]]; then
   xcrun stapler staple "$DMG"
   xcrun stapler staple "$APP"
 fi
-ditto -c -k --keepParent "$APP" "$ZIP"
+# A zip keeps the times of its files in local time, which would tell the builder's time zone: UTC.
+TZ=UTC ditto -c -k --keepParent "$APP" "$ZIP"
 echo
 shasum -a 256 "$ZIP" "$DMG"

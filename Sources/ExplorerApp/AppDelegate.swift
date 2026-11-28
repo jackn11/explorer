@@ -274,6 +274,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
     /// new-window target, relative dates) are followed: read again each time Explorer becomes the active
     /// app, since that is when a change made in Finder's Settings can first matter here.
     func applicationDidBecomeActive(_ notification: Notification) {
+        stacking?.appDidBecomeActive()
         followFinderSettings()
     }
 

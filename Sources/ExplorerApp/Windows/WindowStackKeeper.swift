@@ -74,16 +74,48 @@ final class WindowStackKeeper: NSObject {
         return ours > 0 && stack.count > ours && stack.prefix(ours).allSatisfy(\.isExplorer)
     }
 
+    /// A launch's new window that came before Explorer became the active app, and until when the
+    /// activation that goes with it is waited for.
+    private var waiting: (window: Int, until: TimeInterval)?
+
     /// After a launch opened `window`: the others go back where they were. Only right after the launch
     /// made Explorer active: a window opened while Explorer was already in front leaves the others alone.
-    /// Done at once and once more a moment later, in case the system was still bringing windows forward.
+    /// The request for the window can come before Explorer becomes active, and the raise with it after
+    /// (2026-11-27: the log said "became active too long ago", nothing was put back, and the window that
+    /// had stood behind another app's came forward); then the others go back once Explorer has become
+    /// active, if that is within `launchWindow`. Done at once and once more a moment later, in case the
+    /// system was still bringing windows forward.
     func putBack(except window: NSWindow) {
-        guard let at = becameActiveAt, now() - at < Self.launchWindow, !record.isEmpty else {
-            let why = record.isEmpty ? "nothing noted" : becameActiveAt == nil ? "never became active" : "became active too long ago"
+        guard !record.isEmpty else {
+            Log.app.info("windows left where they are after a launch: nothing noted")
+            return
+        }
+        if !isActive() {
+            waiting = (window.windowNumber, now() + Self.launchWindow)
+            Log.app.info("a launch's window came before Explorer became active; the others go back once it has")
+            return
+        }
+        guard let at = becameActiveAt, now() - at < Self.launchWindow else {
+            let why = becameActiveAt == nil ? "never became active" : "became active too long ago"
             Log.app.info("windows left where they are after a launch: \(why, privacy: .public)")
             return
         }
-        let kept = window.windowNumber
+        putBackSoon(except: window.windowNumber)
+    }
+
+    /// Explorer has become the active app (the system has raised its windows): a launch's window that came
+    /// first sends the others back now.
+    func appDidBecomeActive() {
+        guard let waiting else { return }
+        self.waiting = nil
+        guard now() < waiting.until else {
+            Log.app.info("windows left where they are after a launch: became active too late after it")
+            return
+        }
+        putBackSoon(except: waiting.window)
+    }
+
+    private func putBackSoon(except kept: Int) {
         apply(except: kept)
         Task { [weak self] in
             try? await Task.sleep(for: .milliseconds(300))
