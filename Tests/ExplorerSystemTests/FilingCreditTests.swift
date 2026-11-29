@@ -64,6 +64,22 @@ import Testing
         // Kept in the app's settings and read back as it was.
         let kept = try JSONDecoder().decode(FilingCreditClient.Offer.self, from: JSONEncoder().encode(offer))
         #expect(kept == offer)
+        #expect(offer.models.allSatisfy { $0.request == nil })
+    }
+
+    @Test func aModelOnOfferCanSayWhatElseARequestToItCarries() async throws {
+        // The text of a JSON object, handed on letter for letter: its names are the model server's, not this app's.
+        let more = #"{"provider":{"require_parameters":true,"data_collection":"deny"},"max_tokens":24000}"#
+        let quoted = String(decoding: try JSONEncoder().encode(more), as: UTF8.self)
+        Server.expect([(200, #"{"server":"https://router.example/api/v1","factor":1.5,"top_ups":[500],"models":["#
+                       + #"{"id":"maker/small-model","name":"Cheaper","about":"","input":0.3,"cached":0.04,"output":1.0,"request":"# + quoted + "}]}")])
+        let offer = try await client().offer()
+        #expect(offer.models.map(\.id) == ["maker/small-model"] && offer.models[0].request == more)
+        let kept = try JSONDecoder().decode(FilingCreditClient.Offer.self, from: JSONEncoder().encode(offer))
+        #expect(kept == offer && kept.models[0].request == more)
+        // An offer kept by an app from before models said this is still read.
+        let old = #"{"server":"https://router.example/api/v1","factor":1.5,"topUps":[500],"models":[{"id":"m","name":"n","about":"","input":1,"cached":1,"output":1}]}"#
+        #expect(try JSONDecoder().decode(FilingCreditClient.Offer.self, from: Data(old.utf8)).models[0].request == nil)
     }
 
     @Test func aFirstCheckoutBringsAnAccountAndALaterOneNamesIt() async throws {

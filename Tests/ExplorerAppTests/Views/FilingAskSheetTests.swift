@@ -397,6 +397,12 @@ extension UITests {
             #expect(credit.service()?.model == "openai/gpt-6.2-sol" && credit.service()?.price?.input == 3.0)
             // Credit never bought: nothing to ask with, whatever key of one's own is kept.
             #expect(FilingSetup.inMemory(key: "sk-own", choice: FilingChoice(provider: .credit), offer: Self.offer).service() == nil)
+            // What the credit service says a request to its model carries goes with it; a key of one's own carries nothing more.
+            #expect(service?.request == nil && own.service()?.request == nil)
+            var telling = Self.offer
+            telling.models[1].request = #"{"provider":{"data_collection":"deny"}}"#
+            let told = FilingSetup.inMemory(choice: FilingChoice(provider: .credit, creditModel: "openai/gpt-6-luna"), creditKey: "sk-made-up-credit", offer: telling)
+            #expect(told.service()?.request == #"{"provider":{"data_collection":"deny"}}"# && told.service()?.model == "openai/gpt-6-luna")
         }
 
         @Test func anAnswerIsKeptWholeOrNotAtAll() {

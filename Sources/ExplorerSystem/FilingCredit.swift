@@ -20,14 +20,19 @@ public struct FilingCreditClient: Sendable {
         public var input: Double
         public var cached: Double
         public var output: Double
+        /// What else a request to this model carries, as the text of a JSON object
+        /// (`{"provider": {"data_collection": "deny"}}`): which of the model's hosts may run it, a limit on its
+        /// answer. The service measured the model asked exactly this way. Nil for nothing more.
+        public var request: String?
 
-        public init(id: String, name: String, about: String, input: Double, cached: Double, output: Double) {
+        public init(id: String, name: String, about: String, input: Double, cached: Double, output: Double, request: String? = nil) {
             self.id = id
             self.name = name
             self.about = about
             self.input = input
             self.cached = cached
             self.output = output
+            self.request = request
         }
 
         /// What the user pays for it: the server's price times `factor`.

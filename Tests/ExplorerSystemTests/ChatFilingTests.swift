@@ -95,6 +95,41 @@ import Testing
         #expect(FilingAssistant.Answer.read(reply.text).count == 1)
     }
 
+    @Test func whatElseARequestCarriesIsAddedAndNeverReplacesTheModelTheTextOrTheShape() throws {
+        func fields(_ extra: String?, shape: ChatFiling.Shape = .schema) throws -> [String: Any] {
+            let asker = ChatFiling(model: "maker/small-model", key: "sk-made-up", server: URL(string: "https://router.example/api/v1")!, extra: extra)
+            return try #require(try JSONSerialization.jsonObject(with: asker.body("the request", schema: FilingPrompt.schema, shape: shape)) as? [String: Any])
+        }
+        // Which hosts may run the model and how long its answer may be, as the router reads them.
+        let body = try fields(#"{"provider":{"require_parameters":true,"data_collection":"deny"},"max_tokens":24000}"#)
+        let provider = try #require(body["provider"] as? [String: Any])
+        #expect(provider["require_parameters"] as? Bool == true && provider["data_collection"] as? String == "deny")
+        #expect(body["max_tokens"] as? Int == 24000)
+        #expect(body["model"] as? String == "maker/small-model")
+        #expect((body["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
+
+        // The model, the text, the answer's shape, a stream: not for the extra to set, whatever shape is asked for.
+        let greedy = #"{"model":"another/model","messages":[],"response_format":{"type":"text"},"stream":true,"prompt_cache_options":{"mode":"implicit"},"max_tokens":9}"#
+        for shape in [ChatFiling.Shape.schema, .object, .words] {
+            let kept = try fields(greedy, shape: shape)
+            #expect(kept["model"] as? String == "maker/small-model" && kept["stream"] == nil && kept["prompt_cache_options"] == nil)
+            #expect((kept["messages"] as? [[String: String]])?.first?["role"] == "user")
+            #expect(kept["max_tokens"] as? Int == 9)
+            switch shape {
+            case .schema: #expect((kept["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
+            case .object: #expect((kept["response_format"] as? [String: String]) == ["type": "json_object"])
+            case .words: #expect(kept["response_format"] == nil)
+            }
+        }
+
+        // Nothing, an empty object, text that is no JSON object: the request as it always was.
+        let plain = try fields(nil)
+        for extra in ["{}", "", "not json", "[1, 2]", #""words""#] {
+            #expect(try fields(extra).keys.sorted() == plain.keys.sorted())
+        }
+        #expect(plain.keys.sorted() == ["messages", "model", "response_format"])
+    }
+
     @Test func aServerWithoutSchemasIsAskedAnotherWayAndThatWayIsRemembered() async throws {
         // No json_schema here; "a JSON object" is taken.
         Server.expect([(400, #"{"error":{"message":"response_format.type must be 'json_object' or 'text'"}}"#), (200, Self.reply(Self.files)),
