@@ -20,14 +20,20 @@ Everything you use in Finder works the same way. What's different:
   you approve it. Pay as you go in the app, or use your own OpenAI or OpenRouter key.
 - **A path you can type.** The folder's full path is at the bottom of the window: click it and type to go
   anywhere. Option-C copies the selected item's path.
-- **Send to Open Dialog.** When another app asks for a file, select it in Explorer and press Command-Return.
+- **Send to Open Dialog.** When another app asks for a file, select it in Explorer and press Command-Enter.
 - **Return opens, F2 renames**, as in Windows. Settings can switch Return back to renaming, as in Finder.
+
+<p align="center">Ask a question, find the file that answers it.</p>
 
 <p align="center"><img src="docs/images/5-semantic-search.png" width="70%" alt="Semantic Search answering a question about a trip"></p>
 
+<p align="center">Explorer suggests a folder for each loose file. You approve.</p>
+
 <p align="center"><img src="docs/images/6-filing.png" width="70%" alt="Filing: suggested folders for the files in Downloads, waiting for review"></p>
 
-<p align="center"><img src="docs/images/7-send-to-open-dialog.gif" width="70%" alt="Send to Open Dialog: a web page asks for a file, a picture is selected in Explorer, and Command-Return hands it to the page's Open dialog"></p>
+<p align="center">Uploading a file? Select it in Explorer and press Command-Enter.</p>
+
+<p align="center"><img src="docs/images/7-send-to-open-dialog.gif" width="70%" alt="Send to Open Dialog: a web page asks for a file, a picture is selected in Explorer, Command-Enter hands it to the page's Open dialog, and an arrow points from the picture to its row on the page"></p>
 
 ## Privacy
 
