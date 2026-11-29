@@ -149,8 +149,9 @@ extension FilingViewController {
             self.showEnding(of: runner)
             if self.mode != .review { self.setMode(.review) }
             self.reload()
-            // The run's last arrivals may read the records again meanwhile, which leaves an earlier reading with
-            // nothing to show: waited for until the last reading is done.
+            // The run's last suggestions land as it ends, and their arrival may begin a reading of its own while
+            // this one is under way (`showArrivals`), which leaves the earlier reading with nothing to show: the
+            // page shows the run whole once the latest reading is done.
             var waited: Task<Void, Never>?
             while let latest = self.loading, latest != waited {
                 waited = latest
@@ -284,8 +285,12 @@ extension FilingViewController {
         line += " " + facts.joined(separator: " · ")
         if run.stopped { line += asked > 0 ? " · stopped after \(asked) files" : " · stopped" }
         if let unanswered = run.unanswered, !unanswered.isEmpty { line += " · \(unanswered.count) got no answer" }
-        let failed = run.calls.filter { $0.error != nil && $0.error != "stopped" }
-        if !failed.isEmpty { line += " · \(failed.flatMap(\.files).count) files not asked: \(failed[0].error!)" }
+        // What a failed request asked about, unless a later request was answered for it (the smaller requests
+        // after a large one that the server would not take).
+        let notAsked = run.filesNotAsked
+        if !notAsked.isEmpty, let failed = run.calls.first(where: { $0.error != nil && $0.error != "stopped" && $0.files.contains(notAsked[0]) }) {
+            line += " · \(notAsked.count) files not asked: \(failed.error ?? "")"
+        }
         return line
     }
 }

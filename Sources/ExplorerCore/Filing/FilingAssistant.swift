@@ -114,9 +114,20 @@ public struct FilingRun: Codable, Sendable {
     /// When the text of the requests was dropped from this record to save room (30 days after the run); what was
     /// asked about, the answers and the proposals stay.
     public var requestsDropped: Date? = nil
+    /// Set when a request larger than the usual size ended in an error and the run asked about its items again,
+    /// and about everything after, in requests of the usual size: how many items that request had asked about.
+    /// Nil for a run that kept to its size.
+    public var fellBackFrom: Int? = nil
     public var inputTokens: Int { calls.compactMap(\.reply).reduce(0) { $0 + $1.inputTokens } }
     public var outputTokens: Int { calls.compactMap(\.reply).reduce(0) { $0 + $1.outputTokens } }
     public var failedCalls: Int { calls.filter { $0.error != nil }.count }
+    /// What a request that failed asked about and no request was answered for (a request stopped by the user is
+    /// not a failure): what the run did not get to ask.
+    public var filesNotAsked: [String] {
+        let answered = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
+        var seen = Set<String>()
+        return calls.filter { $0.error != nil && $0.error != "stopped" }.flatMap(\.files).filter { !answered.contains($0) && seen.insert($0).inserted }
+    }
 }
 
 /// What a run has for the user while it is still under way: given as it comes, so that the first suggestions
@@ -147,6 +158,11 @@ public struct FilingDelivery: Sendable, Equatable {
 /// input, and one for 1,001 files was right on every file. The cheaper models are not asked that way: one stops
 /// at its limit of output before the answer is whole, another answers a tenth of the list and calls it done.
 ///
+/// **A large request that fails does not cost the run.** A key may allow fewer tokens a minute than one large
+/// request holds, or a server may front the model with a smaller window: such a request is refused however often
+/// it is sent, where requests of 40 items go through. So when a request for more than 40 items ends in an error,
+/// the run asks about the same items again in requests of 40, and stays with that size to its end.
+///
 /// The program's own checks, whatever the model says:
 /// - **Every reply must be whole.** A loose file or folder a reply gave no answer for is asked about once more
 ///   (a model now and then answers 16 of 40 and calls the reply complete).
@@ -156,6 +172,9 @@ public struct FilingDelivery: Sendable, Equatable {
 ///   to the user unticked.
 /// - **Moves only into the home**, not into a loose folder, a hidden one or the system's, and a folder never into
 ///   itself.
+/// - **Never into a git repository**, nor into a folder inside one, there already or yet to be made. A repository
+///   can be anywhere, also where a survey does not look, so besides the ones the survey met the disk is asked on
+///   the way up from the place. Such an answer is set aside and the item stays where it is.
 public enum FilingAssistant {
     /// Items a request asks about at most, and items of one loose folder in one request at most.
     public static let batchSize = 40
@@ -232,6 +251,24 @@ public enum FilingAssistant {
         return units.filter { !seen($0) } + units.filter(seen)
     }
 
+    /// A unit as units of at most `pieceSize` items: a single file as it is, a loose folder's piece as smaller
+    /// pieces, each headed by the folder and saying how much of the folder follows. What a run does with the
+    /// units it built for large requests when it has to go on with small ones.
+    static func recut(_ unit: Unit, pieceSize: Int, survey: HomeSurvey) -> [Unit] {
+        guard let folder = unit.folder, unit.asked.count - 1 > pieceSize, pieceSize > 0 else { return [unit] }
+        let top = unit.asked[0]
+        let items = Array(unit.asked.dropFirst())
+        let whole = survey.looseFolders.first { $0.top.path == folder }?.items.count ?? items.count
+        // The folder itself was counted with its first piece.
+        let extra = unit.counted - items.count
+        return stride(from: 0, to: items.count, by: pieceSize).map { start in
+            let piece = Array(items[start..<min(items.count, start + pieceSize)])
+            return Unit(lines: FilingPrompt.lines(forFolder: top, below: (piece.count, whole)) + piece.flatMap { FilingPrompt.lines(for: $0) },
+                        asked: [top] + piece, search: [top] + piece.filter { !$0.isFolder }, folder: folder,
+                        counted: piece.count + (start == 0 ? extra : 0))
+        }
+    }
+
     /// Units gathered into requests of `batchSize` items; a folder's piece is never split.
     static func batches(of units: [Unit], batchSize: Int) -> [[Unit]] {
         var batches: [[Unit]] = [], pending: [Unit] = [], size = 0
@@ -270,8 +307,10 @@ public enum FilingAssistant {
         let shortlist = FolderShortlist(survey)
         let existing = Set(survey.order.map { $0.lowercased() })
         let kept = Dictionary(survey.order.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
-        let batchSize = batchSize ?? requestSize(for: model.name)
-        let units = newFirst(units(of: survey, only: only, pieceSize: pieceSize ?? batchSize), suggestedBefore: suggestedBefore, home: survey.home)
+        // How many items a request holds: the model's size, until a large request fails.
+        var size = batchSize ?? requestSize(for: model.name)
+        var fellBackFrom: Int?
+        let units = newFirst(units(of: survey, only: only, pieceSize: pieceSize ?? size), suggestedBefore: suggestedBefore, home: survey.home)
         let folderAnswers = units.contains { $0.folder != nil }
         // Read while it is written only where that shows anything, and where someone is shown it.
         let asItComes = deliver != nil && takesLargeRequests(model.name)
@@ -292,8 +331,8 @@ public enum FilingAssistant {
         var lastGiven = Date.distantPast
         // The requests still to come that ask about each loose folder, and each folder's whole path.
         var piecesLeft: [String: Int] = [:]
-        for unit in units { if let folder = unit.folder { piecesLeft[folder, default: 0] += 1 } }
-        let wholePath = Dictionary(uniqueKeysWithValues: piecesLeft.keys.map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) })
+        let wholePath = Dictionary(Set(units.compactMap(\.folder)).map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) },
+                                   uniquingKeysWith: { first, _ in first })
 
         /// Gives what there is that was not given yet. `everything`: also what is held back for a loose folder
         /// that later requests still ask about.
@@ -313,7 +352,7 @@ public enum FilingAssistant {
             for item in gone.keys { given[item] = nil }
             // Only the folders a request was answered for: a failed or stopped request replaces nothing.
             let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
-            let folders = piecesLeft.keys.filter { replied.contains($0) && !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
+            let folders = wholePath.keys.filter { replied.contains($0) && !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
             announced.formUnion(folders)
             guard !new.isEmpty || !gone.isEmpty || !folders.isEmpty else { return }
             await deliver(FilingDelivery(proposals: new, withdrawn: gone.values.map(\.id).sorted(), askedFolders: folders.compactMap { wholePath[$0] }.sorted()))
@@ -387,22 +426,54 @@ public enum FilingAssistant {
             calls.append(call)
         }
 
-        for batch in batches(of: units, batchSize: batchSize) {
-            if Task.isCancelled { stopped = true; break }
-            await ask(batch, also: [])
-            done += batch.reduce(0) { $0 + $1.counted }
-            for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 1] -= 1 } }
-            progress(FilingProgress(done: done, total: total))
-            await give()
-            if stopped { break }
+        /// Asks about `list`, a request at a time; how many requests it made that were answered or failed for
+        /// good. A request for more than the usual number of items that ends in an error (not in a stop) is not
+        /// the end of its items: they are asked about again in requests of the usual size, which the run then
+        /// keeps to (whoever refused one large request will refuse the next).
+        func askAll(_ list: [Unit], also: Set<String> = [], wanted: Set<String>? = nil) async -> Int {
+            func smaller(_ units: [Unit]) -> [Unit] { units.flatMap { Self.recut($0, pieceSize: Self.batchSize, survey: survey) } }
+            var queue = batches(of: fellBackFrom == nil ? list : smaller(list), batchSize: size)
+            /// A loose folder's answers are held back while a request about it is still to come.
+            func hold(from index: Int) {
+                for folder in piecesLeft.keys { piecesLeft[folder] = 0 }
+                for unit in queue[index...].joined() { if let folder = unit.folder { piecesLeft[folder, default: 0] += 1 } }
+            }
+            hold(from: 0)
+            var index = 0, requests = 0
+            while index < queue.count {
+                if Task.isCancelled { stopped = true; break }
+                let batch = queue[index]
+                await ask(batch, also: also, wanted: wanted)
+                let call = calls[calls.count - 1]
+                if !stopped, fellBackFrom == nil, size > Self.batchSize, call.files.count > Self.batchSize, call.reply == nil, call.error != nil {
+                    fellBackFrom = call.files.count
+                    size = Self.batchSize
+                    queue = Array(queue[..<index]) + batches(of: smaller(Array(queue[index...].joined())), batchSize: size)
+                    hold(from: index)
+                    progress(FilingProgress(done: done, total: total))
+                    continue
+                }
+                requests += 1
+                index += 1
+                done += batch.reduce(0) { $0 + $1.counted }
+                for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 1] -= 1 } }
+                progress(FilingProgress(done: done, total: total))
+                await give()
+                if stopped { break }
+            }
+            return requests
         }
+
+        _ = await askAll(units)
 
         // The second look. Left out: a single file with no answer; a loose folder with no answer for it or for
         // anything in it. Look-alike: an answer whose place is new but for how a kept folder's name is written.
         var unanswered: [String] = []
         var secondLook = 0
         if !stopped {
-            let failed = Set(calls.filter { $0.error != nil }.flatMap(\.files))
+            // What a failed request asked about is not asked about a second time, unless a later request was
+            // answered for it (the smaller requests after a large one that failed).
+            let failed = Set(calls.filter { $0.error != nil }.flatMap(\.files)).subtracting(calls.filter { $0.reply != nil }.flatMap(\.files))
             func isLeftOut(_ unit: Unit) -> Bool {
                 guard !unit.asked.contains(where: { failed.contains($0.path) }) else { return false }
                 if let folder = unit.folder {
@@ -422,18 +493,7 @@ public enum FilingAssistant {
                 let also = Set(again.flatMap { $0.asked.compactMap(lookAlike) })
                 total += again.reduce(0) { $0 + $1.counted }
                 progress(FilingProgress(done: done, total: total))
-                for batch in batches(of: again, batchSize: batchSize) {
-                    if Task.isCancelled { stopped = true; break }
-                    // A loose folder asked about again is held back again until this request is answered.
-                    for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 0] += 1 } }
-                    await ask(batch, also: also, wanted: wanted)
-                    for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 1] -= 1 } }
-                    secondLook += 1
-                    done += batch.reduce(0) { $0 + $1.counted }
-                    progress(FilingProgress(done: done, total: total))
-                    await give()
-                    if stopped { break }
-                }
+                secondLook = await askAll(again, also: also, wanted: wanted)
             }
             if !stopped {
                 unanswered = units.filter { $0.folder == nil && answers[$0.asked[0].path] == nil && !failed.contains($0.asked[0].path) }.map { $0.asked[0].path }
@@ -453,6 +513,7 @@ public enum FilingAssistant {
         run.askedFolders = Set(units.compactMap(\.folder)).filter(replied.contains).sorted().map { HomeSurvey.url(of: $0, home: survey.home).standardized.path }
         run.secondLook = secondLook
         run.unanswered = unanswered
+        run.fellBackFrom = fellBackFrom
         if let price = model.price {
             run.cost = calls.compactMap(\.reply).reduce(0) { sum, reply in
                 let fresh = Double(reply.inputTokens - reply.cachedTokens)
@@ -571,6 +632,20 @@ public enum FilingAssistant {
     }
 
     static let notACopy = "Not a copy of anything you keep"
+    static let inARepository = "A git repository: nothing is filed into one"
+
+    /// The git repository a place is, or is inside (a path from the home): one the survey met, or one found on the
+    /// disk on the way up from the place, wherever it is. Nil when there is none.
+    static func repository(around place: String, survey: HomeSurvey) -> String? {
+        let known = Set(survey.repositories.map { $0.lowercased() })
+        var parts = place.split(separator: "/").map(String.init)
+        while !parts.isEmpty {
+            let path = parts.joined(separator: "/")
+            if known.contains(path.lowercased()) || HomeSurvey.isRepository(HomeSurvey.url(of: path, home: survey.home)) { return path }
+            parts.removeLast()
+        }
+        return nil
+    }
 
     /// The answers made proposals, after the program's own checks. In order: the single files, then each loose
     /// folder followed by what in it was answered for on its own.
@@ -635,6 +710,10 @@ public enum FilingAssistant {
             case "move":
                 guard let place = place(item.to, survey: survey, kept: kept) else {
                     setAside.append(.init(file: entry.path, answer: item.said, why: "Not a folder files can be filed in"))
+                    continue
+                }
+                if repository(around: place, survey: survey) != nil {
+                    setAside.append(.init(file: entry.path, answer: item.said, why: inARepository))
                     continue
                 }
                 let alike = Self.lookAlike(of: place, kept: kept, children: children).map { "Looks like the folder “\(FolderShortlist.name($0))” that is already there" }

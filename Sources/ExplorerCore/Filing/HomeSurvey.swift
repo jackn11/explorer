@@ -7,6 +7,13 @@ import Foundation
 /// The method is the filing lab's (`explorer-filing-lab`, `big.py`), which was measured on made-up homes of up
 /// to 10,006 folders: whatever differs from it here is a fact a Mac has and the lab's files did not (where a
 /// file was downloaded from), or a limit a real home needs (hidden folders, packages, Library).
+///
+/// A git repository among the kept folders is not gone into. Nothing is ever filed into one (`FilingPrompt`'s
+/// fifth rule), so what is inside it is no place for a download: its folders are not kept folders, and its files
+/// are neither read nor counted. The repository itself is there, marked as one. A developer's home of tens of
+/// thousands of folders is mostly the insides of repositories: of a made-up one's 36,276 folders and 127,601
+/// files the reading takes in 3,972 and 14,765 (and a request, which only ever showed the folders a word search
+/// found for its files, is a sixth to a seventh smaller).
 public struct HomeSurvey: Sendable {
     public struct File: Sendable, Equatable {
         /// Its name, and its path from the home folder ("Downloads/Statement.pdf").
@@ -85,6 +92,9 @@ public struct HomeSurvey: Sendable {
     public var looseFolders: [Folder] = []
     /// True when the home was larger than a survey reads (`mostFiles`): the rest is not shown to the model.
     public var cutShort: Bool
+    /// The kept folders that are git repositories, by their path from the home: each is in `folders` and `order`
+    /// with no files, and nothing inside it is in either.
+    public var repositories: Set<String> = []
 
     /// A loose folder with everything in it, so that it can be placed whole or have things taken out of it.
     public struct Folder: Sendable, Equatable {
@@ -110,6 +120,11 @@ public struct HomeSurvey: Sendable {
     static let programFolders: Set<String> = ["node_modules", ".git", "__pycache__", "DerivedData", "Pods", ".build", "venv", ".venv"]
     /// True for the name of a folder that holds a program's parts ("node_modules"): never looked into.
     public static func isProgramFolder(_ name: String) -> Bool { programFolders.contains(name) }
+    /// True for a folder that is a git repository: it has ".git" in it, a folder, or the file a worktree or a
+    /// submodule has.
+    public static func isRepository(_ folder: URL) -> Bool {
+        FileManager.default.fileExists(atPath: folder.appendingPathComponent(".git").path)
+    }
     public static let mostFiles = 300_000
     static let mostCharacters = 300
     /// A loose folder holding more items than this is not listed item by item (a safeguard for time and memory,
@@ -138,6 +153,7 @@ public struct HomeSurvey: Sendable {
                                       .contentModificationDateKey, .fileSizeKey]
         var folders: [String: [File]] = [:]
         var order: [String] = []
+        var repositories: Set<String> = []
         var seen = 0
         var cutShort = false
 
@@ -208,6 +224,11 @@ public struct HomeSurvey: Sendable {
         func walk(_ folder: URL, path: String) {
             folders[path] = []
             order.append(path)
+            // A git repository is there, and that is all that is read of it.
+            if isRepository(folder) {
+                repositories.insert(path)
+                return
+            }
             var subfolders: [(URL, String)] = []
             for url in entries(of: folder) {
                 let name = url.lastPathComponent
@@ -297,6 +318,7 @@ public struct HomeSurvey: Sendable {
         }
 
         var survey = HomeSurvey(home: home, folders: folders, order: order, loose: loose, cutShort: cutShort)
+        survey.repositories = repositories
         survey.looseFolders = folderList
         survey.markCopies()
         return survey

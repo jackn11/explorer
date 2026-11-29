@@ -199,9 +199,11 @@ import Foundation
         let answered = Set(run.calls.filter { $0.reply != nil }.flatMap(\.files))
         for item in chosen where answered.contains(item.path) { asked[Self.mark(item.path, item.changed)] = now }
         saveAsked(now: now)
-        if run.failedCalls > 0 {
+        // A large request that failed and whose items were then asked about in smaller ones left nothing unasked:
+        // that is no reason to pause.
+        if !run.filesNotAsked.isEmpty {
             pausedUntil = now.addingTimeInterval(Self.pauseAfterFailure)
-            lastFailure = run.calls.compactMap(\.error).first
+            lastFailure = run.calls.compactMap(\.error).first { $0 != "stopped" }
         } else {
             lastFailure = nil
         }
