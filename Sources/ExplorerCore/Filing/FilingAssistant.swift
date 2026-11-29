@@ -178,9 +178,12 @@ public struct FilingDelivery: Sendable, Equatable {
     public var proposals: [Proposal]
     /// Proposals given before that no longer hold, by their ids.
     public var withdrawn: [String]
-    /// The loose folders (whole paths) these are the first answers about: what was waiting for things inside
-    /// them from an earlier run is out of date.
+    /// The loose folders (whole paths) every request about which is now answered: what was waiting for things
+    /// inside them from an earlier run is out of date.
     public var askedFolders: [String]
+    /// The run these come from (its proposals' `batch`). What the run itself gave earlier for things inside one
+    /// of `askedFolders` stays: it is part of the new answer.
+    public var run: String? = nil
 }
 
 /// Asks a model where the loose files and loose folders of a home belong and makes its answers into proposals
@@ -336,9 +339,10 @@ public enum FilingAssistant {
     ///
     /// `deliver` is given what the run has for the user as it comes: after every request, and while a request is
     /// being answered where the model writes its answer from the start (no oftener than every `deliverEvery`
-    /// seconds). Whoever passes it adds nothing afterwards: everything in the run's `proposals` was given. A loose
-    /// folder's answers are given once every request about that folder is answered: an answer for something inside
-    /// it may still come after the folder's own.
+    /// seconds). Whoever passes it adds nothing afterwards: everything in the run's `proposals` was given. What is
+    /// suggested for things inside a loose folder is given as it comes too. Only the folder's own proposal waits
+    /// until every request about that folder is answered: an answer for something inside it that goes elsewhere
+    /// may still come, and the folder moved before that would take it along.
     public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int? = nil,
                            pieceSize: Int? = nil, id: String = UUID().uuidString.lowercased(),
                            suggestedBefore: Set<String> = [],
@@ -395,16 +399,20 @@ public enum FilingAssistant {
             }.union(looseRepositories.filter(replied.contains))
         }
 
-        /// Gives what there is that was not given yet. `everything`: also what is held back for a loose folder
+        /// Gives what there is that was not given yet. `everything`: also the proposal held back for a loose folder
         /// that later requests still ask about.
         func give(everything: Bool = false) async {
             guard let deliver else { return }
             lastGiven = Date()
             let now = proposals(from: answers, units: units, survey: survey, kept: kept, children: shortlist.children, by: model.name, batch: id,
                                 reusing: &made).proposals
+            // Held back: the own proposal of a loose folder that is still being asked about. What is suggested
+            // for things inside it is given as it comes. (All of it was held until the folder's last request was
+            // answered: for a folder of a thousand files, asked about in six requests, nothing showed for the
+            // whole run.)
             let open = everything ? [] : Set(piecesLeft.filter { $0.value > 0 }.keys.compactMap { wholePath[$0] })
             var new: [Proposal] = []
-            for proposal in now where !open.contains(proposal.inside ?? proposal.item) && given[proposal.item]?.id != proposal.id {
+            for proposal in now where !(proposal.inside == nil && open.contains(proposal.item)) && given[proposal.item]?.id != proposal.id {
                 new.append(proposal)
                 given[proposal.item] = proposal
             }
@@ -415,7 +423,8 @@ public enum FilingAssistant {
             let folders = answeredWhole().filter { !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
             announced.formUnion(folders)
             guard !new.isEmpty || !gone.isEmpty || !folders.isEmpty else { return }
-            await deliver(FilingDelivery(proposals: new, withdrawn: gone.values.map(\.id).sorted(), askedFolders: folders.compactMap { wholePath[$0] }.sorted()))
+            await deliver(FilingDelivery(proposals: new, withdrawn: gone.values.map(\.id).sorted(), askedFolders: folders.compactMap { wholePath[$0] }.sorted(),
+                                         run: id))
         }
 
         // One request for a batch of units. Its answers are kept as they are read: the first answer for each
