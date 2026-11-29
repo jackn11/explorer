@@ -61,6 +61,11 @@ extension UITests {
             #expect(page.tickedProposals().count == 4)
             #expect(page.fileButton.title == "File 4 Items")
             #expect(page.footLabel.stringValue.contains("4 of 4 ticked") && page.footLabel.stringValue.contains("1 new folder"))
+            // The bar at the foot has one button, File. Suggestions that are not filed simply wait: no button is
+            // needed to leave them, and none takes the page to History.
+            let footButtons = page.bottomBar.subviews.compactMap { $0 as? NSButton }
+            #expect(footButtons.map(\.title) == ["File 4 Items"])
+            #expect(page.mode == .review)
 
             // The photo is unticked: it stays, and is not suggested again.
             let photoID = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "photo.jpg" }?.id)

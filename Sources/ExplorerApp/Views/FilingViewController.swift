@@ -63,7 +63,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let bottomBar = NSView()
     let footLabel = NSTextField(labelWithString: "")
     let footNote = NSTextField(labelWithString: Wording.declineNote)
-    let notNowButton = NSButton(title: "Not Now", target: nil, action: nil)
     let fileButton = NSButton(title: "File", target: nil, action: nil)
     let putBackButton = NSButton(title: "Put Back", target: nil, action: nil)
     /// Puts back everything made in the same go as the selected change; its title says how many ("Put Back All 6").
@@ -250,7 +249,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         fileButton.bezelColor = .controlAccentColor
         putBackButton.toolTip = "Put the selected items back where they were"
         putBackAllButton.toolTip = "Put back everything that was filed or moved together with the selected item, and remove the folders made for it"
-        for (button, action) in [(notNowButton, #selector(notNow(_:))), (fileButton, #selector(fileTicked(_:))),
+        for (button, action) in [(fileButton, #selector(fileTicked(_:))),
                                  (putBackButton, #selector(putBackSelected(_:))), (putBackAllButton, #selector(putBackAll(_:)))] {
             button.bezelStyle = .push
             button.controlSize = .regular
@@ -260,7 +259,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let separator = NSBox()
         separator.boxType = .separator
         // The bar at the foot is To Review's: what is ticked, and File. History's buttons are in the row at the top.
-        for view in [footLabel, footNote, notNowButton, fileButton, separator] as [NSView] {
+        for view in [footLabel, footNote, fileButton, separator] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             bottomBar.addSubview(view)
         }
@@ -272,12 +271,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             footLabel.topAnchor.constraint(equalTo: bottomBar.topAnchor, constant: 10),
             footNote.leadingAnchor.constraint(equalTo: footLabel.leadingAnchor),
             footNote.topAnchor.constraint(equalTo: footLabel.bottomAnchor, constant: 1),
-            footLabel.trailingAnchor.constraint(lessThanOrEqualTo: notNowButton.leadingAnchor, constant: -12),
-            footNote.trailingAnchor.constraint(lessThanOrEqualTo: notNowButton.leadingAnchor, constant: -12),
+            footLabel.trailingAnchor.constraint(lessThanOrEqualTo: fileButton.leadingAnchor, constant: -12),
+            footNote.trailingAnchor.constraint(lessThanOrEqualTo: fileButton.leadingAnchor, constant: -12),
             fileButton.trailingAnchor.constraint(equalTo: bottomBar.trailingAnchor, constant: -16),
             fileButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
-            notNowButton.trailingAnchor.constraint(equalTo: fileButton.leadingAnchor, constant: -8),
-            notNowButton.centerYAnchor.constraint(equalTo: bottomBar.centerYAnchor),
             bottomBar.heightAnchor.constraint(equalToConstant: 52),
         ])
 
@@ -715,7 +712,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         // The bar at the foot is for filing what is ticked: only on To Review, and only with something to file
         // (no bar, and no line across the page where its top would be, otherwise).
         bottomBar.isHidden = !review || proposals.isEmpty
-        for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
+        for view in [fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
         // History's buttons are in the top row, where To Review has Suggest Places; with no change on record there
         // is nothing for them to do.
         for view in [putBackButton, putBackAllButton] as [NSView] { setInRow(view, !review && !records.isEmpty) }
@@ -738,7 +735,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             footLabel.stringValue = line
             fileButton.title = chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items"
             fileButton.isEnabled = !chosen.isEmpty && working == nil
-            notNowButton.isEnabled = !proposals.isEmpty
             footNote.isHidden = proposals.isEmpty
         } else {
             let selected = selectedRecords()
@@ -1193,12 +1189,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
 
     // MARK: Filing
-
-    /// Not Now: leaves the suggestions waiting, as they are.
-    @objc private func notNow(_ sender: Any?) {
-        setMode(.history)
-        render()
-    }
 
     /// Files what is ticked as one step; declines what is left unticked; notes what changed since.
     @objc func fileTicked(_ sender: Any?) {
