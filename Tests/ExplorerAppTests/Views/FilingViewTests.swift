@@ -463,7 +463,8 @@ extension UITests {
             #expect(decided.filter { $0 == .declined }.count == 2 && decided.count == 3)
             #expect(page.proposals.isEmpty && page.bottomBar.isHidden)
             // Said on the line under Suggest Places: it needs no button.
-            #expect(page.noteLabel.stringValue == "Left 2 items where they are." && page.banner.isHidden)
+            // (All three stay: the two unticked, and the one suggested to stay.)
+            #expect(page.noteLabel.stringValue == "Left 3 items where they are." && page.banner.isHidden)
             #expect(world.operations.undoManager.canUndo == false)
         }
 
@@ -1114,8 +1115,9 @@ extension UITests {
             }
             await records.proposals.add(leaveBoth())
             await show(page)
-            // Nothing can be filed yet: no box and no bar at the foot.
-            #expect(page.tickedProposals().isEmpty && page.bottomBar.isHidden && page.fileButton.isHidden)
+            // Nothing can be filed yet: no box, and the bar at the foot holds Done alone.
+            #expect(page.tickedProposals().isEmpty && !page.bottomBar.isHidden && page.footNote.isHidden)
+            #expect(page.fileButton.title == "Done" && page.fileButton.isEnabled && !page.fileButton.isHidden)
             // The heading: its triangle, then, to the right of its count, Change Folder…. The Trash is chosen file
             // by file: each row, once listed, ends in its own trash button.
             let left = try heading(page) { $0 == .leave }
@@ -1443,9 +1445,10 @@ extension UITests {
             #expect(names(in: downloads) == ["old bill.pdf", "older bill.pdf"] && names(in: world.trash.folder).isEmpty)
         }
 
-        /// With only files to leave where they are there is nothing to file: no bar at the foot, and the list runs
-        /// to the foot of the page. Once one has a place, the bar is there and the list ends above it.
-        @Test func withOnlyFilesLeftWhereTheyAreThereIsNoBarAtTheFoot() async throws {
+        /// With only files to leave where they are there is nothing to tick: the bar at the foot holds Done alone,
+        /// at its right-hand end, without the line about unticked suggestions. Once one has a place, the button
+        /// files it and the line is there.
+        @Test func withOnlyFilesLeftWhereTheyAreTheBarAtTheFootHoldsDoneAlone() async throws {
             let (_, page, scratch, records) = try setUp()
             let scan = scratch.makeFile("Downloads/scan.pdf")
             await records.proposals.add([Proposal(by: "test model", item: scan, action: .leave, reason: "can't tell")])
@@ -1453,12 +1456,36 @@ extension UITests {
             page.view.frame = NSRect(x: 0, y: 0, width: 900, height: 500)
             page.view.layoutSubtreeIfNeeded()
             let list = try #require(page.reviewTable.enclosingScrollView)
-            #expect(page.bottomBar.isHidden && page.fileButton.isHidden && page.footNote.isHidden)
-            #expect(!list.isHidden && list.frame.minY == 0)
+            #expect(!page.bottomBar.isHidden && page.footNote.isHidden && page.footLabel.stringValue.isEmpty)
+            #expect(page.fileButton.title == "Done" && page.fileButton.isEnabled && !page.fileButton.isHidden)
+            // In the bar, at its right-hand end; the list ends above the bar.
+            #expect(page.bottomBar.frame.maxY > 0 && list.frame.minY == page.bottomBar.frame.maxY)
+            #expect(page.fileButton.frame.maxX > page.view.bounds.width - 40 && page.fileButton.frame.maxY <= page.bottomBar.frame.maxY)
             page.choose(page.proposals.map(\.id), .trash)
             page.view.layoutSubtreeIfNeeded()
-            #expect(!page.bottomBar.isHidden && page.fileButton.title == "File 1 Item")
+            #expect(!page.bottomBar.isHidden && page.fileButton.title == "File 1 Item" && !page.footNote.isHidden)
             #expect(list.frame.minY == page.bottomBar.frame.maxY && page.bottomBar.frame.maxY > 0)
+        }
+
+        /// Done, with only files suggested to stay where they are: nothing moves, the suggestions are finished
+        /// with, and the page says so. (There was no button to press: the bar was not there.)
+        @Test func doneFinishesWithSuggestionsThatOnlyLeaveFilesWhereTheyAre() async throws {
+            let (world, page, scratch, records) = try setUp()
+            defer { withExtendedLifetime(world) {} }
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let research = try scratch.makeFolder("Downloads/Research")
+            await records.proposals.add([Proposal(by: "test model", item: research, action: .leave, reason: "an active project")])
+            await show(page)
+            #expect(page.proposals.count == 1 && page.tickedProposals().isEmpty)
+            #expect(page.fileButton.title == "Done" && page.fileButton.isEnabled && !page.bottomBar.isHidden)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: downloads) == ["Research"] && names(in: world.trash.folder).isEmpty)
+            #expect(await records.proposals.pending().isEmpty)
+            #expect(page.proposals.isEmpty && page.bottomBar.isHidden && page.fileButton.isHidden)
+            #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview && !page.messageLabel.isHidden)
+            #expect(page.noteLabel.stringValue == "Left 1 item where it is." && page.banner.isHidden)
+            #expect(world.operations.undoManager.canUndo == false)
         }
 
         /// Name and Why share the room the page has: a wider page shows more of each name, the other columns keep

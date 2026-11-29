@@ -722,6 +722,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// True when File has something to do: a suggestion, still current, that has a place to go.
     var canFileAnything: Bool { proposals.contains { isAsked($0) && page.contains($0.id) } }
 
+    /// True when a suggestion waits, still current, that stays where it is: nothing to tick, and Done to finish with.
+    var hasWhatStays: Bool { proposals.contains { isCurrent($0.id) && action(of: $0) == .leave } }
+
     /// True for a suggestion File decides: still current, and going somewhere.
     func isAsked(_ proposal: Proposal) -> Bool { isCurrent(proposal.id) && action(of: proposal) != .leave }
 
@@ -993,12 +996,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What is ticked, and File; or what the selected changes allow.
     private func renderFoot() {
         let review = mode == .review
-        // The bar at the foot is for filing what is ticked: only on To Review, and only with something that can be
-        // filed (no bar, and no line across the page where its top would be, otherwise: with only files left where
-        // they are, the list runs to the foot of the page).
-        let hasBar = review && canFileAnything
+        // The bar at the foot is for deciding what waits: only on To Review, and only with something to decide (no
+        // bar, and no line across the page where its top would be, otherwise). With only files left where they
+        // are there is nothing to tick, and the bar holds Done alone: the page had no way to finish with them.
+        let hasBar = review && (canFileAnything || hasWhatStays)
         bottomBar.isHidden = !hasBar
-        for view in [fileButton, footNote] as [NSView] { view.isHidden = !hasBar }
+        fileButton.isHidden = !hasBar
+        // What is said of unticked suggestions is for a page with boxes.
+        footNote.isHidden = !(review && canFileAnything)
         listAboveBar?.isActive = false
         listToFoot?.isActive = !hasBar
         listAboveBar?.isActive = hasBar
@@ -1027,7 +1032,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // with (there was no button to press for that, and "File 0 Items" could not be pressed).
             fileButton.title = chosen.isEmpty ? Wording.done : (chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items")
             // (A suggestion whose item changed since can be neither filed nor declined: with only those, nothing.)
-            fileButton.isEnabled = working == nil && open > 0
+            fileButton.isEnabled = working == nil && (open > 0 || hasWhatStays)
         } else {
             let selected = selectedRecords()
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
@@ -1659,7 +1664,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
         let left = proposals.filter { action(of: $0) == .leave }.map(\.id)
         if chosen.isEmpty {
-            guard !declined.isEmpty else { return }
+            // Everything stays: what was unticked, and what was suggested to stay.
+            let staying = declined.count + left.filter(isCurrent).count
+            guard staying > 0 else { return }
             working = Task { [weak self] in
                 // Written down whether or not the page is still there.
                 await filing.proposals.decide(stale, .outOfDate)
@@ -1667,7 +1674,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 await filing.proposals.decide(left, .filed)
                 guard let self else { return }
                 self.lastFiling = nil
-                self.showBannerMessage(declined.count == 1 ? "Left 1 item where it is." : "Left \(declined.count) items where they are.")
+                self.showBannerMessage(staying == 1 ? "Left 1 item where it is." : "Left \(staying) items where they are.")
                 self.working = nil
                 self.choices = [:]
                 self.reload()
