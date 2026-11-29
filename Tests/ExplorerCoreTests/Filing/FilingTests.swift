@@ -456,4 +456,75 @@ import Testing
         let agreeing = await store.add([Proposal(by: "model", item: report, action: .move, to: garden, reason: "a garden plan")])
         #expect(await store.choicesPending()[agreeing[0].id] == nil)
     }
+
+    @Test func anUndoneFilingsSuggestionsWaitAgainAndItsRedoDecidesThemAgain() async throws {
+        defer { cleanUp() }
+        let path = folder.appendingPathComponent("Proposals.jsonl")
+        let store = ProposalStore(file: path)
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let garden = folder.appendingPathComponent("Garden", isDirectory: true)
+        let added = await store.add([
+            Proposal(by: "model", item: try file("Downloads/report.pdf"), action: .move, to: work, reason: "work report"),
+            Proposal(by: "model", item: try file("Downloads/notes.txt"), action: .move, to: work, reason: "work notes"),
+            Proposal(by: "model", item: try file("Downloads/photo.jpg"), action: .move, to: work, reason: "a photo"),
+            Proposal(by: "model", item: try file("Downloads/old.txt"), action: .move, to: work, reason: "old"),
+        ])
+        let ids = added.map(\.id)
+        // Filed in one go: the report where it was suggested, the notes in a folder the user chose, the photo left
+        // unticked; the old file had changed, so it was out of date.
+        await store.choose([ids[1]], folder: garden)
+        await store.mark([ids[2]], ticked: false)
+        await store.decide([ids[0]], .filed, run: "filing-1")
+        await store.filed(ids[1], to: garden, name: nil, run: "filing-1")
+        await store.decide([ids[2]], .declined, run: "filing-1")
+        await store.decide([ids[3]], .outOfDate)
+        #expect(await store.pending().isEmpty)
+
+        // Its undo: what it decided waits again, with the choice and the untick as they were; what was out of date
+        // stays so. Another reader of the file sees the same.
+        #expect(await store.undo(run: "filing-1") == [ids[0], ids[1], ids[2]])
+        #expect(await store.pending().map(\.id) == [ids[0], ids[1], ids[2]])
+        #expect(await ProposalStore(file: path).pending().map(\.id) == [ids[0], ids[1], ids[2]])
+        #expect(await store.choicesPending()[ids[1]]?.to == garden.standardized.path)
+        #expect(await store.untickedPending() == [ids[2]])
+        // Undone twice, or a run the records do not name: nothing written, nothing changed.
+        let size = try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? Int
+        #expect(await store.undo(run: "filing-1").isEmpty)
+        #expect(await store.undo(run: "a move by hand").isEmpty)
+        #expect(try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? Int == size)
+
+        // Its redo decides them again as they were.
+        #expect(await store.redo(run: "filing-1"))
+        #expect(await store.pending().isEmpty)
+        let decided = await store.all()
+        #expect(decided[1].decided?.to == garden.standardized.path && decided[2].decided?.decision == .declined)
+        #expect(await ProposalStore(file: path).pending().isEmpty)
+    }
+
+    @Test func aPutBackTurnsTheSuggestionDownAndItsUndoTakesThatBack() async throws {
+        defer { cleanUp() }
+        let store = ProposalStore(file: folder.appendingPathComponent("Proposals.jsonl"))
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let report = try file("Downloads/report.pdf")
+        let added = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "work report")])
+        await store.decide([added[0].id], .filed, run: "filing-1")
+        // Filed, then put back from Work (the file is at its place again): the suggestion is turned down, and the
+        // file waits with what stays where it is, saying where it was put back from.
+        let left = try #require(await store.putBack(added[0].id, from: work, to: [], run: "put-back-1"))
+        #expect(left.action == .leave && left.itemURL.standardized.path == report.standardized.path && left.reason == "work report")
+        #expect(left.declined?.putBack == work.standardized.path && left.declined?.to == work.standardized.path)
+        #expect(await store.pending().map(\.id) == [left.id])
+        #expect(await store.all().first { $0.proposal.id == added[0].id }?.decided?.decision == .declined)
+
+        // The Put Back undone: filed again, and nothing waits; done again, as it was.
+        #expect(await store.undo(run: "put-back-1").isEmpty)
+        #expect(await store.pending().isEmpty)
+        #expect(await store.all().first { $0.proposal.id == added[0].id }?.decided?.decision == .filed)
+        #expect(await store.redo(run: "put-back-1"))
+        #expect(await store.pending().map(\.id) == [left.id])
+
+        // Suggested again by a later run: it stays where it is, and still says it was put back.
+        let again = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "a report")])
+        #expect(again.map(\.action) == [.leave] && again[0].declined?.putBack == work.standardized.path)
+    }
 }

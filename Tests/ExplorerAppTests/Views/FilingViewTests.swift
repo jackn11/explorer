@@ -522,6 +522,106 @@ extension UITests {
             #expect(page.fileButton.title == "File 9 Items")
         }
 
+        /// Waits for what the page shows to come true: an undo or a redo reaches the page through the records.
+        private func eventually(_ condition: () -> Bool) async -> Bool {
+            for _ in 0..<250 {
+                if condition() { return true }
+                try? await Task.sleep(for: .milliseconds(20))
+            }
+            return condition()
+        }
+
+        /// Undo takes a filing back and To Review with it: the page that was filed is shown again, as it was before
+        /// File (the box left unticked is still unticked), on this page and on one made anew. Redo files it again.
+        @Test func anUndoneFilingPutsItsPageBackAndARedoFilesItAgain() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let documents = scratch.url.appendingPathComponent("Documents")
+            let bills = documents.appendingPathComponent("Bills")
+            let taxes = documents.appendingPathComponent("Taxes")
+            let garden = documents.appendingPathComponent("Garden")
+            var made: [Proposal] = []
+            for number in 1...12 {
+                made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+                if number <= 9 {
+                    made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/tax \(number).pdf"), action: .move, to: taxes, reason: "a tax form"))
+                }
+                if number <= 4 {
+                    made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/seed \(number).pdf"), action: .move, to: garden, reason: "seeds"))
+                }
+            }
+            await records.proposals.add(made)
+            await show(page)
+            #expect(pageGroups(page) == ["Bills 12", "Garden 4"])
+            let bill = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "bill 1.pdf" })
+            page.setTicked([bill.id], false)
+            await page.marking?.value
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(pageGroups(page) == ["Taxes 9"] && names(in: bills).count == 11)
+
+            // Undone: the files are back where they were, and so is the page that was filed.
+            page.undoLastFiling(nil)
+            await world.operations.idle()
+            #expect(await eventually { pageGroups(page) == ["Bills 12", "Garden 4"] })
+            #expect(names(in: bills).isEmpty && names(in: downloads).count == 25)
+            #expect(page.footLabel.stringValue.hasPrefix("15 of 16 ticked · 9 more after these"))
+            #expect(page.fileButton.title == "File 15 Items")
+            let fresh = FilingViewController(services: world.services)
+            fresh.loadViewIfNeeded()
+            await show(fresh)
+            #expect(pageGroups(fresh) == ["Bills 12", "Garden 4"] && fresh.fileButton.title == "File 15 Items")
+
+            // Redone: filed again as it was, the unticked bill declined again, and the next page is the tax forms.
+            world.operations.undoManager.redo()
+            await world.operations.idle()
+            #expect(await eventually { pageGroups(page) == ["Taxes 9"] })
+            #expect(names(in: bills).count == 11 && names(in: garden).count == 4)
+            #expect(await records.proposals.all().first { $0.proposal.id == bill.id }?.decided?.decision == .declined)
+        }
+
+        /// A filed item put back from History was not wanted there: it waits under what stays where it is, saying
+        /// where it was put back from, and the suggestion is not made again. Undoing the Put Back files it again.
+        @Test func aFiledItemPutBackWaitsUnderLeaveAndItsUndoFilesItAgain() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            await records.proposals.add([Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill like the others")])
+            await show(page)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: bills) == ["invoice.pdf"])
+
+            page.setMode(.history)
+            #expect(await eventually { page.records.contains { $0.action == .move && $0.proposal != nil } })
+            let move = try #require(page.records.first { $0.action == .move && $0.proposal != nil })
+            let row = try #require(page.historyRows.firstIndex(of: .record(move.id)))
+            page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
+            page.putBackSelected(nil)
+            await page.working?.value
+            #expect(names(in: downloads) == ["invoice.pdf"] && names(in: bills).isEmpty)
+
+            page.setMode(.review)
+            #expect(await eventually { pageGroups(page) == ["Leave 1"] })
+            page.setShowsLeft(true)
+            let left = try #require(page.proposals.first)
+            #expect(left.action == .leave && left.itemURL.lastPathComponent == "invoice.pdf")
+            let index = try #require(page.reviewRows.firstIndex { if case .proposal(let id) = $0 { return id == left.id }; return false })
+            let why = try #require(page.reviewTable.tableColumns.first { $0.identifier.rawValue == "why" })
+            let cell = page.tableView(page.reviewTable, viewFor: why, row: index) as? NSTableCellView
+            #expect(cell?.textField?.stringValue == "Put back from Bills · a bill like the others")
+
+            // Put back from the Trash, it says so in the Mac's word.
+            #expect(FilingViewController.turnedDown(Proposal.Declined(action: .trash, to: nil, putBack: "/Volumes/Garden/.Trashes/501")) == "Put back from Trash")
+
+            // The banner's Undo takes the Put Back back: filed again, and nothing waits.
+            page.undoLastFiling(nil)
+            await world.operations.idle()
+            #expect(await eventually { page.proposals.isEmpty })
+            #expect(names(in: bills) == ["invoice.pdf"] && names(in: downloads).isEmpty)
+        }
+
         /// What comes out of one loose folder is on one page, with every group its items go to, and so is a group
         /// larger than a page. Suggestions that arrive while a page is shown join its groups and fill its room, but
         /// never take a row away from it; what does not fit waits.
@@ -1269,10 +1369,11 @@ extension UITests {
             let trashed = await records.changes.all().filter { $0.action == .trash }
             #expect(trashed.count == 2 && trashed.allSatisfy { $0.reason == nil })
             #expect(Set(page.proposals.map(\.itemURL.lastPathComponent)) == ["copy.pdf", "notes.txt"])
-            // The banner's Undo brings both back.
+            // The banner's Undo brings both back, and their suggestions wait again.
             page.undoLastFiling(nil)
             await world.operations.idle()
             #expect(names(in: downloads) == ["invoice.pdf", "scan.pdf", "copy.pdf", "notes.txt"] && names(in: world.trash.folder).isEmpty)
+            #expect(await eventually { Set(page.proposals.map(\.itemURL.lastPathComponent)) == ["invoice.pdf", "scan.pdf", "copy.pdf", "notes.txt"] })
 
             // Command-Delete, the window's Move to Trash, takes the same way: here for what was suggested for the
             // Trash, which keeps its reason.
@@ -1287,7 +1388,7 @@ extension UITests {
             let copyDecided = await records.proposals.all().first { $0.proposal.itemURL.lastPathComponent == "copy.pdf" }?.decided
             #expect(copyDecided?.decision == .filed && copyDecided?.trash == nil)
             #expect(await records.changes.all().last { $0.action == .trash }?.reason == "a copy")
-            #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
+            #expect(Set(page.proposals.map(\.itemURL.lastPathComponent)) == ["invoice.pdf", "scan.pdf", "notes.txt"])
         }
 
         /// Every file's row ends in a trash button, at the page's right edge: that file goes to the Trash group,

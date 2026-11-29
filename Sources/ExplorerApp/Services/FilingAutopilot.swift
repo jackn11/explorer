@@ -36,6 +36,8 @@ import Foundation
     /// Posted when suggestions were added or there is something new to say on the page. Its object is the
     /// `ProposalStore` of the records concerned.
     public nonisolated static let proposalsChanged = Notification.Name("ExplorerFilingProposalsChanged")
+    /// In `proposalsChanged`'s user info after an undo: the ids of the suggestions waiting again because of it.
+    public nonisolated static let reopenedKey = "reopened"
 
     /// Endings of files that are still being downloaded or written.
     nonisolated static let unfinished: Set<String> = ["crdownload", "download", "part", "partial", "tmp", "opdownload"]

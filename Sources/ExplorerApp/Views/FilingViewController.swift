@@ -32,6 +32,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         static let nothingFound = "Nothing matches."
         static let declineNote = "Unticked suggestions are not made again."
         static let turnedDown = "Unticked before"
+        static let putBack = "Put back from"
         static let suggest = "Suggest Places"
         static let done = "Done"
         static let move = "Move"
@@ -170,6 +171,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
     private(set) var working: Task<Void, Never>?
+    /// Suggestions an undo brought back, not yet read: the next reading shows their page again.
+    private var shownAgain: Set<String> = []
     /// Writing down ticks and unticks, one after the other; tests wait for it.
     private(set) var marking: Task<Void, Never>?
     private var generation = 0
@@ -516,8 +519,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         if proposalsObserver == nil, let store = services.filing?.proposals {
             // Suggestions show as they arrive: those made in the background (`FilingAutopilot`), and those of a run
             // under way, which gives what it has while the rest is asked about.
-            proposalsObserver = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: store, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated { self?.showArrivals() }
+            proposalsObserver = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: store, queue: .main) { [weak self] note in
+                let reopened = note.userInfo?[FilingAutopilot.reopenedKey] as? [String] ?? []
+                MainActor.assumeIsolated {
+                    // An undo brought these back: the page they were filed from is shown again (`reload`).
+                    self?.shownAgain.formUnion(reopened)
+                    self?.showArrivals()
+                }
             }
         }
         if runObserver == nil, let runner {
@@ -611,9 +619,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let asked = generation
         loading = Task { [weak self] in
             let waiting = await filing.proposals.pending()
-            // Unticked by the user before, on this page or one shown earlier: it stays unticked. A place the user
-            // chose instead of the suggested one stays chosen.
+            // Unticked by the user before, on this page or one shown earlier: it stays unticked; ticked by hand, it
+            // stays ticked. A place the user chose instead of the suggested one stays chosen.
             let unticked = await filing.proposals.untickedPending()
+            let tickedByHand = await filing.proposals.tickedPending()
             let chosen = await filing.proposals.choicesPending()
             let changes = Array(await filing.changes.all().suffix(Self.historyLimit).reversed())
             let trashFolders = filing.trashFolders
@@ -648,10 +657,17 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 self.seen.insert(proposal.id)
                 // A flagged suggestion (the Trash for something that is no copy, a new folder that looks like a kept
                 // one) is the user's to tick; one the user chose a place for is ticked, as choosing it ticked it.
-                let wanted = chosen[proposal.id] != nil || (proposal.action != .leave && proposal.flag == nil)
+                let wanted = chosen[proposal.id] != nil || tickedByHand.contains(proposal.id) || (proposal.action != .leave && proposal.flag == nil)
                 if wanted, facts.current[proposal.id] == true, !unticked.contains(proposal.id) {
                     self.ticked.insert(proposal.id)
                 }
+            }
+            // An undo brought these back: the page shows them again, as it was before they were filed
+            // (`composePage` keeps a page's groups and fills its room as usual).
+            let again = self.shownAgain.intersection(waiting.map(\.id))
+            if !again.isEmpty {
+                self.page = again
+                self.shownAgain.subtract(again)
             }
             // What is selected in To Review stays selected, by what it is: suggestions arrive while a run is under
             // way, and each arrival lays the rows out again (a table filled again forgets its selection).
@@ -1368,8 +1384,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
     }
 
-    /// The start of the Why of a suggestion made again after the user unticked it: where it was to go.
+    /// The start of the Why of a suggestion made again after the user unticked it: where it was to go; or, for an
+    /// item the user put back after it was filed, where it was put back from.
     static func turnedDown(_ declined: Proposal.Declined) -> String {
+        if let from = declined.putBack {
+            return Wording.putBack + " " + (Paths.isInTrash(from) ? "Trash" : URL(fileURLWithPath: from).lastPathComponent)
+        }
         let place = declined.action == .trash ? "Trash" : (declined.name ?? declined.toURL?.lastPathComponent ?? "")
         return place.isEmpty ? Wording.turnedDown : Wording.turnedDown + ": " + place
     }
@@ -1562,11 +1582,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             guard let self else { return }
             let result = await self.services.operations.file(placements, actionName: stepName)
             let trashedIDs = result.filed.compactMap(\.proposal)
+            // Decided in the step's run, so that its Undo brings the suggestions back.
             for id in trashedIDs {
                 if suggestedTrash.contains(id) {
-                    await filing.proposals.decide([id], .filed)
+                    await filing.proposals.decide([id], .filed, run: result.run)
                 } else {
-                    await filing.proposals.filedToTrash(id)
+                    await filing.proposals.filedToTrash(id, run: result.run)
                 }
             }
             await filing.proposals.decide(result.skipped.compactMap(\.proposal), .outOfDate)
@@ -1664,20 +1685,22 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Loose folders the filing took everything out of went to the Trash with it (no proposal of their own).
             let emptied = result.filed.filter { $0.proposal == nil }.count
             let skipped = result.skipped.filter { $0.proposal != nil }
-            // What the user chose instead of the suggestion is written down with it.
+            // What the user chose instead of the suggestion is written down with it. What the filing decided is
+            // decided in its run, so that its Undo puts To Review back as it was; what was out of date stays so.
+            let run = result.run
             for id in filedIDs {
                 switch chose[id] {
                 case .folder(let folder)?:
-                    await filing.proposals.filed(id, to: folder, name: self.proposal(id)?.name)
+                    await filing.proposals.filed(id, to: folder, name: self.proposal(id)?.name, run: run)
                 case .trash?:
-                    await filing.proposals.filedToTrash(id)
+                    await filing.proposals.filedToTrash(id, run: run)
                 case nil:
-                    await filing.proposals.decide([id], .filed)
+                    await filing.proposals.decide([id], .filed, run: run)
                 }
             }
             await filing.proposals.decide(skipped.compactMap(\.proposal).filter { !counted.contains($0) } + stale, .outOfDate)
-            await filing.proposals.decide(declined, .declined)
-            await filing.proposals.decide(left, .filed)
+            await filing.proposals.decide(declined, .declined, run: run)
+            await filing.proposals.decide(left, .filed, run: run)
             let undoName = self.services.operations.undoManager.undoActionName
             self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
             self.bannerAction = .undo
@@ -1881,6 +1904,19 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         working = Task { [weak self] in
             guard let self else { return }
             let result = await self.services.operations.file(placements, actionName: actionName)
+            // A filed item put back says the suggestion was not wanted: it is turned down, and the item waits with
+            // what stays where it is, saying where it was put back from; the Put Back's Undo takes that back.
+            if let filing = self.services.filing {
+                var back: [String: (from: URL, to: [URL])] = [:]
+                for record in chosen {
+                    guard let id = record.proposal, let now = self.nowURL(of: record),
+                          let moved = result.filed.first(where: { $0.from.standardized.path == now.standardized.path }) else { continue }
+                    back[id, default: (now.deletingLastPathComponent(), [])].to.append(moved.to)
+                }
+                for (id, put) in back.sorted(by: { $0.key < $1.key }) {
+                    await filing.proposals.putBack(id, from: put.from, to: put.to, run: result.run)
+                }
+            }
             var line = result.filed.count == 1 ? "Put back 1 item." : "Put back \(result.filed.count) items."
             if !result.skipped.isEmpty { line += " \(result.skipped.count) left: \(result.skipped[0].sentence)" }
             self.bannerLabel.stringValue = line

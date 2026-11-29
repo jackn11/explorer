@@ -213,10 +213,36 @@ public struct AppServices {
     public mutating func useFiling(_ records: FilingRecords) {
         filing = records
         let log = records.changes
+        let proposals = records.proposals
         operations.onChanged = { changes in
             // The time is taken now, so the record keeps the order the changes were made in.
             let time = Date()
             Task { await log.append(changes, by: "explorer", at: time) }
+            // An undo or a redo of a filing (or of a Put Back) takes back, or makes again, what was decided in it
+            // about suggestions, wherever it was asked for (Edit > Undo, its keys, the Filing page's Undo).
+            var replays: [(run: String, undo: Bool)] = []
+            for change in changes {
+                guard let run = change.undoes, let cause = change.cause, !replays.contains(where: { $0.run == run }) else { continue }
+                replays.append((run, cause == .undo))
+            }
+            guard !replays.isEmpty else { return }
+            Task {
+                var changed = false
+                var reopened: [String] = []
+                for replay in replays {
+                    if replay.undo {
+                        let again = await proposals.undo(run: replay.run)
+                        reopened += again
+                        changed = changed || !again.isEmpty
+                    } else {
+                        changed = await proposals.redo(run: replay.run) || changed
+                    }
+                }
+                // The suggestions an undo brought back are named, so that the Filing page shows them again.
+                guard changed else { return }
+                NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: proposals,
+                                                userInfo: reopened.isEmpty ? nil : [FilingAutopilot.reopenedKey: reopened])
+            }
         }
     }
 

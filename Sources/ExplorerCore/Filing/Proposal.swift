@@ -39,20 +39,27 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
     public var flag: String?
     /// For an item inside a loose folder: that folder's path. Such an item is filed before its folder is.
     public var inside: String?
-    /// For a suggestion made again after the user turned it down (left it unticked): what was suggested. Such a
-    /// proposal is a `leave` one, so the item is shown with what stays where it is, not offered again.
+    /// For a suggestion made again after the user turned it down (left it unticked, or put the item back after it
+    /// was filed): what was suggested. Such a proposal is a `leave` one, so the item is shown with what stays where
+    /// it is, not offered again.
     public var declined: Declined?
+    /// For a proposal Explorer made when the user put a filed item back: that Put Back's run. While the Put Back
+    /// is undone, the proposal is not waiting.
+    public var run: String?
 
-    /// What a suggestion the user had turned down said: its action and, for a move, its folder and any new name.
+    /// What a suggestion the user had turned down said: its action and, for a move, its folder and any new name;
+    /// and, when the user turned it down by putting the filed item back, the folder it was put back from.
     public struct Declined: Codable, Sendable, Equatable {
         public var action: Action
         public var to: String?
         public var name: String?
+        public var putBack: String?
 
-        public init(action: Action, to: String?, name: String? = nil) {
+        public init(action: Action, to: String?, name: String? = nil, putBack: String? = nil) {
             self.action = action
             self.to = to
             self.name = name
+            self.putBack = putBack
         }
 
         public var toURL: URL? { to.map { URL(fileURLWithPath: $0, isDirectory: true) } }
@@ -110,7 +117,8 @@ public struct Proposal: Codable, Sendable, Equatable, Identifiable {
 public enum ProposalDecision: String, Codable, Sendable {
     /// Filed as proposed (or as the user changed it).
     case filed
-    /// The user left it unticked: made again for that item and that place, it is a `leave` proposal.
+    /// The user left it unticked, or put the filed item back: made again for that item and that place, it is a
+    /// `leave` proposal.
     case declined
     /// The item moved or changed before it was decided.
     case outOfDate
@@ -126,6 +134,15 @@ public actor ProposalStore {
         var decision: Decided?
         var tick: Tick?
         var choice: Chosen?
+        var undo: Replay?
+        var redo: Replay?
+    }
+
+    /// A file operation's run (a filing, a Put Back) was undone or done again: what was decided in it, and the
+    /// proposals made in it, count again only while it is not undone. Only the last of these for a run counts.
+    public struct Replay: Codable, Sendable, Equatable {
+        public var run: String
+        public var time: Date
     }
 
     /// The user ticked or unticked a waiting proposal. Only the last mark for a proposal counts.
@@ -155,14 +172,23 @@ public actor ProposalStore {
         public var name: String?
         /// For a filing the user sent to the Trash instead of where it was suggested to go.
         public var trash: Bool?
+        /// The file operation it was decided in (a filing, a Put Back): undoing it takes the decision back.
+        public var run: String?
+        /// For a filed item the user put back: the folder it was put back from.
+        public var putBack: String?
     }
 
     public let file: URL?
     private var proposals: [Proposal] = []
     private var known: Set<String> = []
-    private var decisions: [String: Decided] = [:]
-    /// The proposals whose last mark is unticked.
+    /// Every decision about each proposal, in order; the last that is not in an undone run counts (`decision`).
+    private var decisions: [String: [Decided]] = [:]
+    /// The runs undone now, and every run a decision or a proposal names.
+    private var undone: Set<String> = []
+    private var runs: Set<String> = []
+    /// The proposals whose last mark is unticked, and those whose last mark is ticked.
     private var unticked: Set<String> = []
+    private var tickedByHand: Set<String> = []
     /// The place the user chose for each proposal, by its id.
     private var chosen: [String: Chosen] = [:]
     private var readUpTo: UInt64 = 0
@@ -192,9 +218,10 @@ public actor ProposalStore {
         var carried: [(from: String, to: Proposal, choice: Chosen)] = []
         var looked: Set<String> = []
         for var proposal in new {
-            if proposal.action != .leave, wasTurnedDown(proposal) {
+            if proposal.action != .leave, let refused = turnedDown(proposal) {
                 if proposal.inside != nil { continue }
                 proposal = Self.left(proposal)
+                proposal.declined?.putBack = refused.putBack
             }
             for waiting in pendingNow() where waiting.item == proposal.item {
                 if !replaced.contains(waiting.id) { replaced.append(waiting.id) }
@@ -293,6 +320,12 @@ public actor ProposalStore {
         return Set(pendingNow().map(\.id)).intersection(unticked)
     }
 
+    /// The waiting proposals the user ticked (a flagged one starts unticked; ticked by hand, it stays ticked).
+    public func tickedPending() -> Set<String> {
+        refresh()
+        return Set(pendingNow().map(\.id)).intersection(tickedByHand)
+    }
+
     /// Which of these items (loose files and loose folders, by whole path) had a proposal before, for that same item:
     /// a file put at the same place since (a new download with an old name) has not.
     public func suggestedBefore(_ items: [URL]) -> Set<String> {
@@ -309,28 +342,75 @@ public actor ProposalStore {
         return found
     }
 
-    /// Notes what became of proposals.
-    public func decide(_ ids: [String], _ decision: ProposalDecision, at time: Date = Date()) {
+    /// Notes what became of proposals. `run`: the file operation it was decided in (the filing), so that its undo
+    /// takes the decision back.
+    public func decide(_ ids: [String], _ decision: ProposalDecision, run: String? = nil, at time: Date = Date()) {
         refresh()
-        let made = ids.map { Decided(id: $0, decision: decision, time: time) }
-        write(made.map { Line(decision: $0) })
-        for decided in made { decisions[decided.id] = decided }
+        note(ids.map { Decided(id: $0, decision: decision, time: time, run: run) })
     }
 
     /// Notes that a proposal was filed somewhere else or under another name than proposed.
-    public func filed(_ id: String, to folder: URL, name: String?, at time: Date = Date()) {
+    public func filed(_ id: String, to folder: URL, name: String?, run: String? = nil, at time: Date = Date()) {
         refresh()
-        let decided = Decided(id: id, decision: .filed, time: time, to: folder.standardized.path, name: name)
-        write([Line(decision: decided)])
-        decisions[id] = decided
+        note([Decided(id: id, decision: .filed, time: time, to: folder.standardized.path, name: name, run: run)])
     }
 
     /// Notes that a proposal's item was put in the Trash because the user chose that instead of the proposal.
-    public func filedToTrash(_ id: String, at time: Date = Date()) {
+    public func filedToTrash(_ id: String, run: String? = nil, at time: Date = Date()) {
         refresh()
-        let decided = Decided(id: id, decision: .filed, time: time, trash: true)
-        write([Line(decision: decided)])
-        decisions[id] = decided
+        note([Decided(id: id, decision: .filed, time: time, trash: true, run: run)])
+    }
+
+    /// Notes that the user put back what a filed proposal moved, in the Put Back `run`, from `folder`: the
+    /// suggestion is turned down (made again, it is left where it is), and the item waits under what stays where it
+    /// is, saying where it was put back from. Undoing the Put Back takes both back. The item is the proposal's own
+    /// when it is at its place again; otherwise the one place it came back to (`to`), if there is one (a folder
+    /// whose contents had joined another comes back as several items, and none of them was asked about alone).
+    @discardableResult
+    public func putBack(_ id: String, from folder: URL, to places: [URL], run: String, at time: Date = Date()) -> Proposal? {
+        refresh()
+        guard let filed = proposals.first(where: { $0.id == id }) else { return nil }
+        let from = folder.standardized.path
+        note([Decided(id: id, decision: .declined, time: time, run: run, putBack: from)])
+        let item: URL? = ChangedItem.read(filed.itemURL) != nil ? filed.itemURL : (places.count == 1 ? places[0] : nil)
+        guard let item else { return nil }
+        var left = Proposal(made: time, by: "explorer", item: item, action: .leave, reason: filed.reason)
+        left.declined = Proposal.Declined(action: filed.action, to: filed.to, name: filed.name, putBack: from)
+        left.run = run
+        write([Line(proposal: left)])
+        keep([left])
+        return left
+    }
+
+    /// The file operation `run` was undone: what was decided in it no longer counts, and what was made in it is not
+    /// waiting. Returns the proposals waiting again because of it, in their order; a run the records do not name
+    /// is not written down.
+    @discardableResult
+    public func undo(run: String, at time: Date = Date()) -> [String] {
+        refresh()
+        guard runs.contains(run), !undone.contains(run) else { return [] }
+        let before = Set(pendingNow().map(\.id))
+        let replay = Replay(run: run, time: time)
+        write([Line(undo: replay)])
+        apply(undo: replay)
+        return pendingNow().map(\.id).filter { !before.contains($0) }
+    }
+
+    /// The file operation `run` was done again after its undo: what was decided and made in it counts again. True
+    /// when it was undone.
+    @discardableResult
+    public func redo(run: String, at time: Date = Date()) -> Bool {
+        refresh()
+        guard undone.contains(run) else { return false }
+        let replay = Replay(run: run, time: time)
+        write([Line(redo: replay)])
+        apply(redo: replay)
+        return true
+    }
+
+    private func note(_ made: [Decided]) {
+        write(made.map { Line(decision: $0) })
+        for decided in made { keep(decided) }
     }
 
     /// The proposals not decided yet, oldest first (`leave` ones included: they say what was looked at).
@@ -342,30 +422,54 @@ public actor ProposalStore {
     /// Every proposal with what became of it, oldest first.
     public func all() -> [(proposal: Proposal, decided: Decided?)] {
         refresh()
-        return proposals.map { ($0, decisions[$0.id]) }
+        return proposals.map { ($0, decision($0.id)) }
     }
 
     private func keep(_ new: [Proposal]) {
         for proposal in new where known.insert(proposal.id).inserted {
             proposals.append(proposal)
+            if let run = proposal.run { runs.insert(run) }
         }
     }
 
-    private func pendingNow() -> [Proposal] {
-        proposals.filter { decisions[$0.id] == nil }
+    private func keep(_ decided: Decided) {
+        decisions[decided.id, default: []].append(decided)
+        if let run = decided.run { runs.insert(run) }
     }
+
+    /// What counts as decided about a proposal now: its last decision that is not in an undone run.
+    private func decision(_ id: String) -> Decided? {
+        decisions[id]?.last { $0.run.map { !undone.contains($0) } ?? true }
+    }
+
+    private func pendingNow() -> [Proposal] {
+        proposals.filter { decision($0.id) == nil && !($0.run.map(undone.contains) ?? false) }
+    }
+
+    private func apply(undo replay: Replay) { undone.insert(replay.run) }
+    private func apply(redo replay: Replay) { undone.remove(replay.run) }
 
     /// True when the user turned down this item going to this place before (and it is still that item): declined
     /// it when filing, or left it unticked (the last mark) and it was never filed. A place is the same whatever the
     /// case it is written in.
     private func wasTurnedDown(_ proposal: Proposal) -> Bool {
-        proposals.contains { old in
-            let decision = decisions[old.id]?.decision
+        turnedDown(proposal) != nil
+    }
+
+    /// The decision by which the user turned this suggestion down before, or (left unticked, nothing decided) an
+    /// empty one; nil when it was not.
+    private func turnedDown(_ proposal: Proposal) -> Decided? {
+        for old in proposals {
+            let decided = decision(old.id)
+            let decision = decided?.decision
             let turnedDown = decision == .declined || (unticked.contains(old.id) && decision != .filed)
-            return turnedDown && old.id != proposal.id && old.item == proposal.item && old.action == proposal.action
+            if turnedDown && old.id != proposal.id && old.item == proposal.item && old.action == proposal.action
                 && old.to?.lowercased() == proposal.to?.lowercased() && old.name?.lowercased() == proposal.name?.lowercased()
-                && old.contents == proposal.contents && (old.identity == nil || old.identity == proposal.identity)
+                && old.contents == proposal.contents && (old.identity == nil || old.identity == proposal.identity) {
+                return decided ?? Decided(id: old.id, decision: .declined, time: old.made)
+            }
         }
+        return nil
     }
 
     /// A proposal made again after it was turned down: left where it is, saying what was suggested.
@@ -381,7 +485,13 @@ public actor ProposalStore {
     }
 
     private func apply(_ tick: Tick) {
-        if tick.ticked { unticked.remove(tick.id) } else { unticked.insert(tick.id) }
+        if tick.ticked {
+            unticked.remove(tick.id)
+            tickedByHand.insert(tick.id)
+        } else {
+            unticked.insert(tick.id)
+            tickedByHand.remove(tick.id)
+        }
     }
 
     // MARK: The file
@@ -412,7 +522,9 @@ public actor ProposalStore {
         for raw in whole.split(separator: 0x0A, omittingEmptySubsequences: true) {
             guard let line = try? decoder.decode(Line.self, from: Data(raw)) else { continue }
             if let proposal = line.proposal { keep([proposal]) }
-            if let decided = line.decision { decisions[decided.id] = decided }
+            if let decided = line.decision { keep(decided) }
+            if let replay = line.undo { apply(undo: replay) }
+            if let replay = line.redo { apply(redo: replay) }
             if let tick = line.tick { apply(tick) }
             if let choice = line.choice { chosen[choice.id] = choice }
         }
