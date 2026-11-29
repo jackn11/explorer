@@ -276,8 +276,11 @@ import Testing
         return (home, records, try #require(records.asking), runs)
     }
 
+    /// Waits for what the page or the run does on its own time. The limit is only there so that a wait for
+    /// something that never comes ends: beside the other tests, with every core taken, a reading of the records
+    /// that takes a moment alone has taken more than five seconds.
     private func until(_ condition: () -> Bool) async -> Bool {
-        let end = Date().addingTimeInterval(5)
+        let end = Date().addingTimeInterval(60)
         while !condition() && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
         return condition()
     }
