@@ -252,6 +252,38 @@ extension UITests {
             page.fileTicked(nil)
             await page.working?.value
             try await take("filing-7-folders-filed")
+
+            // What needs no button is said at the end of the line under the switch, below Suggest Places.
+            page.showBannerMessage("No loose files in Downloads or on the Desktop.")
+            try await take("filing-8-note")
+            window.setContentSize(NSSize(width: 700, height: 670))
+            try await take("filing-8-note-narrow")
+            window.setContentSize(NSSize(width: 1100, height: 670))
+
+            // More than a page: whole groups up to twenty, how many wait after them, and the next page once filed.
+            var many: [Proposal] = []
+            for (folder, count, stem, why) in [("Bills", 7, "Phone bill", "A household bill"), ("Recipes", 9, "Recipe card", "A recipe"),
+                                               ("Garden", 8, "Seed packet", "Notes on the garden"), ("Photos", 4, "IMG_31", "A photo")] {
+                for number in 1...count {
+                    let url = downloads.appendingPathComponent("\(stem) \(number).pdf")
+                    try "\(stem) \(number)".write(to: url, atomically: true, encoding: .utf8)
+                    many.append(Proposal(by: "Assistant", item: url, action: .move, to: documents.appendingPathComponent(folder), reason: why))
+                }
+            }
+            await records.proposals.add(many)
+            page.showBannerMessage("")
+            page.reload()
+            await page.loading?.value
+            try await take("filing-9-pages")
+            page.fileTicked(nil)
+            await page.working?.value
+            try await take("filing-9b-next-page")
+            // The note beside the line's own words, in a narrow window: the words give way before the note.
+            page.showBannerMessage("No loose files in Downloads or on the Desktop.")
+            window.setContentSize(NSSize(width: 820, height: 670))
+            try await take("filing-9c-note-beside-the-line")
+            window.setContentSize(NSSize(width: 700, height: 670))
+            try await take("filing-9d-note-beside-the-line-narrow")
         }
     }
 

@@ -64,12 +64,16 @@ extension UITests {
             // No dots: nothing more is asked before the run.
             #expect(page.suggestButton.title == "Suggest Places")
 
-            // What the banner said before goes as the run starts.
-            page.showBannerMessage("Filed 2 items.")
-            #expect(!page.banner.isHidden)
+            // What was said before goes as the run starts: a line with a button is in the banner, one without is
+            // the note at the end of the line under the switch.
+            page.showBannerMessage("Filed 2 items.", action: .showRecord)
+            #expect(!page.banner.isHidden && page.noteLabel.stringValue.isEmpty)
+            page.showBannerMessage("Only files and folders can be dropped here.")
+            #expect(page.banner.isHidden && page.noteLabel.stringValue == "Only files and folders can be dropped here.")
             page.suggestClicked(nil)
             #expect(!page.progressBar.isHidden && !page.stopButton.isHidden && !page.suggestButton.isEnabled)
-            #expect(page.banner.isHidden && page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview)
+            #expect(page.banner.isHidden && page.noteLabel.stringValue.isEmpty)
+            #expect(page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview)
             await page.suggesting?.value
             #expect(model.asked >= 1)
             #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
@@ -204,7 +208,8 @@ extension UITests {
             // suggestions Explorer makes by itself can use it from now on.
             #expect(Array(asked.all.prefix(2)) == ["again", "read Own key"])
             #expect(page.suggesting == nil && model.asked == 0)
-            #expect(page.bannerLabel.stringValue == "No loose files in Downloads or on the Desktop." && !page.banner.isHidden)
+            // On the line under Suggest Places, not in a banner of its own.
+            #expect(page.noteLabel.stringValue == "No loose files in Downloads or on the Desktop." && page.banner.isHidden)
         }
 
         @Test func aPressThatWouldCostMoreThanADollarIsConfirmedFirst() async throws {
@@ -221,7 +226,7 @@ extension UITests {
             page.suggestClicked(nil)
             await page.suggesting?.value
             #expect(world.windows.asked.count == 1 && world.windows.asked[0].messageText.hasPrefix("This takes about "))
-            #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
+            #expect(model.asked == 0 && page.noteLabel.stringValue == "Nothing was asked.")
         }
 
         @Test func theRoundButtonOpensPaymentAndModelWhichHoldsWhatTheMenuDid() async throws {

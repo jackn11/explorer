@@ -9,7 +9,9 @@ import UniformTypeIdentifiers
 /// Two parts. **To Review**: the proposals waiting, grouped by where they would go (a folder, a folder that
 /// does not exist yet, the Trash), each with a tick, the item, where it is now, why, and who proposed it.
 /// "File N Items" files what is ticked as one step that Edit > Undo takes back; what is left unticked is
-/// declined and not proposed again; an item that moved or changed since it was proposed is never filed.
+/// declined and not proposed again; an item that moved or changed since it was proposed is never filed. The
+/// proposals come a page at a time (`pageSize`): whole groups, never one group split over two pages, and File
+/// decides the page shown, after which the next page is made from all that is waiting by then.
 /// **History**: the record, newest first by day, with where each item is now, and Put Back for the selected
 /// changes or for all that were made in the same go (Put Back All), which work after a restart too and are
 /// written down like any change.
@@ -56,6 +58,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private var rowHolds: [ObjectIdentifier: Bool] = [:]
     let searchField = NSSearchField()
     let infoLabel = NSTextField(labelWithString: "")
+    /// What the page has to say that needs no button ("No loose files in Downloads or on the Desktop."), at the
+    /// right-hand end of the line under the switch, below Suggest Places. What has a button (Undo, Show Record)
+    /// is said in the banner.
+    let noteLabel = NSTextField(labelWithString: "")
     let banner = NSView()
     let bannerLabel = NSTextField(labelWithString: "")
     let bannerUndo = NSButton(title: "Undo", target: nil, action: nil)
@@ -79,6 +85,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let stopButton = NSButton(title: "Stop", target: nil, action: nil)
     /// Keeps the line under the switch short enough for the progress bar and Stop beside it, while they show.
     private var progressRoom: NSLayoutConstraint?
+    /// Keeps the progress bar and Stop clear of the note, while they show (hidden, they would still take its room).
+    private var noteRoom: NSLayoutConstraint?
 
     // To Review.
     private(set) var proposals: [Proposal] = []
@@ -116,6 +124,15 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// folder all of whose files are being filed elsewhere goes to the Trash with the filing, emptied.
     private(set) var filesInside: [String: [String]?] = [:]
     private(set) var reviewRows: [ReviewRow] = []
+    /// How many suggestions a page of To Review holds, each loose file or folder counted once: with their
+    /// folders' headings, about what a window as tall as a laptop's screen shows. A group larger than that has
+    /// a page of its own.
+    static let pageSize = 20
+    /// The suggestions on the page shown (`composePage`): whole groups, kept until File has decided them.
+    private(set) var page: Set<String> = []
+    /// What holds the page's suggestions together (`pageKeys`): a suggestion with nothing to decide is shown
+    /// with them when it shares one.
+    private var pageKeySet: Set<String> = []
     /// Whether "Leave Where They Are" lists its files. Closed to begin with: nothing is asked about them (they
     /// stay where they are), so they are not what the page is opened for. A click on the heading opens it.
     private(set) var showsLeft = false
@@ -219,6 +236,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         infoLabel.textColor = .secondaryLabelColor
         infoLabel.lineBreakMode = .byTruncatingTail
         infoLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        noteLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        noteLabel.textColor = .labelColor
+        noteLabel.alignment = .right
+        noteLabel.lineBreakMode = .byTruncatingTail
+        // Where the line is too short for both, the counts give way first: the note is what was just said.
+        noteLabel.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(260), for: .horizontal)
+        noteLabel.setAccessibilityIdentifier("filingNote")
 
         // The line that says what a filing did, with its Undo.
         banner.wantsLayer = true
@@ -364,8 +388,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         for button in [putBackButton, putBackAllButton, suggestButton, optionsButton] {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
-        for view in [modeControl, actionRow, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll, messageLabel,
-                     bottomBar] as [NSView] {
+        for view in [modeControl, actionRow, infoLabel, noteLabel, progressBar, stopButton, banner, reviewScroll, historyScroll,
+                     messageLabel, bottomBar] as [NSView] {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -375,6 +399,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let room = stopButton.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16)
         room.priority = NSLayoutConstraint.Priority(480)
         progressRoom = room
+        // While they show, Stop keeps clear of a note at the line's end too.
+        let clearOfNote = stopButton.trailingAnchor.constraint(lessThanOrEqualTo: noteLabel.leadingAnchor, constant: -12)
+        clearOfNote.priority = NSLayoutConstraint.Priority(480)
+        noteRoom = clearOfNote
         let bannerShown = banner.heightAnchor.constraint(equalToConstant: 32)
         bannerShown.priority = .defaultLow
         NSLayoutConstraint.activate([
@@ -396,6 +424,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             infoLabel.topAnchor.constraint(equalTo: modeControl.bottomAnchor, constant: 8),
             infoLabel.leadingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: 2),
             infoLabel.trailingAnchor.constraint(lessThanOrEqualTo: safe.trailingAnchor, constant: -16),
+            // The note at the line's right-hand end, under the row's buttons; the line's own words keep clear of it.
+            noteLabel.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -16),
+            noteLabel.centerYAnchor.constraint(equalTo: infoLabel.centerYAnchor),
+            noteLabel.leadingAnchor.constraint(greaterThanOrEqualTo: infoLabel.trailingAnchor, constant: 16),
+            noteLabel.leadingAnchor.constraint(greaterThanOrEqualTo: safe.leadingAnchor, constant: 18),
             banner.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8),
             banner.leadingAnchor.constraint(equalTo: safe.leadingAnchor, constant: 12),
             banner.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
@@ -668,7 +701,91 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     func goesSomewhere(_ id: String) -> Bool { proposal(id).map { action(of: $0) != .leave } ?? false }
 
     /// True when File has something to do: a suggestion, still current, that has a place to go.
-    var canFileAnything: Bool { proposals.contains { isCurrent($0.id) && action(of: $0) != .leave } }
+    var canFileAnything: Bool { proposals.contains { isAsked($0) && page.contains($0.id) } }
+
+    /// True for a suggestion File decides: still current, and going somewhere.
+    func isAsked(_ proposal: Proposal) -> Bool { isCurrent(proposal.id) && action(of: proposal) != .leave }
+
+    // MARK: Pages
+
+    /// What holds suggestions together on one page: the place each goes (a folder, or the Trash), and the loose
+    /// folder it comes from (the items in a loose folder, and the folder itself).
+    func pageKeys(_ proposal: Proposal) -> [String] {
+        var keys = ["from:" + (proposal.inside.map { URL(fileURLWithPath: $0).standardized.path } ?? proposal.itemURL.standardized.path)]
+        switch action(of: proposal) {
+        case .move: if let folder = destination(of: proposal) { keys.append("to:" + folder.standardized.path) }
+        case .trash: keys.append("trash")
+        case .leave: break
+        }
+        return keys
+    }
+
+    /// The suggestions File decides, in groups that a page never splits: those going to the same place or coming
+    /// out of the same loose folder, and whatever is joined to them in turn. Each group in the order its first
+    /// suggestion came, and within a group in the order they came.
+    func pageGroups() -> [[String]] {
+        let asked = proposals.filter(isAsked)
+        var parent = Array(asked.indices)
+        // The first of a group is its root: what joins a group joins the one that came first.
+        func root(_ index: Int) -> Int {
+            var index = index
+            while parent[index] != index {
+                parent[index] = parent[parent[index]]
+                index = parent[index]
+            }
+            return index
+        }
+        var firstWith: [String: Int] = [:]
+        for (index, proposal) in asked.enumerated() {
+            for key in pageKeys(proposal) {
+                guard let other = firstWith[key] else {
+                    firstWith[key] = index
+                    continue
+                }
+                let (a, b) = (root(index), root(other))
+                if a != b { parent[max(a, b)] = min(a, b) }
+            }
+        }
+        var groups: [Int: [String]] = [:]
+        for index in asked.indices { groups[root(index), default: []].append(asked[index].id) }
+        return groups.keys.sorted().compactMap { groups[$0] }
+    }
+
+    /// Makes the page shown. What is on it stays until it is decided, with whatever has joined its groups since;
+    /// and while the page has room it takes whole groups in the order they came, so that suggestions arriving
+    /// during a run fill it, and the next page is made once File has decided this one. A group larger than a page
+    /// is a page by itself.
+    func composePage() {
+        var made = Set<String>()
+        var count = 0
+        var waiting: [[String]] = []
+        for group in pageGroups() {
+            if group.contains(where: page.contains) {
+                made.formUnion(group)
+                count += group.count
+            } else {
+                waiting.append(group)
+            }
+        }
+        for group in waiting where count == 0 || count + group.count <= Self.pageSize {
+            made.formUnion(group)
+            count += group.count
+        }
+        page = made
+        pageKeySet = Set(proposals.filter { made.contains($0.id) }.flatMap(pageKeys))
+    }
+
+    /// True for a suggestion this page shows: one of its groups; what stays where it is (every page lists that,
+    /// closed); and a suggestion whose item changed since, with the group it belongs to, or on any page while
+    /// nothing else waits.
+    func isOnPage(_ proposal: Proposal) -> Bool {
+        if page.contains(proposal.id) || action(of: proposal) == .leave { return true }
+        guard !isCurrent(proposal.id) else { return false }
+        return page.isEmpty || pageKeys(proposal).contains(where: pageKeySet.contains)
+    }
+
+    /// How many suggestions to decide wait for a later page.
+    var laterCount: Int { proposals.filter { isAsked($0) && !page.contains($0.id) }.count }
 
     func isCurrent(_ id: String) -> Bool { current[id] ?? false }
 
@@ -679,8 +796,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         // by a newer one for the same item), the choice goes with it.
         let waiting = Set(proposals.map(\.id))
         choices = choices.filter { waiting.contains($0.key) }
+        composePage()
         let words = searchField.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
+        // The page shown, narrowed by what the search field holds.
         let shown = proposals.filter { proposal in
+            guard isOnPage(proposal) else { return false }
             guard !words.isEmpty else { return true }
             let text = [proposal.itemURL.lastPathComponent, proposal.reason, proposal.to ?? "", proposal.by].joined(separator: " ").lowercased()
             return text.contains(words)
@@ -769,6 +889,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         progressBar.isHidden = !running
         stopButton.isHidden = !running
         progressRoom?.isActive = running
+        noteRoom?.isActive = running
         if running {
             infoLabel.stringValue = suggestingLine
         } else {
@@ -872,8 +993,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 let key = folder.standardized.path
                 return existing.contains(key) || FileChanges.exists(folder) ? nil : key
             })
-            let open = proposals.filter { action(of: $0) != .leave && isCurrent($0.id) }.count
+            let open = proposals.filter { isAsked($0) && page.contains($0.id) }.count
             var line = open == 0 ? "" : "\(chosen.count) of \(open) ticked"
+            // The next page comes once this one is filed.
+            let later = laterCount
+            if open > 0, later > 0 { line += " · \(later) more after these" }
             if !newFolders.isEmpty { line += " · \(newFolders.count) new folder\(newFolders.count == 1 ? "" : "s")" }
             let trashed = chosen.filter { action(of: $0) == .trash }.count
             if trashed > 0 { line += " · \(trashed) to the Trash" }
@@ -915,8 +1039,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             + (selected > 0 ? "\(selected) selected" : "Put Back still works after a restart")
     }
 
+    /// What File files: what is ticked on the page shown.
     func tickedProposals() -> [Proposal] {
-        proposals.filter { ticked.contains($0.id) && isCurrent($0.id) && action(of: $0) != .leave }
+        proposals.filter { ticked.contains($0.id) && isAsked($0) && page.contains($0.id) }
     }
 
     // MARK: Table data
@@ -1437,6 +1562,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             var line = trashedIDs.count == 1 ? "Moved 1 item to the Trash." : "Moved \(trashedIDs.count) items to the Trash."
             if let skipped = result.skipped.first { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(skipped.sentence)" }
             self.bannerLabel.stringValue = line
+            self.noteLabel.stringValue = ""
             for id in trashedIDs { self.choices[id] = nil }
             self.working = nil
             self.reload()
@@ -1464,6 +1590,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             choices[id] = choice
             if isCurrent(id), ticked.insert(id).inserted { ticking.append(id) }
         }
+        // What was given a place here is decided on this page (an item left where it was, too), with the group
+        // of the place it now goes to.
+        page.formUnion(ids)
         // The choice is written down, and so is a tick it made, like one made by hand (`setTicked`): both hold when
         // the page is shown again.
         let chose = ids.filter { proposal($0) != nil }
@@ -1483,12 +1612,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     // MARK: Filing
 
-    /// Files what is ticked as one step; declines what is left unticked; notes what changed since. With nothing
-    /// ticked (the button then says Done) nothing moves: every suggestion is declined, and the list is done with.
+    /// Files what is ticked on the page as one step; declines what is left unticked there; notes what changed
+    /// since. With nothing ticked (the button then says Done) nothing moves: every suggestion on the page is
+    /// declined, and the page is done with. The next page is made from what waits then.
     @objc func fileTicked(_ sender: Any?) {
         guard working == nil, let filing = services.filing else { return }
         let chosen = tickedProposals()
-        let declined = proposals.filter { action(of: $0) != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
+        // The page's unticked ones; those on later pages wait for theirs.
+        let declined = proposals.filter { isAsked($0) && page.contains($0.id) && !ticked.contains($0.id) }.map(\.id)
         let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
         let left = proposals.filter { action(of: $0) == .leave }.map(\.id)
         if chosen.isEmpty {
@@ -1541,6 +1672,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
             if !skipped.isEmpty { line += " \(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \(skipped[0].sentence)" }
             self.bannerLabel.stringValue = line
+            self.noteLabel.stringValue = ""
             self.working = nil
             self.choices = [:]
             self.reload()
@@ -1738,6 +1870,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             var line = result.filed.count == 1 ? "Put back 1 item." : "Put back \(result.filed.count) items."
             if !result.skipped.isEmpty { line += " \(result.skipped.count) left: \(result.skipped[0].sentence)" }
             self.bannerLabel.stringValue = line
+            self.noteLabel.stringValue = ""
             self.lastFiling = result.filed.isEmpty ? nil : (result.run, self.services.operations.undoManager.undoActionName)
             self.working = nil
             self.reload()

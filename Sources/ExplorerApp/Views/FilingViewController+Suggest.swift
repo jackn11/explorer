@@ -212,9 +212,14 @@ extension FilingViewController {
         (view.window?.windowController as? BrowserWindowController)?.open(.folder(file.deletingLastPathComponent()), selecting: [file])
     }
 
+    /// Says one line, in place of whatever was said before: in the banner when it comes with a button (Undo, Show
+    /// Record), otherwise as the note at the right-hand end of the line under the switch.
     func showBannerMessage(_ text: String, action: BannerAction = .none) {
+        let inBanner = action != .none
         bannerAction = action
-        bannerLabel.stringValue = text
+        bannerLabel.stringValue = inBanner ? text : ""
+        noteLabel.stringValue = inBanner ? "" : text
+        noteLabel.toolTip = noteLabel.stringValue.isEmpty ? nil : noteLabel.stringValue
         renderBanner()
     }
 

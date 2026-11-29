@@ -455,8 +455,106 @@ extension UITests {
             let decided = await records.proposals.all().compactMap { $0.decided?.decision }
             #expect(decided.filter { $0 == .declined }.count == 2 && decided.count == 3)
             #expect(page.proposals.isEmpty && page.bottomBar.isHidden)
-            #expect(page.bannerLabel.stringValue == "Left 2 items where they are." && !page.banner.isHidden)
+            // Said on the line under Suggest Places: it needs no button.
+            #expect(page.noteLabel.stringValue == "Left 2 items where they are." && page.banner.isHidden)
             #expect(world.operations.undoManager.canUndo == false)
+        }
+
+        /// The groups of To Review on the page shown: each folder's name (or "Trash") and how many it holds.
+        private func pageGroups(_ page: FilingViewController) -> [String] {
+            page.reviewRows.compactMap { row -> String? in
+                guard case .group(let group) = row else { return nil }
+                switch group.kind {
+                case .move(let folder): return "\(folder.lastPathComponent) \(group.ids.count)"
+                case .trash: return "Trash \(group.ids.count)"
+                case .leave: return "Leave \(group.ids.count)"
+                }
+            }
+        }
+
+        /// Suggestions come a page at a time: whole groups, in the order their first suggestion came, up to twenty
+        /// a page (a smaller group that fits is taken past one that does not). File files and declines only what is
+        /// on the page; what waits for a later page is untouched, and comes next.
+        @Test func aPageHoldsWholeGroupsUpToTwentyAndFileDecidesOnlyThatPage() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let documents = scratch.url.appendingPathComponent("Documents")
+            let bills = documents.appendingPathComponent("Bills")
+            let taxes = documents.appendingPathComponent("Taxes")
+            let garden = documents.appendingPathComponent("Garden")
+            // Arriving mixed: twelve for Bills, nine for Taxes, four for Garden.
+            var made: [Proposal] = []
+            for number in 1...12 {
+                made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+                if number <= 9 {
+                    made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/tax \(number).pdf"), action: .move, to: taxes, reason: "a tax form"))
+                }
+                if number <= 4 {
+                    made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/seed \(number).pdf"), action: .move, to: garden, reason: "seeds"))
+                }
+            }
+            await records.proposals.add(made)
+            await show(page)
+            // Bills came first (12); Taxes (9) would make 21, so it waits; Garden (4) fits.
+            #expect(pageGroups(page) == ["Bills 12", "Garden 4"])
+            #expect(page.footLabel.stringValue.hasPrefix("16 of 16 ticked · 9 more after these"))
+            #expect(page.fileButton.title == "File 16 Items")
+            // The tab counts everything waiting, not only this page.
+            #expect(page.modeControl.label(forSegment: 0) == "To Review  25")
+
+            // One bill unticked: the page's fifteen are filed, that bill is declined, the tax forms still wait.
+            let bill = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "bill 1.pdf" })
+            page.setTicked([bill.id], false)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: bills).count == 11 && names(in: garden).count == 4 && !FileManager.default.fileExists(atPath: taxes.path))
+            let pending = await records.proposals.pending()
+            #expect(pending.count == 9 && pending.allSatisfy { $0.toURL?.lastPathComponent == "Taxes" })
+            let decided = await records.proposals.all().first { $0.proposal.id == bill.id }?.decided?.decision
+            #expect(decided == .declined)
+            // The next page: the tax forms, nothing after them.
+            #expect(pageGroups(page) == ["Taxes 9"])
+            #expect(page.footLabel.stringValue.hasPrefix("9 of 9 ticked") && !page.footLabel.stringValue.contains("more after"))
+            #expect(page.fileButton.title == "File 9 Items")
+        }
+
+        /// What comes out of one loose folder is on one page, with every group its items go to, and so is a group
+        /// larger than a page. Suggestions that arrive while a page is shown join its groups and fill its room, but
+        /// never take a row away from it; what does not fit waits.
+        @Test func groupsAreNeverSplitAndArrivalsFillThePageWithoutTakingRowsAway() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let documents = scratch.url.appendingPathComponent("Documents")
+            let bills = documents.appendingPathComponent("Bills")
+            let travel = documents.appendingPathComponent("Travel")
+            let garden = documents.appendingPathComponent("Garden")
+            // A trip's folder, split up: its map to Travel, its receipt to Bills. A bill of its own goes to Bills too.
+            let trip = try scratch.makeFolder("Downloads/Lisbon trip")
+            var map = Proposal(by: "test", item: scratch.makeFile("Downloads/Lisbon trip/Map.pdf"), action: .move, to: travel, reason: "a map")
+            map.inside = trip.standardized.path
+            let loose = Proposal(by: "test", item: scratch.makeFile("Downloads/water bill.pdf"), action: .move, to: bills, reason: "a bill")
+            var receipt = Proposal(by: "test", item: scratch.makeFile("Downloads/Lisbon trip/Receipt.pdf"), action: .move, to: bills, reason: "a receipt")
+            receipt.inside = trip.standardized.path
+            await records.proposals.add([map, loose])
+            await show(page)
+            #expect(pageGroups(page) == ["Bills 1", "Travel 1"])
+
+            // Arriving now: the trip's receipt (its folder is on the page), a big group for Garden that cannot fit,
+            // and Trash for one file, which can.
+            var arriving = [receipt]
+            for number in 1...25 {
+                arriving.append(Proposal(by: "test", item: scratch.makeFile("Downloads/seed \(number).pdf"), action: .move, to: garden, reason: "seeds"))
+            }
+            arriving.append(Proposal(by: "test", item: scratch.makeFile("Downloads/copy.pdf"), action: .trash, reason: "an exact copy"))
+            await records.proposals.add(arriving)
+            page.reload()
+            await page.loading?.value
+            #expect(pageGroups(page) == ["Bills 2", "Travel 1", "Trash 1"])
+            #expect(page.footLabel.stringValue.hasPrefix("4 of 4 ticked · 25 more after these"))
+
+            // Filed, the next page is the whole Garden group, though it is more than a page holds.
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(pageGroups(page) == ["Garden 25"])
+            #expect(page.fileButton.title == "File 25 Items")
         }
 
         @Test func withoutAKeyNothingIsAsked() async throws {
@@ -470,7 +568,7 @@ extension UITests {
             page.loadViewIfNeeded()
             page.startSuggesting()
             #expect(page.suggesting == nil && model.asked == 0)
-            #expect(page.bannerLabel.stringValue == "Suggest Places needs credit or a key first." && !page.banner.isHidden)
+            #expect(page.noteLabel.stringValue == "Suggest Places needs credit or a key first." && page.banner.isHidden)
         }
 
         /// Answers only once it is let go, so that a test can do things while a run is under way.
@@ -1332,7 +1430,7 @@ extension UITests {
             page.startSuggesting()
             await page.suggesting?.value
             #expect(world.windows.asked.last?.messageText == "This takes about 7 requests: roughly $1.56")
-            #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
+            #expect(model.asked == 0 && page.noteLabel.stringValue == "Nothing was asked.")
             // Go ahead: it asks (and, getting no answers, asks once more).
             world.windows.answers = [.alertFirstButtonReturn]
             page.startSuggesting()
