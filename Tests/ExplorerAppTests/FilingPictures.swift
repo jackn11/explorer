@@ -11,12 +11,18 @@ extension UITests {
     ///
     /// Runs only when the pictures folder is named `filing-pictures`. The made-up files are written to
     /// `/Users/Shared/Explorer Demo` and taken away afterwards; the test refuses to run if that folder is there.
+    ///
+    /// The README's picture of the page is taken here too, when the README's pictures are (the folder named
+    /// `readme-pictures`, `scripts/readme-pictures.sh`): To Review alone, as `6-filing`, in a window of the size
+    /// of the README's other pictures.
     @Suite(.serialized) struct FilingPictures {
         nonisolated static var requested: Bool {
             (ProcessInfo.processInfo.environment["EXPLORER_SNAPSHOT_DIR"] ?? "").hasSuffix("filing-pictures")
         }
 
-        @Test(.enabled(if: HiddenWindows.picturesPossible && FilingPictures.requested))
+        nonisolated static var forReadme: Bool { ReadmePictures.requested }
+
+        @Test(.enabled(if: HiddenWindows.picturesPossible && (FilingPictures.requested || FilingPictures.forReadme)))
         func picturesOfTheFilingPage() async throws {
             let fm = FileManager.default
             let root = ReadmePictures.root
@@ -78,7 +84,7 @@ extension UITests {
             let controller = BrowserWindowController(services: world.services, location: .filing, places: SystemPlaces(home: root))
             let window = try #require(controller.window as? ExplorerWindow)
             window.appearance = NSAppearance(named: .aqua)
-            window.setContentSize(NSSize(width: 1100, height: 670))
+            window.setContentSize(NSSize(width: Self.forReadme ? 1000 : 1100, height: 670))
             try HiddenWindows.show(window, .belowDesktop)
             window.drawAsFocusedWindow()
             let page = try #require(controller.content as? FilingViewController)
@@ -100,6 +106,10 @@ extension UITests {
             // To Review: the concert tickets unticked, as the user would before filing.
             let tickets = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "Concert Tickets.pdf" })
             page.setTicked([tickets.id], false)
+            if Self.forReadme {
+                try await take("6-filing")
+                return
+            }
             try await take("filing-1-review")
 
             // Filed: the banner with Undo, and what is left to review.
