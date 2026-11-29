@@ -127,6 +127,57 @@ import Testing
         #expect(model.asked.isEmpty && other.asked.isEmpty)
     }
 
+    /// What a test lets the Keychain give without asking, and how often it was asked the way that may show its dialog.
+    nonisolated final class Keychain: @unchecked Sendable {
+        private let lock = NSLock()
+        private var quiet: String?
+        private var loud = 0
+        init(quiet: String?) { self.quiet = quiet }
+        var givenQuietly: String? {
+            get { lock.lock(); defer { lock.unlock() }; return quiet }
+            set { lock.lock(); quiet = newValue; lock.unlock() }
+        }
+        var askedAloud: Int { lock.lock(); defer { lock.unlock() }; return loud }
+        func askAloud() -> String? { lock.lock(); loud += 1; lock.unlock(); return "sk-test" }
+    }
+
+    @Test func aLookNobodyAskedForNeverBringsTheKeychainsDialogUp() async throws {
+        let home = try Home()
+        // The key is kept, and the Keychain would have to ask before giving it (another build saved it).
+        let keychain = Keychain(quiet: nil)
+        var setup = FilingSetup.inMemory(key: "sk-test", automatic: true)
+        setup.secret = { _ in keychain.askAloud() }
+        setup.quietSecret = { _ in keychain.givenQuietly }
+        setup.has = { $0 == .ownKey }
+        let model = Model()
+        var records = FilingRecords.inMemory()
+        records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: setup, model: { _ in model })
+        let autopilot = FilingAutopilot(filing: records, asking: records.asking!, askedFile: nil)
+        let money = records.asking!.money
+        // Nothing is asked, of the model or of the Keychain, however long the new files wait; the page says why.
+        #expect(await autopilot.check(now: home.start) == nil)
+        #expect(await autopilot.check(now: home.start + 40 * minute) == nil)
+        #expect(model.asked.isEmpty && keychain.askedAloud == 0)
+        #expect(money.note == FilingAutopilot.waitingForTheKey)
+        #expect(money.note == "Automatic suggestions are waiting: press Suggest Places… once to let Explorer read its key.")
+        // The person pressed Suggest Places and let Explorer in: from then on the key is had quietly, the note
+        // goes, and what gathered is asked about.
+        keychain.givenQuietly = "sk-test"
+        #expect(await autopilot.check(now: home.start + 41 * minute) == nil)
+        #expect(money.note == nil)
+        let run = try #require(await autopilot.check(now: home.start + 52 * minute))
+        #expect(model.asked.count == 1 && run.automatic == true && keychain.askedAloud == 0)
+
+        // With no key kept at all there is nothing to wait for and nothing to say.
+        var none = FilingSetup.inMemory(key: nil, automatic: true)
+        none.secret = { _ in keychain.askAloud() }
+        var others = FilingRecords.inMemory()
+        others.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: none, model: { _ in model })
+        let idle = FilingAutopilot(filing: others, asking: others.asking!, askedFile: nil)
+        #expect(await idle.check(now: home.start + 60 * minute) == nil)
+        #expect(others.asking!.money.note == nil && keychain.askedAloud == 0)
+    }
+
     @Test func aFailurePausesTheAskingForHalfAnHour() async throws {
         let home = try Home()
         let (autopilot, model, _) = setUp(home)
