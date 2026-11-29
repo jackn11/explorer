@@ -123,6 +123,20 @@ extension UITests {
             #expect(cut.minX == atTheEdge.minX && cut.minY == atTheEdge.minY && cut.height == atTheEdge.height)
             #expect(cut.maxX < size.width && cut.width >= 2, "left of the edge rect: \(cut)")
             #expect(try takenForResizing(cut, in: window).isEmpty)
+            // One that runs past the edge (a divider sticking out of the window by a point or two) loses the strip
+            // all the same.
+            for out in [0.25, 1, 2, 3, 5] as [CGFloat] {
+                let across = NSRect(x: size.width - 6 + out, y: 200, width: 6, height: 100)
+                let answer = content.clearOfTheWindowsEdges(content.convert(across, from: nil))
+                // (Where all of it that is in the window is strip, nothing is left.)
+                guard !answer.isEmpty else {
+                    #expect(size.width - across.minX <= 4, "sticking out by \(out): nothing kept of \(across)")
+                    continue
+                }
+                let kept = content.convert(answer, to: nil)
+                #expect(try takenForResizing(kept, in: window).isEmpty, "sticking out by \(out): \(kept)")
+                #expect(kept.minX == across.minX && kept.maxX < size.width, "sticking out by \(out): \(kept)")
+            }
             // Out of the window altogether (scrolled out of sight): as it was.
             let outside = NSRect(x: -400, y: 200, width: 6, height: 100)
             #expect(content.convert(content.clearOfTheWindowsEdges(content.convert(outside, from: nil)), to: nil) == outside)

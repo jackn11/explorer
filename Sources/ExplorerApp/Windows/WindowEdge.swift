@@ -15,8 +15,12 @@ extension NSView {
     /// the middle of that side is such a point.
     func clearOfTheWindowsEdges(_ rect: NSRect) -> NSRect {
         guard let frameView = window?.contentView?.superview else { return rect }
-        // (What lies outside the window, scrolled out of sight, is left as it is: no point there is the frame's.)
-        var clear = convert(rect, to: nil)
+        // Only what lies in the window can be in the strip. A rect that runs past the window's edge (a divider that
+        // sticks out by a point or two, a column border on the edge itself) is looked at where it is in the window:
+        // taken whole, its outermost points lie outside, where nothing is the frame's, and nothing was cut.
+        // (What lies outside altogether, scrolled out of sight, is left as it is.)
+        var clear = convert(rect, to: nil).intersection(frameView.bounds)
+        guard !clear.isEmpty else { return rect }
         // (The frame view is the window's topmost view, so its points are the window's.)
         func taken(_ point: NSPoint) -> Bool { frameView.hitTest(point) === frameView }
         let step: CGFloat = 0.5
