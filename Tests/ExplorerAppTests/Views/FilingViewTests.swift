@@ -50,9 +50,14 @@ extension UITests {
             return (group, buttons(view).filter { !$0.isHidden })
         }
 
-        /// The group heading's trash button, and its Change Folder….
-        private func trashButton(_ buttons: [NSButton]) throws -> NSButton {
-            try #require(buttons.first { $0.toolTip == "Move to Trash" })
+        /// The trash button at the right end of the row of the suggestion for the file with this name; nil when
+        /// the row shows none.
+        private func trashButton(_ page: FilingViewController, file name: String) throws -> NSButton? {
+            let row = try row(of: page, file: name)
+            let column = try #require(page.reviewTable.tableColumns.last)
+            #expect(column.identifier.rawValue == "trash")
+            let cell = try #require(page.tableView(page.reviewTable, viewFor: column, row: row))
+            return cell.subviews.compactMap { $0 as? NSButton }.first { $0.toolTip == "Move to Trash" }
         }
 
         private func changeFolderButton(_ buttons: [NSButton]) throws -> NSButton {
@@ -884,11 +889,15 @@ extension UITests {
             await show(page)
             // Nothing can be filed yet: no box and no bar at the foot.
             #expect(page.tickedProposals().isEmpty && page.bottomBar.isHidden && page.fileButton.isHidden)
-            // The heading: its triangle, then, to the right of its count, Change Folder… and the trash button.
+            // The heading: its triangle, then, to the right of its count, Change Folder…. The Trash is chosen file
+            // by file: each row, once listed, ends in its own trash button.
             let left = try heading(page) { $0 == .leave }
-            #expect(left.buttons.count == 3)
-            #expect(left.buttons[1].title == "Change Folder…" && left.buttons[2].toolTip == "Move to Trash")
-            #expect(left.buttons[2].accessibilityLabel() == "Move to Trash" && left.buttons[2].title.isEmpty)
+            #expect(left.buttons.count == 2)
+            #expect(left.buttons[1].title == "Change Folder…")
+            page.setShowsLeft(true)
+            let rowButton = try #require(try trashButton(page, file: "scan.pdf"))
+            #expect(rowButton.accessibilityLabel() == "Move to Trash" && rowButton.title.isEmpty)
+            page.setShowsLeft(false)
 
             // Change Folder…: the whole group goes to the folder chosen, ticked, and the bar is back.
             world.windows.chosenFolders = [[bills]]
@@ -924,12 +933,18 @@ extension UITests {
             await page.working?.value
             #expect(names(in: downloads) == ["scan.pdf", "Setup.dmg"])
 
-            // Suggested again to stay; the trash button sends the group to the Trash group instead, ticked.
+            // Suggested again to stay; each file's trash button sends it to the Trash group instead, ticked. (The
+            // heading has Change Folder… only: the Trash is chosen file by file.)
             page.setMode(.review)
             await records.proposals.add(leaveBoth())
             page.reload()
             await page.loading?.value
-            try trashButton(try heading(page) { $0 == .leave }.buttons).performClick(nil)
+            page.setShowsLeft(true)
+            #expect(try heading(page) { $0 == .leave }.buttons.map(\.title).contains("Change Folder…"))
+            #expect(try heading(page) { $0 == .leave }.buttons.allSatisfy { $0.toolTip != "Move to Trash" })
+            try #require(try trashButton(page, file: "scan.pdf")).performClick(nil)
+            #expect(try heading(page) { $0 == .trash }.group.ids.count == 1)
+            try #require(try trashButton(page, file: "Setup.dmg")).performClick(nil)
             #expect(try heading(page) { $0 == .trash }.group.ids.count == 2)
             #expect(page.footLabel.stringValue == "2 of 2 ticked · 2 to the Trash")
             // Nothing goes to the Trash before File.
@@ -1150,10 +1165,10 @@ extension UITests {
             #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
         }
 
-        /// A folder's heading has the trash button to the right of Change Folder…: the whole group goes to the
-        /// Trash group, ticked, without the flag a suggestion carried (the user chose), and what it filed is put
-        /// back from History like any change.
-        @Test func aGroupSuggestedForAFolderCanBeSentToTheTrashInstead() async throws {
+        /// Every file's row ends in a trash button, at the page's right edge: that file goes to the Trash group,
+        /// ticked, without the flag a suggestion carried (the user chose), and what it filed is put back from
+        /// History like any change. A folder's heading has Change Folder… and no trash button.
+        @Test func aFileSuggestedForAFolderCanBeSentToTheTrashInstead() async throws {
             let (world, page, scratch, records) = try setUp()
             let downloads = scratch.url.appendingPathComponent("Downloads")
             let bills = scratch.url.appendingPathComponent("Documents/Bills")
@@ -1166,13 +1181,19 @@ extension UITests {
             await show(page)
             #expect(page.ticked == [plain.id])
             let toBills = try heading(page) { $0 == .move(bills) }
-            #expect(toBills.buttons.count == 3 && toBills.buttons[1].title == "Change Folder…")
-            #expect(try trashButton(toBills.buttons) === toBills.buttons.last)
-            try trashButton(toBills.buttons).performClick(nil)
+            #expect(toBills.buttons.count == 2 && toBills.buttons[1].title == "Change Folder…")
+            // The trash column is the last one, so the buttons sit at the right end of the rows.
+            #expect(page.reviewTable.tableColumns.last?.identifier.rawValue == "trash")
+            try #require(try trashButton(page, file: "old bill.pdf")).performClick(nil)
+            // One file went; the other is still for Bills, with its own button.
+            #expect(try heading(page) { $0 == .trash }.group.ids == [plain.id])
+            #expect(try heading(page) { $0 == .move(bills) }.group.ids == [flagged.id])
+            try #require(try trashButton(page, file: "older bill.pdf")).performClick(nil)
             let toTrash = try heading(page) { $0 == .trash }
             #expect(toTrash.group.ids.count == 2)
-            // The Trash group's own heading has neither button: it is already the Trash.
+            // The Trash group's own heading has no button, and its rows no trash button: they are for the Trash already.
             #expect(toTrash.buttons.count == 1)
+            #expect(try trashButton(page, file: "old bill.pdf") == nil)
             #expect(page.proposal(flagged.id).map { page.flag(of: $0) } == .some(nil))
             #expect(page.tickedProposals().count == 2 && page.footLabel.stringValue == "2 of 2 ticked · 2 to the Trash")
             page.fileTicked(nil)
@@ -1233,7 +1254,7 @@ extension UITests {
                 return Dictionary(uniqueKeysWithValues: table.tableColumns.map { ($0.identifier.rawValue, $0.width) })
             }
             let lists: [(NSTableView, FilingViewController.Mode, [String])] = [
-                (page.reviewTable, .review, ["tick", "from"]),
+                (page.reviewTable, .review, ["tick", "from", "trash"]),
                 (page.historyTable, .history, ["what", "from", "to", "now", "time"]),
             ]
             for (table, mode, fixed) in lists {
