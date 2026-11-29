@@ -494,12 +494,15 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         case trash
         /// A tag's row: the files get the tag, as in Finder.
         case tag(String)
+        /// The Filing row: where the files belong is asked about, as for files dropped on the Filing page.
+        case filing
     }
 
     private func dropPlace(item: Any?, childIndex index: Int) -> DropPlace? {
         guard index == NSOutlineViewDropOnItemIndex, let row = (item as? SidebarNode)?.item else { return nil }
         if case .trash = row.kind { return .trash }
         if case .tag(let name, _) = row.kind { return .tag(name) }
+        if row.kind == .filing { return .filing }
         switch row.kind {
         case .folder, .volume, .home, .iCloudDrive:
             return Self.fileURL(of: row, destinations: destinations).map { .folder($0) }
@@ -528,6 +531,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             return drops.canTrash(info) ? .move : []
         case .tag:
             // The files stay where they are and get the tag: no badge on the pointer.
+            return FileDrops.urls(in: info).isEmpty ? [] : .generic
+        case .filing:
+            // Only while nothing is being asked (by the user or by Explorer itself): a drop then would be
+            // dropped silently, so the files slide back instead.
+            guard let asking = services.filing?.asking, !asking.gate.isTaken else { return [] }
             return FileDrops.urls(in: info).isEmpty ? [] : .generic
         case nil:
             return []
@@ -566,6 +574,10 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         case .tag(let name):
             guard !urls.isEmpty else { return false }
             delegate?.sidebar(self, tag: urls, with: name)
+            return true
+        case .filing:
+            guard !urls.isEmpty, let asking = services.filing?.asking, !asking.gate.isTaken else { return false }
+            delegate?.sidebar(self, suggestPlacesFor: urls)
             return true
         case nil:
             return false

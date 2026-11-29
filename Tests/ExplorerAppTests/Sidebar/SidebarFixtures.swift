@@ -88,6 +88,8 @@ final class SidebarSpy: SidebarComponentDelegate {
 
     private(set) var tagged: [(urls: [URL], tag: String)] = []
     func sidebar(_ sidebar: any SidebarComponent, tag urls: [URL], with name: String) { tagged.append((urls, name)) }
+    private(set) var askedAbout: [[URL]] = []
+    func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL]) { askedAbout.append(urls) }
 }
 
 /// A throwaway folder named `explorer-tests-<uuid>` under the temporary directory, removed when the test

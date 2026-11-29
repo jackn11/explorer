@@ -462,6 +462,35 @@ extension UITests {
             #expect(rig.sidebar.outlineView(rig.outline, validateDrop: empty, proposedItem: red, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
         }
 
+        /// Files dropped on the Filing row are asked about, as on the Filing page; not while something is
+        /// being asked already, and not a drag without files.
+        @Test func filesDroppedOnTheFilingRowAreAskedAbout() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            var records = FilingRecords.inMemory()
+            records.asking = FilingAsking(home: Fixture.home, reading: .bytes, runs: FilingRunStore(),
+                                          setup: .inMemory(key: "sk-test", automatic: false),
+                                          model: { _ in FilingAutopilotTests.Model() })
+            world.services.useFiling(records)
+            let rig = try makeRig(world: world)
+            let filing = try #require(rig.node("Filing"))
+            let file = URL(fileURLWithPath: "/fixtures/a/seed catalogue.pdf")
+            let drag = FakeDraggingInfo(files: [file], sequence: 1)
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: drag, proposedItem: filing, proposedChildIndex: NSOutlineViewDropOnItemIndex) == .generic)
+            #expect(rig.sidebar.outlineView(rig.outline, acceptDrop: drag, item: filing, childIndex: NSOutlineViewDropOnItemIndex))
+            #expect(rig.spy.askedAbout == [[file]])
+            // A drag without files.
+            let empty = FakeDraggingInfo(files: [], sequence: 2)
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: empty, proposedItem: filing, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
+            // While a run is under way the drop is refused, so the files slide back.
+            let asking = try #require(records.asking)
+            #expect(asking.gate.take())
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: drag, proposedItem: filing, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
+            #expect(!rig.sidebar.outlineView(rig.outline, acceptDrop: drag, item: filing, childIndex: NSOutlineViewDropOnItemIndex))
+            asking.gate.release()
+            #expect(rig.spy.askedAbout == [[file]])
+        }
+
         // MARK: Changing the favourites (Finder's own list; a stand-in here)
 
         /// Adding a favourite changes Finder's own sidebar, so the user is asked once. "Cancel" changes

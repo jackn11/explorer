@@ -436,6 +436,14 @@ extension BrowserWindowController {
         changeTags(.add(name), of: urls)
     }
 
+    /// Files dropped on the sidebar's Filing row: the window shows the Filing page, which asks where they
+    /// belong as it does for files dropped on it.
+    public func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        open(.filing)
+        (content as? FilingViewController)?.suggest(for: urls)
+    }
+
     /// Files dropped on the sidebar's Trash.
     public func sidebar(_ sidebar: any SidebarComponent, trash urls: [URL]) {
         trashItems(urls)

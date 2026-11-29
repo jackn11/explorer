@@ -205,6 +205,8 @@ public protocol SidebarComponentDelegate: AnyObject {
     func sidebarEmptyTrash(_ sidebar: any SidebarComponent)
     /// Files were dropped on a tag's row: they get that tag.
     func sidebar(_ sidebar: any SidebarComponent, tag urls: [URL], with name: String)
+    /// Files were dropped on the Filing row: where they belong is asked about, on the Filing page.
+    func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL])
 }
 
 extension SidebarComponentDelegate {
@@ -213,6 +215,7 @@ extension SidebarComponentDelegate {
     public func sidebar(_ sidebar: any SidebarComponent, drop urls: [URL], into folder: URL, action: DropAction) {}
     public func sidebar(_ sidebar: any SidebarComponent, trash urls: [URL]) {}
     public func sidebarEmptyTrash(_ sidebar: any SidebarComponent) {}
+    public func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL]) {}
 }
 
 // MARK: Preview
