@@ -140,8 +140,11 @@ nonisolated final class TestTrash: Sendable {
 
     var names: Set<String> { Set((try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? []) }
 
+    /// The closure keeps this Trash, and so its folder, for as long as anything can still trash into it: a test
+    /// that does not keep its world would otherwise have the folder removed before the first file lands in it,
+    /// and left behind after.
     var trasher: FileOperations.Trasher {
-        { [folder] url in
+        { [self] url in
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
             let name = FileNames.firstFree(url.lastPathComponent, hasExtension: !url.hasDirectoryPath) {
                 FileManager.default.fileExists(atPath: folder.appendingPathComponent($0).path)
