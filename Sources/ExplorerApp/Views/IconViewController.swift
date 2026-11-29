@@ -1465,6 +1465,29 @@ final class FileCollectionView: NSCollectionView {
         super.keyDown(with: event)
     }
 
+    /// A click on an item in a window that is not the active one selects the item at once, as in Finder
+    /// (AppKit by itself only brings the window forward). A click on empty space only brings the window
+    /// forward: the selection stays as it was.
+    override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        firstClickAsked = event?.timestamp
+        guard let event else { return false }
+        return indexPathForItem(at: convert(event.locationInWindow, from: nil)) != nil
+    }
+
+    /// When the click AppKit last asked about was made (`acceptsFirstMouse`).
+    private var firstClickAsked: TimeInterval?
+
+    /// For the click that brings the window forward, the collection view answers for the pictures and names
+    /// of its items (`FileTables.viewAnswering`), until AppKit has put its question (`acceptsFirstMouse`).
+    /// From then on, and at every other time, this is AppKit's own answer: a collection view finds the item
+    /// under a point by this very method, also while it handles the click itself.
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        let event = NSApp.currentEvent
+        guard let event, event.timestamp != firstClickAsked else { return hit }
+        return FileTables.viewAnswering(for: hit, in: self, event: event, windowIsKey: window?.isKeyWindow ?? true)
+    }
+
     override func mouseDown(with event: NSEvent) {
         super.mouseDown(with: event)
         guard event.clickCount == 2, let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return }

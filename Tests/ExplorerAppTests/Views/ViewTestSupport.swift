@@ -13,7 +13,10 @@ import Testing
 /// it is, which is all a table asks. Nothing is activated and nothing takes the keyboard: the window sits
 /// outside every display like every other test window.
 final class KeyLookingWindow: ExplorerWindow {
-    override var isKeyWindow: Bool { true }
+    /// Set to false by the tests of a click on a window that is not the active one (`FirstClickTests`):
+    /// then the window answers as the app's windows do.
+    var looksKey = true
+    override var isKeyWindow: Bool { looksKey || super.isKeyWindow }
 }
 
 /// The content view of a test window. Key presses that nothing in the view under test took end here and

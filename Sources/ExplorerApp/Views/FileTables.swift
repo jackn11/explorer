@@ -171,12 +171,62 @@ public enum FileTables {
         return true
     }
 
+    /// Whether a click in a window that is not the active one acts at once, as in Finder: on a row it does
+    /// (the row is selected, or dragged, by the very click that brings the window forward); on empty space
+    /// it only brings the window forward, so that the selection stays as it was. (AppKit by itself lets
+    /// no table act on such a click: the first one only makes the window the active one.)
+    static func actsOnFirstClick(in table: NSTableView, event: NSEvent?) -> Bool {
+        guard let event else { return false }
+        return table.row(at: table.convert(event.locationInWindow, from: nil)) >= 0
+    }
+
+    /// The view that answers for a click, given the one it landed on (`hit`: what `hitTest` found inside
+    /// `container`, a file table or the icon view's collection view). AppKit asks the view under the pointer
+    /// whether it takes the click that brings its window forward (`acceptsFirstMouse`), and inside a row
+    /// that view is a label or a picture, which says no. So while such a click is the event being handled
+    /// (a press of the main button on this window, which is not the one with the keyboard), the container
+    /// stands in for the plain parts of its rows and is asked itself. A button and text that is being typed
+    /// into keep their own clicks, and at every other time the view found is the one returned.
+    static func viewAnswering(for hit: NSView?, in container: NSView, event: NSEvent?, windowIsKey: Bool) -> NSView? {
+        guard let hit, hit !== container, !windowIsKey, let event, event.type == .leftMouseDown,
+              let window = container.window, event.windowNumber == window.windowNumber,
+              !takesClicksItself(hit) else { return hit }
+        return container
+    }
+
+    /// Lets AppKit's table deal with a click (`handle`). The click that brought the window forward reaches
+    /// the table before the window has become the key window, and a table ignores a plain click in a window
+    /// that is not: while such a click is dealt with, the window says that it is the key window
+    /// (`ExplorerWindow.isTakingFirstClick`), so the click selects, extends or drags as any other does.
+    static func handOver(firstClick: Bool, in window: NSWindow?, _ handle: () -> Void) {
+        guard firstClick, let window = window as? ExplorerWindow else { return handle() }
+        window.isTakingFirstClick = true
+        defer { window.isTakingFirstClick = false }
+        handle()
+    }
+
+    /// A button, or text that is being typed into: what handles a click by itself.
+    static func takesClicksItself(_ view: NSView) -> Bool {
+        if view is NSButton || view is NSText { return true }
+        if let field = view as? NSTextField { return field.isEditable || field.currentEditor() != nil }
+        return false
+    }
+
+    /// Whether a mouse-down is one that may end in a rename: a click on the name of the one selected row
+    /// (`isClickOnSelectedName`) in a table that renames by clicking, and never the click that brought the
+    /// window forward.
+    static func mayStartRename(in table: any FileTable, event: NSEvent, nameColumn: Int, broughtWindowForward: Bool) -> Bool {
+        !broughtWindowForward && table.renameOnClick != nil && isClickOnSelectedName(table, event: event, nameColumn: nameColumn)
+    }
+
     /// What both kinds of file table do with a mouse-down besides AppKit's own handling: a click on the
     /// selected row's name is remembered, and when the button came up again without a drag the rename is
-    /// scheduled; any other click ends a wait that was under way.
-    static func trackClick(in table: any FileTable, event: NSEvent, nameColumn: Int, slowClick: SlowClickRename, handle: () -> Void) {
+    /// scheduled; any other click ends a wait that was under way. `broughtWindowForward` is true for the
+    /// click that made the window the active one: it selects, and never starts a rename.
+    static func trackClick(in table: any FileTable, event: NSEvent, nameColumn: Int, slowClick: SlowClickRename,
+                           broughtWindowForward: Bool = false, handle: () -> Void) {
         slowClick.cancel()
-        let onName = table.renameOnClick != nil && isClickOnSelectedName(table, event: event, nameColumn: nameColumn)
+        let onName = mayStartRename(in: table, event: event, nameColumn: nameColumn, broughtWindowForward: broughtWindowForward)
         let selectedBefore = table.selectedRowIndexes
         handle()
         // AppKit followed the press to its end: a release means a click, anything else a drag.
@@ -207,6 +257,10 @@ public final class FileTableView: NSTableView, FileTable {
     public private(set) var mouseDownEvent: NSEvent?
     public var renameOnClick: (() -> Void)?
     let slowClick = SlowClickRename()
+    /// When the click that brought the window forward was made, if this table took it (`acceptsFirstMouse`).
+    private var firstClickTime: TimeInterval?
+    /// When the click AppKit last asked about was made (`acceptsFirstMouse`), taken or not.
+    private var firstClickAsked: TimeInterval?
 
     public override func keyDown(with event: NSEvent) {
         slowClick.cancel()
@@ -215,11 +269,36 @@ public final class FileTableView: NSTableView, FileTable {
         super.keyDown(with: event)
     }
 
+    /// A click on a row in a window that is not the active one selects the row at once, as in Finder.
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        firstClickAsked = event?.timestamp
+        let acts = FileTables.actsOnFirstClick(in: self, event: event)
+        firstClickTime = acts ? event?.timestamp : nil
+        return acts
+    }
+
+    /// For the click that brings the window forward, the table answers for the labels and pictures in its
+    /// rows (`FileTables.viewAnswering`), until AppKit has put its question (`acceptsFirstMouse`): from
+    /// then on, and at every other time, this is AppKit's own answer, so the click itself is dealt with as
+    /// any other.
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        let event = NSApp.currentEvent
+        guard let event, event.timestamp != firstClickAsked else { return hit }
+        return FileTables.viewAnswering(for: hit, in: self, event: event, windowIsKey: window?.isKeyWindow ?? true)
+    }
+
+    /// True for the mouse-down `acceptsFirstMouse` was asked about last and took: the click that brings
+    /// the window forward.
+    func isFirstClick(_ event: NSEvent) -> Bool { firstClickTime == event.timestamp }
+
     public override func mouseDown(with event: NSEvent) {
         mouseDownEvent = event
+        let first = isFirstClick(event)
+        firstClickTime = nil
         defer { mouseDownEvent = nil }
-        FileTables.trackClick(in: self, event: event, nameColumn: 0, slowClick: slowClick) {
-            super.mouseDown(with: event)
+        FileTables.trackClick(in: self, event: event, nameColumn: 0, slowClick: slowClick, broughtWindowForward: first) {
+            FileTables.handOver(firstClick: first, in: window) { super.mouseDown(with: event) }
         }
     }
 
@@ -253,9 +332,32 @@ public final class FileOutlineView: NSOutlineView, FileTable {
     public private(set) var mouseDownEvent: NSEvent?
     public var renameOnClick: (() -> Void)?
     let slowClick = SlowClickRename()
+    /// When the click that brought the window forward was made, if this outline took it (`acceptsFirstMouse`).
+    private var firstClickTime: TimeInterval?
+    /// When the click AppKit last asked about was made (`acceptsFirstMouse`), taken or not.
+    private var firstClickAsked: TimeInterval?
     /// How many "expand everything inside" requests are being carried out right now: Option-click on a
     /// triangle, Option-Right, or code asking for it.
     public private(set) var deepExpansions = 0
+
+    /// A click on a row in a window that is not the active one selects the row at once, as in Finder.
+    public override func acceptsFirstMouse(for event: NSEvent?) -> Bool {
+        firstClickAsked = event?.timestamp
+        let acts = FileTables.actsOnFirstClick(in: self, event: event)
+        firstClickTime = acts ? event?.timestamp : nil
+        return acts
+    }
+
+    /// For the click that brings the window forward, the table answers for the labels and pictures in its
+    /// rows (`FileTables.viewAnswering`), until AppKit has put its question (`acceptsFirstMouse`): from
+    /// then on, and at every other time, this is AppKit's own answer, so the click itself is dealt with as
+    /// any other.
+    public override func hitTest(_ point: NSPoint) -> NSView? {
+        let hit = super.hitTest(point)
+        let event = NSApp.currentEvent
+        guard let event, event.timestamp != firstClickAsked else { return hit }
+        return FileTables.viewAnswering(for: hit, in: self, event: event, windowIsKey: window?.isKeyWindow ?? true)
+    }
 
     public override func keyDown(with event: NSEvent) {
         slowClick.cancel()
@@ -268,13 +370,19 @@ public final class FileOutlineView: NSOutlineView, FileTable {
         super.keyDown(with: event)
     }
 
+    /// True for the mouse-down `acceptsFirstMouse` was asked about last and took: the click that brings
+    /// the window forward.
+    func isFirstClick(_ event: NSEvent) -> Bool { firstClickTime == event.timestamp }
+
     public override func mouseDown(with event: NSEvent) {
         mouseDownEvent = event
+        let first = isFirstClick(event)
+        firstClickTime = nil
         defer { mouseDownEvent = nil }
         // The Name column is the outline column, wherever the user dragged the others.
         let nameColumn = outlineTableColumn.map { column(withIdentifier: $0.identifier) } ?? 0
-        FileTables.trackClick(in: self, event: event, nameColumn: nameColumn, slowClick: slowClick) {
-            super.mouseDown(with: event)
+        FileTables.trackClick(in: self, event: event, nameColumn: nameColumn, slowClick: slowClick, broughtWindowForward: first) {
+            FileTables.handOver(firstClick: first, in: window) { super.mouseDown(with: event) }
         }
     }
 

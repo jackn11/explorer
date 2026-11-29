@@ -45,7 +45,12 @@ open class ExplorerWindow: NSWindow, HiddenPlaceable, PassableForKeyboard {
     }
 
     private var drawnAsFocused = false
-    open override var isKeyWindow: Bool { drawnAsFocused || super.isKeyWindow }
+    open override var isKeyWindow: Bool { drawnAsFocused || isTakingFirstClick || super.isKeyWindow }
+
+    /// True while the click that brought this window forward is handed to a file table
+    /// (`FileTables.handOver`). A table ignores a plain click in a window that is not the key window, and at
+    /// that moment this window is only about to be it: for the length of that click it says that it is.
+    var isTakingFirstClick = false
     open override var isMainWindow: Bool { drawnAsFocused || super.isMainWindow }
 
     /// AppKit pulls a titled window back onto a screen; a window parked off every display must stay there.
