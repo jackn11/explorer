@@ -322,7 +322,7 @@ public final class FileTableView: NSTableView, FileTable {
 }
 
 /// The list view's outline.
-public final class FileOutlineView: NSOutlineView, FileTable {
+public final class FileOutlineView: DropFollowingOutlineView, FileTable {
     /// Folders spring open under a drag (`SpringLoading.swift`).
     let spring = SpringLoader()
     public var keys: FileViewKeyHandler?
