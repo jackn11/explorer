@@ -97,15 +97,17 @@ The model, the index and the transcripts are kept in `~/Library/Application Supp
 
 Filing is in the sidebar. **Suggest Places** asks a language model where the loose files and folders in
 Downloads and on your Desktop belong among the folders you already have. Its suggestions wait under
-**To Review**, grouped by folder: untick what you disagree with, then file the rest in one step. Nothing
-moves before that. **History** lists every change, and Put Back returns any of them to where it was.
+**To Review**, grouped by folder: untick what you disagree with, give a group another folder or send it to
+the Trash, then file the rest in one step. Nothing moves before that. A suggestion you unticked is not made
+again, and nothing is ever suggested into a git repository. **History** lists every change, and Put Back
+returns any of them to where it was.
 
 Asking a model costs a little each time. The first time, you choose one of two ways to pay:
 
 - **Explorer Credit:** buy $5, $10 or $20 in the app, by card. Requests use it at 1.5 times what the
   model's provider charges.
 - **Your own key** for OpenAI or OpenRouter, which Explorer keeps in your Keychain. Filing 100 files costs
-  about 20¢ with OpenAI's gpt-6.2-sol. Another server that speaks OpenAI's API can be entered too, but only
+  about 10¢ with OpenAI's gpt-6.2-sol. Another server that speaks OpenAI's API can be entered too, but only
   those two have been tried.
 
 Once it is set up, Explorer also suggests places for new files by itself, about ten minutes after they
