@@ -27,6 +27,8 @@ Everything you use in Finder works the same way. What's different:
 
 <p align="center"><img src="docs/images/6-filing.png" width="70%" alt="Filing: suggested folders for the files in Downloads, waiting for review"></p>
 
+<p align="center"><img src="docs/images/7-send-to-open-dialog.gif" width="70%" alt="Send to Open Dialog: a web page asks for a file, a picture is selected in Explorer, and Command-Return hands it to the page's Open dialog"></p>
+
 ## Privacy
 
 - Nothing about your files leaves your Mac unless you set up Filing ([details](#privacy-details)).
