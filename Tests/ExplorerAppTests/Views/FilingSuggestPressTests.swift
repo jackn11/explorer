@@ -189,6 +189,32 @@ extension UITests {
             try #require(window.attachedSheet?.contentViewController as? FilingAskSheet).cancel(nil)
         }
 
+        /// After a Deny, the sheet offers the key that is kept. Its own Suggest Places is a press: the Keychain is
+        /// asked once more; refused again, the page says what happened, not that a key is missing.
+        @Test func theSheetsOwnPressAsksTheKeychainAgainAndARefusalIsSaidAsOne() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            let keychain = RefusingKeychain()
+            let secrets = FilingSecrets(store: keychain.store)
+            var setup = FilingSetup.inMemory(key: "sk-kept")
+            setup.secret = { secrets.read($0) }
+            setup.quietSecret = { secrets.read($0, quietly: true) }
+            setup.has = { secrets.has($0) }
+            setup.askAgain = { secrets.askAgain() }
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let (page, window) = try await pageInAWindow(world, home: home)
+            page.suggestClicked(nil)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(keychain.dialogs == 1 && sheet.suggestButton.isEnabled)
+            sheet.confirm(nil)
+            #expect(keychain.dialogs == 2 && model.asked == 0)
+            #expect(page.noteLabel.stringValue == "The Keychain did not give Explorer its key. Press Suggest Places to be asked again.")
+        }
+
         /// Files dropped on the page while Explorer is asking by itself are refused, as on the sidebar's Filing row:
         /// taken, they were never asked about, though the page said their suggestions would show. And a page that
         /// was closed leaves what a run came to for the page shown next.

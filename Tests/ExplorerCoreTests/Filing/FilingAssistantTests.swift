@@ -862,6 +862,116 @@ import Testing
         #expect(small.filesNotAsked.count == 8)
     }
 
+    /// Writes its answers as they come and loses the connection in the middle of its first one, after `answered`
+    /// of them; every later request is answered whole. Or refuses everything for a reason asking for less cannot
+    /// cure.
+    nonisolated final class Dropping: FilingModel, @unchecked Sendable {
+        struct KeyRefused: FilingFailureForGood, CustomStringConvertible {
+            var isForGood: Bool { true }
+            var description: String { "The server answered 401: Incorrect API key" }
+        }
+
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let answered: Int
+        let refusesAll: Bool
+        private let lock = NSLock()
+        private var requests: [[String]] = []
+        init(answered: Int = 0, refusesAll: Bool = false) {
+            self.answered = answered
+            self.refusesAll = refusesAll
+        }
+        var asked: [[String]] { lock.withLock { requests } }
+
+        private func note(_ request: String) -> (names: [String], number: Int) {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            return lock.withLock {
+                requests.append(names)
+                return (names, requests.count)
+            }
+        }
+        private func reply(_ names: [String]) -> FilingReply {
+            FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let (names, _) = note(request)
+            if refusesAll { throw KeyRefused() }
+            return reply(names)
+        }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let (names, number) = note(request)
+            return AsyncThrowingStream { continuation in
+                if self.refusesAll {
+                    continuation.finish(throwing: KeyRefused())
+                } else if number == 1 {
+                    // The first `answered` answers, whole, and then the line goes dead.
+                    let written = StandIn.text(of: names.prefix(self.answered).map { FilingAssistantTests.answer($0, "leave") })
+                    continuation.yield(.text(String(written.dropLast(2))))
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                } else {
+                    continuation.yield(.reply(self.reply(names)))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    /// A large request that failed after part of its answer had come was not refused for its size: what it
+    /// answered is kept, and only what it left unanswered is asked about once more. (All of it was asked again in
+    /// small requests, the answered items paid for twice, and the run kept to the dearer size.) What such a
+    /// request cost is counted, from the lengths, though no reply said what it used.
+    @Test func aRequestThatFailsPartWayIsAskedAgainOnlyForWhatItLeftUnanswered() async throws {
+        let home = try crowded()
+        let survey = home.survey()
+        let model = Dropping(answered: 100)
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: model, deliver: { given.add($0) })
+        // One request for everything; it dies after 100 answers (the 86 single files are the first of them).
+        #expect(model.asked.count == 2 && model.asked[0].count == 179)
+        let first = Set(model.asked[0].prefix(100))
+        #expect(first.contains("Downloads/Scan 1.pdf") && first.contains("Downloads/Scan 80.pdf"))
+        // Asked again: only what has no answer yet, in one request, and no file that was answered.
+        #expect(model.asked[1].count < 179 && !model.asked[1].contains { $0.hasPrefix("Downloads/Scan ") })
+        #expect(run.fellBackFrom == nil && run.failedCalls == 1 && run.calls.count == 2 && !run.stopped)
+        #expect(run.calls[0].reply == nil && run.calls[0].partial != nil && run.calls[1].reply != nil)
+        // Every item has its answer, from one request or the other.
+        #expect(run.proposals.count == 88 && run.unanswered == [])
+        #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
+        // What the dead request cost is in the run's cost, told from what was sent and what had been written.
+        let estimated = try #require(run.estimatedPart)
+        let replied = (1_000 * 2.0 + 100 * 10.0) / 1_000_000
+        #expect(estimated > 0 && abs((run.cost ?? 0) - (replied + estimated)) < 0.000001)
+
+        // Refused for a reason asking for less cannot cure (the key): asked once, not five times more.
+        let refused = Dropping(refusesAll: true)
+        let nothing = await FilingAssistant.run(survey: survey, model: refused, deliver: { _ in })
+        #expect(refused.asked.count == 1 && nothing.fellBackFrom == nil && nothing.failedCalls == 1 && nothing.proposals.isEmpty)
+        #expect(nothing.cost == 0 && nothing.estimatedPart == nil)
+    }
+
+    /// A git repository lying loose in Downloads, or inside a loose folder, is one item, as a package is: nothing
+    /// in it is listed or asked about, so nothing is suggested out of it.
+    @Test func aRepositoryLyingLooseIsOneItemAndNothingInItIsAskedAbout() throws {
+        let home = try Home()
+        for (path, text) in [
+            ("Downloads/tidewatch/.git/HEAD", "ref: refs/heads/main\n"), ("Downloads/tidewatch/README.md", "tidewatch: how to build it"),
+            ("Downloads/tidewatch/src/parser.swift", "// tidewatch parser"),
+            ("Downloads/Odds/notes.txt", "odds and ends"), ("Downloads/Odds/wrenbase/.git/HEAD", "ref: refs/heads/main\n"),
+            ("Downloads/Odds/wrenbase/main.go", "// wrenbase"),
+        ] {
+            let url = home.home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let survey = home.survey()
+        let repository = try #require(survey.loose.first { $0.path == "Downloads/tidewatch" })
+        #expect(repository.isPackage && !survey.looseFolders.contains { $0.top.path == "Downloads/tidewatch" })
+        let odds = try #require(survey.looseFolders.first { $0.top.path == "Downloads/Odds" })
+        #expect(odds.items.map(\.path).sorted() == ["Downloads/Odds/notes.txt", "Downloads/Odds/wrenbase"])
+        #expect(odds.items.first { $0.path == "Downloads/Odds/wrenbase" }?.isPackage == true)
+        #expect(survey.everyLooseItem.allSatisfy { !$0.path.hasSuffix("README.md") && !$0.path.hasSuffix("parser.swift") && !$0.path.hasSuffix("main.go") })
+    }
+
     @Test func stoppingDuringALargeRequestDoesNotAskAgainInSmallOnes() async throws {
         let home = try crowded()
         let model = Narrow(pause: .seconds(30))

@@ -53,7 +53,7 @@ import Foundation
     private var noticed: [String: Date] = [:]
     /// Items left for the user because looking at them would cost more than Explorer spends by itself, and the
     /// limit that was in force then.
-    private var heldBack: (items: Set<String>, limit: Double)?
+    private var heldBack: (items: Set<String>, most: Double)?
     private(set) var pausedUntil: Date?
     /// What went wrong with the last run, for the Filing page.
     public private(set) var lastFailure: String?
@@ -120,6 +120,9 @@ import Foundation
         if asking.money.note == Self.waitingForTheKey { say(nil) }
         if let pausedUntil, now < pausedUntil { return nil }
         let home = asking.home, reading = asking.reading, money = asking.money
+        // Under the limit again (a new month, or a higher limit): the pause is over, also when nothing new waits
+        // (the note stayed into the next month when the waiting items had been filed by hand).
+        if money.note?.hasPrefix(Self.paused) == true, !money.isReached(inMonthOf: now) { say(nil) }
         let known = await filing.proposals.all()
         let seen = Set(asked.keys).union(known.map { Self.mark(HomeSurvey.path(of: $0.proposal.itemURL, home: home), $0.proposal.modified) })
         let unseen = await Task.detached { Self.looseItems(home: home) }.value.filter { !seen.contains(Self.mark($0.path, $0.changed)) }
@@ -143,18 +146,21 @@ import Foundation
         let limit = money.limit
         let spent = money.spent(inMonthOf: now)
         if limit > 0, spent >= limit {
-            say("Automatic suggestions are paused: " + FilingMoney.reached(limit) + ".")
+            say(Self.paused + FilingMoney.reached(limit) + ".")
             return nil
         }
         let chosen = Array(fresh.prefix(Self.mostPerRun))
-        if let heldBack, heldBack.limit == limit, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
+        // The most this run may cost: what Explorer spends by itself on one run, or what is left of the month.
+        let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
+        // What was left for the user is looked at again only when what is waiting has changed, or what may be
+        // spent has: more is left in a new month, and what did not fit under the old one may fit.
+        if let heldBack, heldBack.most == most, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
 
         guard asking.gate.take() else { return nil }
         defer { asking.gate.release() }
         let model = asking.model(service)
         let only = Set(chosen.map(\.path))
         let perItem = money.perItem(model: model.name)
-        let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
         let work = Task.detached { () -> Outcome in
             // What it would cost is told from the counts, before anything is read. The smallest first: what fits
             // is asked about, and what would take Explorer past what it spends by itself is left for the user.
@@ -184,13 +190,15 @@ import Foundation
         if outcome.held.isEmpty {
             heldBack = nil
         } else {
-            // Asked about again only when what is waiting, or the limit, has changed.
+            // Asked about again only when what is waiting, or what may be spent, has changed.
             let held = Set(outcome.held)
-            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), limit)
+            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), most)
         }
         let waiting = outcome.held.isEmpty ? nil : "\(outcome.held.count == 1 ? "A new folder is" : "\(outcome.held.count) new items are") waiting: "
             + "looking at \(outcome.held.count == 1 ? "it" : "them") costs about \(FilingMoney.said(outcome.heldEstimate)), "
-            + "more than Explorer spends by itself. Suggest Places asks about \(outcome.held.count == 1 ? "it" : "them")."
+            // (Which of the two bounds held it back: what Explorer spends by itself, or what the month has left.)
+            + (most < FilingMoney.mostForOneRun ? "more than is left of this month’s limit." : "more than Explorer spends by itself.")
+            + " Suggest Places asks about \(outcome.held.count == 1 ? "it" : "them")."
         guard let run = outcome.run else {
             say(waiting)
             return nil
@@ -218,6 +226,8 @@ import Foundation
     }
 
     /// What the Filing page says while the key is kept and the Keychain will not give it without asking.
+    /// How the note of a pause at the month's limit begins.
+    static let paused = "Automatic suggestions are paused: "
     static let waitingForTheKey = "Automatic suggestions are waiting: press Suggest Places once to let Explorer read its key."
 
     /// Something for the Filing page to say (nil: nothing), shown at once where a page is open.

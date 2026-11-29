@@ -186,8 +186,10 @@ public struct FilingCreditClient: Sendable {
 /// at once. With no purchase lately there is nothing to wait for (`waits` empty): credit that is used up is said
 /// to be at the first refusal, in a second, not after three quarters of a minute.
 public struct CreditFiling: FilingModel {
-    public enum Failure: Error, CustomStringConvertible, Equatable {
+    public enum Failure: Error, CustomStringConvertible, Equatable, FilingFailureForGood {
         case usedUp
+
+        public var isForGood: Bool { true }
 
         public var description: String { "Your credit is used up; add more with ⋯ beside Suggest Places" }
     }

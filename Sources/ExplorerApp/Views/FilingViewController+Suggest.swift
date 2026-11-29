@@ -102,7 +102,13 @@ extension FilingViewController {
             }
             // What is set up decides the button's title.
             self.render()
-            if purpose == .run { self.startSuggesting(about: files) }
+            // Suggest Places pressed in the sheet is a press like the page's: a key the Keychain refused the
+            // dialog for is asked about once more. (The sheet offers the kept key though it was refused, and
+            // the run it started found no key and said one was needed.)
+            if purpose == .run {
+                self.services.filing?.asking?.setup.askAgain()
+                self.startSuggesting(about: files)
+            }
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
         // Swift owns it: AppKit must not release it a second time when it closes.
@@ -115,7 +121,11 @@ extension FilingViewController {
     func startSuggesting(about files: [URL] = []) {
         guard let filing = services.filing, let asking = filing.asking, !asking.runner.isRunning else { return }
         guard let service = asking.setup.service() else {
-            showBannerMessage("Suggest Places needs credit or a key first.")
+            // A key that is kept and was not given (Deny in the Keychain's dialog) is not a key that is missing.
+            let setup = asking.setup
+            let kept: FilingKeychain.Item = setup.choice().provider == .credit ? .creditKey : .ownKey
+            showBannerMessage(setup.has(kept) ? "The Keychain did not give Explorer its key. Press Suggest Places to be asked again."
+                                              : "Suggest Places needs credit or a key first.")
             return
         }
         // One limit for every run: once this month's runs have cost it, a press asks nothing either.

@@ -17,11 +17,20 @@ import Foundation
 /// request with `stream` set, answered in server-sent events. A server that will not answer that way is asked
 /// in the plain way.
 public struct ChatFiling: FilingModel {
-    public enum Failure: Error, CustomStringConvertible, Equatable {
+    public enum Failure: Error, CustomStringConvertible, Equatable, FilingFailureForGood {
         case refused(status: Int, detail: String)
         case unreadable(String)
         /// The key, or the account behind it, has nothing left to spend.
         case noCredit(String)
+
+        /// Nothing left to spend, or the key refused: asking for less does not help.
+        public var isForGood: Bool {
+            switch self {
+            case .noCredit: true
+            case .refused(let status, _): status == 401 || status == 403
+            case .unreadable: false
+            }
+        }
 
         public var description: String {
             switch self {

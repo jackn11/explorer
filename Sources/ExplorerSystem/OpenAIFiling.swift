@@ -33,9 +33,17 @@ public struct OpenAIFiling: FilingModel {
         }
     }
 
-    public enum Failure: Error, CustomStringConvertible {
+    public enum Failure: Error, CustomStringConvertible, FilingFailureForGood {
         case refused(status: Int, detail: String)
         case unreadable(String)
+
+        /// The key refused, or the account's quota used up: asking for less does not help.
+        public var isForGood: Bool {
+            switch self {
+            case .refused(let status, let detail): status == 401 || status == 403 || detail.contains("insufficient_quota")
+            case .unreadable: false
+            }
+        }
 
         public var description: String {
             switch self {
@@ -149,7 +157,12 @@ public struct OpenAIFiling: FilingModel {
                             }
                         case "response.completed", "response.incomplete":
                             // The last event holds the reply as a plain request would have got it.
-                            return try Self.reply(from: JSONSerialization.data(withJSONObject: event["response"] ?? [String: Any]()))
+                            // (Anything but an object there cannot be written out again: that raises an exception no
+                            // `try` catches.)
+                            guard let response = event["response"] as? [String: Any] else {
+                                throw Failure.unreadable("the server's last word was not an answer")
+                            }
+                            return try Self.reply(from: JSONSerialization.data(withJSONObject: response))
                         case "response.failed":
                             let error = (event["response"] as? [String: Any])?["error"] as? [String: Any]
                             throw Failure.unreadable(error?["message"] as? String ?? "the server gave up on it")

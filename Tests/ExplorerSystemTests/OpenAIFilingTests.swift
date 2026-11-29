@@ -102,6 +102,18 @@ import Testing
         return lines.joined(separator: "\n")
     }
 
+    /// A last event whose answer is not an object is an error of the request. (Written out again as it was, it
+    /// raised an exception that nothing catches, and Explorer ended.)
+    @Test func aLastEventThatHoldsNoAnswerIsAnError() async throws {
+        Server.replies = [(200, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":null}\n\n")]
+        Server.asked = []
+        Server.bodies = []
+        let model = OpenAIFiling(choice: .best, key: "sk-test", session: session(), waits: [0, 0, 0])
+        var failed = false
+        do { for try await _ in model.answering("the request", schema: FilingPrompt.schema) {} } catch is OpenAIFiling.Failure { failed = true }
+        #expect(failed)
+    }
+
     @Test func anAnswerIsReadAsItIsWritten() async throws {
         let text = #"{"files":[{"file":"Downloads/a.pdf","action":"leave","to":"","reason":"unclear"}]}"#
         let pieces = [String(text.prefix(30)), String(text.dropFirst(30))]

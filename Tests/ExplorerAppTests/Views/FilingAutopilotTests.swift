@@ -530,6 +530,45 @@ import Testing
         #expect(money.note == "Automatic suggestions are paused: this month’s limit of \(FilingMoney.said(0.001)) is reached.")
     }
 
+    /// What was left for the user because the month had too little left is looked at again in the next month,
+    /// when it fits. (It waited until something else changed: what is left to spend was not what was compared.)
+    /// The page is told which bound held it back, and a pause at the limit ends with the month.
+    @Test func whatTheMonthHadNoRoomForIsAskedAboutInTheNext() async throws {
+        let home = try Home()
+        // The five loose items cost a cent at the usual price for an item. The limit is a little over that.
+        let (autopilot, model, records) = setUp(home, limit: 0.011)
+        let money = records.asking!.money
+        // A run the user started this month takes all but a tenth of a cent.
+        let run = await FilingAssistant.run(survey: HomeSurvey.make(home: home.url, reading: .bytes), model: model)
+        money.record(run, automatic: false, at: home.start)
+        #expect(model.asked.count == 1 && abs(money.spent(inMonthOf: home.start) - 0.01) < 0.000001)
+        _ = await autopilot.check(now: home.start)
+        #expect(await autopilot.check(now: home.start + 10 * minute) == nil)
+        #expect(model.asked.count == 1)
+        #expect(money.note?.hasSuffix("costs about $0.01, more than is left of this month’s limit. Suggest Places asks about them.") == true)
+        // Nothing has changed a minute later, and nothing is counted again.
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil && model.asked.count == 1)
+        // The next month: nothing is spent yet, and what waited fits.
+        let later = home.start + 40 * 24 * 60 * minute
+        _ = await autopilot.check(now: later)
+        _ = await autopilot.check(now: later + 10 * minute)
+        #expect(model.asked.count == 2 && money.note == nil)
+
+        // A pause at the limit ends with the month too, also when nothing new is waiting.
+        let quiet = try Home()
+        let (second, other, more) = setUp(quiet, limit: 0.001)
+        let purse = more.asking!.money
+        purse.record(await FilingAssistant.run(survey: HomeSurvey.make(home: quiet.url, reading: .bytes), model: other), automatic: false, at: quiet.start)
+        _ = await second.check(now: quiet.start)
+        _ = await second.check(now: quiet.start + 10 * minute)
+        #expect(purse.note?.hasPrefix("Automatic suggestions are paused: ") == true)
+        for name in try FileManager.default.contentsOfDirectory(atPath: quiet.url.appendingPathComponent("Downloads").path) {
+            try FileManager.default.removeItem(at: quiet.url.appendingPathComponent("Downloads/" + name))
+        }
+        _ = await second.check(now: quiet.start + 40 * 24 * 60 * minute)
+        #expect(purse.note == nil)
+    }
+
     @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
         let home = try Home()
         // 600 files in one folder: about $1.20 at what an item usually costs, more than the dollar Explorer spends
