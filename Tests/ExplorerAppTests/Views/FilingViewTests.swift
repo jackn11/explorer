@@ -106,6 +106,33 @@ extension UITests {
             #expect(kinds == [.move(into: code, name: nil), .join(folder: code.appendingPathComponent("Papers", isDirectory: true))])
         }
 
+        /// A suggestion File could not carry out (its file is locked) stays on the page as it was. It does not count
+        /// against the page's size: counted, it kept a group that did not fit beside it off the page for good,
+        /// until it was declined.
+        @Test func whatAFilingLeftAsItWasDoesNotKeepTheNextGroupOffThePage() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let letters = scratch.url.appendingPathComponent("Documents/Letters")
+            let held = scratch.makeFile("Downloads/held letter.pdf")
+            #expect(chflags(held.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(held.path, 0) }
+            var made = [Proposal(by: "test model", item: held, action: .move, to: letters, reason: "a letter")]
+            for number in 1...25 {
+                made.append(Proposal(by: "test model", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+            }
+            await records.proposals.add(made)
+            await show(page)
+            // The letter came first and is a page with nothing beside it: the 25 bills are more than fit with it.
+            #expect(page.page.count == 1 && page.tickedProposals().count == 1)
+            page.fileTicked(nil)
+            await page.working?.value
+            await page.loading?.value
+            // The letter could not be moved and waits as it was; the bills are on the page with it now.
+            #expect(FileManager.default.fileExists(atPath: held.path))
+            #expect(page.leftAsTheyWere.count == 1 && page.page.count == 26)
+            #expect(await records.proposals.pending().count == 26)
+        }
+
         @Test func aFolderHeadingShowsItsNameAndItsWholePath() async throws {
             let (_, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")

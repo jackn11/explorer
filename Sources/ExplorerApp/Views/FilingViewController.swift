@@ -135,6 +135,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What holds the page's suggestions together (`pageKeys`): a suggestion with nothing to decide is shown
     /// with them when it shares one.
     private var pageKeySet: Set<String> = []
+    /// Suggestions the last filing (or Move to Trash) could not carry out and left as they were, their items
+    /// still there. They stay on the page and are not counted against its size: counted, one of them kept every
+    /// group that did not fit beside it off the page, until it was declined.
+    private(set) var leftAsTheyWere: Set<String> = []
     /// Whether "Leave Where They Are" lists its files. Closed to begin with: nothing is asked about them (they
     /// stay where they are), so they are not what the page is opened for. A click on the heading opens it.
     private(set) var showsLeft = false
@@ -804,10 +808,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         var made = Set<String>()
         var count = 0
         var waiting: [[String]] = []
+        leftAsTheyWere.formIntersection(proposals.map(\.id))
         for group in pageGroups() {
             if group.contains(where: page.contains) {
                 made.formUnion(group)
-                count += group.count
+                count += group.filter { !leftAsTheyWere.contains($0) }.count
             } else {
                 waiting.append(group)
             }
@@ -1623,7 +1628,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             // Out of date is what is gone or has changed. An item the Trash refused (a locked file, a disk
             // without a Trash) is as it was, and its suggestion waits.
-            await filing.proposals.decide(await self.noLongerCurrent(result.skipped.compactMap(\.proposal)), .outOfDate)
+            let refused = result.skipped.compactMap(\.proposal)
+            let gone = await self.noLongerCurrent(refused)
+            await filing.proposals.decide(gone, .outOfDate)
+            self.leftAsTheyWere = Set(refused).subtracting(gone)
             Self.announceDecisions(in: filing.proposals)
             let left = result.skipped.first.map { "\(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if trashedIDs.isEmpty {
@@ -1760,6 +1768,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // waits.
             let gone = await self.noLongerCurrent(skipped.compactMap(\.proposal).filter { !counted.contains($0) })
             await filing.proposals.decide(gone + stale, .outOfDate)
+            self.leftAsTheyWere = Set(skipped.compactMap(\.proposal)).subtracting(gone).subtracting(counted)
             await filing.proposals.decide(declined, .declined, run: run)
             await filing.proposals.decide(left, .filed, run: run)
             Self.announceDecisions(in: filing.proposals)
