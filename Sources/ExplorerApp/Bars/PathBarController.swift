@@ -21,7 +21,7 @@ final class PathControl: NSPathControl {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         if controlClickIsAClick, event.type == .leftMouseDown, event.modifierFlags.contains(.control) { return nil }
-        return contextMenu?(event)
+        return ContextMenus.shown(contextMenu?(event))
     }
 }
 

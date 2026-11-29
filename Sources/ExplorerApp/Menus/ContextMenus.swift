@@ -5,6 +5,19 @@ import ExplorerCore
 /// Finder's order, for the commands that exist. Every item's target is the window, which also decides
 /// whether it is enabled.
 enum ContextMenus {
+    /// A context menu as a view hands it to AppKit: Explorer's own items and nothing appended. While files are
+    /// selected AppKit adds the Services that take files to any context menu it shows, and for files those are
+    /// Finder's own ("Show in Finder", "Show Info in Finder", "Open"): they send the item back to Finder, beside
+    /// Explorer's Open, Show in Enclosing Folder and Get Info. AppKit keeps what it appends out of the menu's own
+    /// list of items, so some of them cannot be left out while others stay (tried on macOS 26: no call an app
+    /// gets sees them before the menu is on screen); the switch takes them all. Every service is still in
+    /// Explorer > Services, which is given the selected files. Every view's `menu(for:)` returns through here
+    /// (scripts/check-sources.sh sees to it).
+    static func shown(_ menu: NSMenu?) -> NSMenu? {
+        menu?.allowsContextMenuPlugIns = false
+        return menu
+    }
+
     /// The menu for a right-click on `items`; with none, the menu of the view's background.
     static func menu(for items: [FileItem], in window: BrowserWindowController) -> NSMenu {
         let menu = NSMenu()

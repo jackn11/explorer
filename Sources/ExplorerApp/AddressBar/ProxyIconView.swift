@@ -19,7 +19,7 @@ final class ProxyIconView: NSImageView, NSDraggingSource {
     static let dragThreshold: CGFloat = 3
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        menuProvider?()
+        ContextMenus.shown(menuProvider?())
     }
 
     /// A press on the icon is the icon's (a click, a drag of the folder), never a drag of the window: in a

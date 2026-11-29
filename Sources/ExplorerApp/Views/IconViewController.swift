@@ -1495,7 +1495,7 @@ final class FileCollectionView: NSCollectionView {
     }
 
     override func menu(for event: NSEvent) -> NSMenu? {
-        contextMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil)))
+        ContextMenus.shown(contextMenu?(indexPathForItem(at: convert(event.locationInWindow, from: nil))))
     }
 }
 

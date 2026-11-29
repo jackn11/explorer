@@ -311,7 +311,7 @@ public final class FileTableView: NSTableView, FileTable {
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
-        contextMenu?(FileTables.prepareForMenu(self, event: event))
+        ContextMenus.shown(contextMenu?(FileTables.prepareForMenu(self, event: event)))
     }
 
     public override func becomeFirstResponder() -> Bool {
@@ -414,7 +414,7 @@ public final class FileOutlineView: NSOutlineView, FileTable {
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
-        contextMenu?(FileTables.prepareForMenu(self, event: event))
+        ContextMenus.shown(contextMenu?(FileTables.prepareForMenu(self, event: event)))
     }
 
     public override func becomeFirstResponder() -> Bool {

@@ -31,7 +31,7 @@ final class SidebarOutlineView: NSOutlineView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = row(at: convert(event.locationInWindow, from: nil))
-        return row >= 0 ? menuForRow?(row) : nil
+        return row >= 0 ? ContextMenus.shown(menuForRow?(row)) : nil
     }
 
     override func reloadData() {
