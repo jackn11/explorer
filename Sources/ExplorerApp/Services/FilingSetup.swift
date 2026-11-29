@@ -47,6 +47,10 @@ public nonisolated struct FilingSetup: Sendable {
     public var askAgain: @Sendable () -> Void
     /// Keeps a secret, or forgets it when nil. False when the Keychain refused.
     public var saveSecret: @Sendable (FilingKeychain.Item, String?) -> Bool
+    /// When a purchase of credit was last started on this Mac, and the noting of one. For a few minutes after
+    /// it the server may not honour the credit yet, and a run waits for it (`creditArrivesWithin`).
+    public var purchaseAt: @Sendable () -> Date?
+    public var notePurchase: @Sendable (Date) -> Void
     /// What the credit service last said it offers: the server its keys are for, the models and their prices.
     public var offer: @Sendable () -> FilingCreditClient.Offer?
     public var saveOffer: @Sendable (FilingCreditClient.Offer?) -> Void
@@ -60,7 +64,8 @@ public nonisolated struct FilingSetup: Sendable {
                 offer: @escaping @Sendable () -> FilingCreditClient.Offer?, saveOffer: @escaping @Sendable (FilingCreditClient.Offer?) -> Void,
                 automatic: @escaping @Sendable () -> Bool, saveAutomatic: @escaping @Sendable (Bool) -> Void,
                 quietSecret: (@Sendable (FilingKeychain.Item) -> String?)? = nil, has: (@Sendable (FilingKeychain.Item) -> Bool)? = nil,
-                askAgain: @escaping @Sendable () -> Void = {}) {
+                askAgain: @escaping @Sendable () -> Void = {},
+                purchaseAt: @escaping @Sendable () -> Date? = { nil }, notePurchase: @escaping @Sendable (Date) -> Void = { _ in }) {
         self.choice = choice
         self.saveChoice = saveChoice
         self.secret = secret
@@ -68,6 +73,8 @@ public nonisolated struct FilingSetup: Sendable {
         self.has = has ?? { secret($0) != nil }
         self.askAgain = askAgain
         self.saveSecret = saveSecret
+        self.purchaseAt = purchaseAt
+        self.notePurchase = notePurchase
         self.offer = offer
         self.saveOffer = saveOffer
         self.automatic = automatic
@@ -79,7 +86,7 @@ public nonisolated struct FilingSetup: Sendable {
     ///
     /// `quietly`: for a run nobody asked for just now. The Keychain's dialog never comes up for it; where the key
     /// could only be had by asking, the answer is nil, until the person presses Suggest Places themselves.
-    public func service(quietly: Bool = false) -> FilingService? {
+    public func service(quietly: Bool = false, now: Date = Date()) -> FilingService? {
         let choice = choice()
         let secret = quietly ? quietSecret : secret
         switch choice.provider {
@@ -91,8 +98,11 @@ public nonisolated struct FilingSetup: Sendable {
         case .credit:
             guard let offer = offer(), let key = secret(.creditKey),
                   let model = offer.models.first(where: { $0.id == choice.creditModel }) ?? offer.models.first else { return nil }
+            // Paying takes a minute or two and the server half a minute more: only that long after a purchase was
+            // started can "no credit" be untrue.
+            let bought = purchaseAt().map { now.timeIntervalSince($0) } ?? .infinity
             return FilingService(server: offer.server, key: key, model: model.id, price: model.price(times: offer.factor), onCredit: true,
-                                 request: model.request)
+                                 request: model.request, awaitsCredit: bought >= 0 && bought < Self.creditArrivesWithin)
         }
     }
 
@@ -117,6 +127,9 @@ public nonisolated struct FilingSetup: Sendable {
     nonisolated static let creditModelDefault = "FilingCreditModel"
     nonisolated static let offerDefault = "FilingCreditOffer"
     nonisolated static let automaticDefault = "FilingAutomatic"
+    nonisolated static let purchaseDefault = "FilingCreditPurchaseAt"
+    /// How long after a purchase was started a run still waits for the credit to arrive, in seconds.
+    public nonisolated static let creditArrivesWithin: TimeInterval = 10 * 60
 
     public static let live = FilingSetup(
         choice: {
@@ -141,7 +154,9 @@ public nonisolated struct FilingSetup: Sendable {
         saveOffer: { UserDefaults.standard.set($0.flatMap { try? JSONEncoder().encode($0) }, forKey: offerDefault) },
         automatic: { UserDefaults.standard.object(forKey: automaticDefault) as? Bool ?? true },
         saveAutomatic: { UserDefaults.standard.set($0, forKey: automaticDefault) },
-        quietSecret: { FilingKeychain.read($0, quietly: true) }, has: { FilingKeychain.has($0) }, askAgain: { FilingKeychain.askAgain() })
+        quietSecret: { FilingKeychain.read($0, quietly: true) }, has: { FilingKeychain.has($0) }, askAgain: { FilingKeychain.askAgain() },
+        purchaseAt: { UserDefaults.standard.object(forKey: purchaseDefault) as? Date },
+        notePurchase: { UserDefaults.standard.set($0, forKey: purchaseDefault) })
 
     /// Kept in memory only (tests). `key` is a key of the user's own; with one, the choice is to use it.
     public static func inMemory(key: String? = nil, choice: FilingChoice = FilingChoice(provider: .ownKey), automatic: Bool = false,
@@ -154,7 +169,8 @@ public nonisolated struct FilingSetup: Sendable {
         return FilingSetup(choice: { box.read(\.choice) }, saveChoice: { new in box.change { $0.choice = new } },
                            secret: { item in box.read(\.secrets)[item] }, saveSecret: { item, value in box.change { $0.secrets[item] = value }; return true },
                            offer: { box.read(\.offer) }, saveOffer: { new in box.change { $0.offer = new } },
-                           automatic: { box.read(\.automatic) }, saveAutomatic: { new in box.change { $0.automatic = new } })
+                           automatic: { box.read(\.automatic) }, saveAutomatic: { new in box.change { $0.automatic = new } },
+                           purchaseAt: { box.read(\.purchase) }, notePurchase: { new in box.change { $0.purchase = new } })
     }
 }
 
@@ -165,6 +181,7 @@ private nonisolated final class SetupBox: @unchecked Sendable {
         var secrets: [FilingKeychain.Item: String]
         var offer: FilingCreditClient.Offer?
         var automatic: Bool
+        var purchase: Date?
     }
 
     // The lock guards `kept`.
@@ -257,6 +274,8 @@ public nonisolated struct FilingCreditDesk: Sendable {
                 if token == nil, setup.has(.creditAccount) { throw Failure.unread }
                 let checkout = try await client.checkout(cents: cents, account: token)
                 if let token = checkout.account, !setup.saveSecret(.creditAccount, token) { throw Failure.keychain }
+                // From now and for some minutes the credit may be on its way: a run waits for it.
+                setup.notePurchase(Date())
                 return checkout.page
             })
     }

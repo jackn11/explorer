@@ -91,8 +91,10 @@ struct FilingSecretsTests {
     @Test func whatIsNotThereIsKnownTooAndASaveUpdatesWhatIsKnown() {
         let fake = Fake()
         let secrets = FilingSecrets(store: fake.store)
-        // Before anything is read, "is it there" asks the store without reading the item.
+        // Before anything is read, "is it there" asks the store without reading the item, once: the answer is
+        // remembered (a page asks at every redraw).
         #expect(!secrets.has(.creditKey) && fake.existsAsked == 1 && fake.quietLooks == 0)
+        #expect(!secrets.has(.creditKey) && !secrets.has(.creditKey) && fake.existsAsked == 1)
         #expect(secrets.read(.creditKey) == nil && secrets.read(.creditKey) == nil && !secrets.has(.creditKey))
         #expect(fake.quietLooks == 1 && fake.dialogs == 0 && fake.existsAsked == 1)
 
@@ -108,6 +110,21 @@ struct FilingSecretsTests {
         fake.refusesPuts = true
         #expect(!secrets.save("sk-unkept", as: .creditKey))
         #expect(secrets.read(.creditKey) == nil && fake.quietLooks == 2)
+    }
+
+    @Test func whetherAnItemIsThereIsRememberedUntilASaveOrAReadSaysMore() {
+        let fake = Fake([.ownKey: "sk-made-up"])
+        let secrets = FilingSecrets(store: fake.store)
+        for _ in 0..<4 { #expect(secrets.has(.ownKey)) }
+        #expect(fake.existsAsked == 1 && fake.quietLooks == 0)
+        // A save: what is kept is known from it, the store is not asked again.
+        #expect(secrets.save(nil, as: .ownKey) && !secrets.has(.ownKey) && fake.existsAsked == 1)
+        #expect(secrets.save("sk-another", as: .ownKey) && secrets.has(.ownKey) && fake.existsAsked == 1)
+        // A save the store refused leaves nothing known or remembered: the store is asked afresh.
+        fake.refusesPuts = true
+        #expect(!secrets.save("sk-unkept", as: .ownKey) && secrets.has(.ownKey) && fake.existsAsked == 2)
+        // Each secret by itself.
+        #expect(!secrets.has(.creditAccount) && !secrets.has(.creditAccount) && fake.existsAsked == 3)
     }
 
     @Test func anItemAnotherCopySavedIsAskedForOnceAndBecomesThisCopysOwn() {

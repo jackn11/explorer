@@ -179,10 +179,12 @@ public struct FilingCreditClient: Sendable {
 /// user knows it: the server speaks of the key's limit in its own prices, which the user never saw.
 ///
 /// Credit just bought takes the server about half a minute to honour (measured: a key whose limit was raised
-/// was still refused 21 seconds later and answered after 31). So the first request of a run that is refused for
-/// want of credit is asked again after 10, 15 and 20 seconds before the run is told the credit is used up. Only
-/// the first: once a request of the run has been answered, or the waiting has been done once, a refusal means
-/// what it says and is passed on at once.
+/// was still refused 21 seconds later and answered after 31). So where credit was bought in the last minutes
+/// (`waits`: `whileCreditArrives`), the first request of a run that is refused for want of credit is asked again
+/// after 10, 15 and 20 seconds before the run is told the credit is used up. Only the first: once a request of
+/// the run has been answered, or the waiting has been done once, a refusal means what it says and is passed on
+/// at once. With no purchase lately there is nothing to wait for (`waits` empty): credit that is used up is said
+/// to be at the first refusal, in a second, not after three quarters of a minute.
 public struct CreditFiling: FilingModel {
     public enum Failure: Error, CustomStringConvertible, Equatable {
         case usedUp
@@ -194,7 +196,10 @@ public struct CreditFiling: FilingModel {
     let waits: [Double]
     private let patience = Patience()
 
-    public init(_ asking: any FilingModel, waits: [Double] = [10, 15, 20]) {
+    /// How long a first refusal is waited out, in seconds, while credit just bought may still be on its way.
+    public static let whileCreditArrives: [Double] = [10, 15, 20]
+
+    public init(_ asking: any FilingModel, waits: [Double] = []) {
         self.asking = asking
         self.waits = waits
     }

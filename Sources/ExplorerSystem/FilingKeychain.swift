@@ -88,6 +88,8 @@ public final class FilingSecrets: @unchecked Sendable {
     private let condition = NSCondition()
     private var known: [FilingKeychain.Item: Known] = [:]
     private var asking: Set<FilingKeychain.Item> = []
+    /// Whether an item not read yet is there, as the store last said: the page asks at every redraw.
+    private var there: [FilingKeychain.Item: Bool] = [:]
 
     public init(store: Store) {
         self.store = store
@@ -129,6 +131,7 @@ public final class FilingSecrets: @unchecked Sendable {
         case .wouldAsk: break          // a quiet read: the next read that may ask finds out
         }
         asking.remove(item)
+        there[item] = nil
         condition.broadcast()
         condition.unlock()
         if case .found(let value) = looked { return value }
@@ -138,11 +141,19 @@ public final class FilingSecrets: @unchecked Sendable {
     public func has(_ item: FilingKeychain.Item) -> Bool {
         condition.lock()
         let known = known[item]
+        let remembered = there[item]
         condition.unlock()
         switch known {
         case .value?, .refused?: return true
         case Known.none?: return false
-        case nil: return store.exists(item)
+        case nil:
+            if let remembered { return remembered }
+            // Asked of the store once, then remembered until a read or a save says more.
+            let exists = store.exists(item)
+            condition.lock()
+            there[item] = exists
+            condition.unlock()
+            return exists
         }
     }
 
@@ -155,6 +166,7 @@ public final class FilingSecrets: @unchecked Sendable {
         } else {
             known[item] = nil
         }
+        there[item] = nil
         condition.unlock()
         return kept
     }

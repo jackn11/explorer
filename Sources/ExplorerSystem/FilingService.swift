@@ -43,14 +43,19 @@ public struct FilingService: Sendable, Equatable {
     /// What else each request carries, as the text of a JSON object: the credit service's word for its model
     /// (`FilingCreditClient.Model.request`). Nil for nothing more.
     public var request: String?
+    /// Credit was bought in the last minutes, and the server may not honour it yet: a first refusal for want of
+    /// credit is waited out (`CreditFiling`). False otherwise: a refusal for want of credit is told at once.
+    public var awaitsCredit: Bool
 
-    public init(server: URL, key: String, model: String, price: FilingPrice? = nil, onCredit: Bool = false, request: String? = nil) {
+    public init(server: URL, key: String, model: String, price: FilingPrice? = nil, onCredit: Bool = false, request: String? = nil,
+                awaitsCredit: Bool = false) {
         self.server = server
         self.key = key
         self.model = model
         self.price = price
         self.onCredit = onCredit
         self.request = request
+        self.awaitsCredit = awaitsCredit
     }
 
     public static let openAI = URL(string: "https://api.openai.com/v1")!
@@ -88,6 +93,6 @@ public struct FilingService: Sendable, Equatable {
         let asker: any FilingModel = server.host()?.lowercased() == "api.openai.com"
             ? OpenAIFiling(model: model, price: price?.tuple, key: key, endpoint: server.appendingPathComponent("responses"), session: session)
             : ChatFiling(model: model, key: key, server: server, price: price?.tuple, extra: request, session: session)
-        return onCredit ? CreditFiling(asker) : asker
+        return onCredit ? CreditFiling(asker, waits: awaitsCredit ? CreditFiling.whileCreditArrives : []) : asker
     }
 }
