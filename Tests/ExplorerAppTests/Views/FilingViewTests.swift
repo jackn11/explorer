@@ -88,6 +88,24 @@ extension UITests {
 
         /// A folder's heading shows the folder's name, and beside it in grey the folder's whole path, ending in
         /// that name: for a kept folder and for one the filing makes.
+        /// A plain loose folder that is filed joins a folder of its name at the place it goes to. A repository
+        /// lying loose never does: it is one item, moved as it is (were it poured into another folder of its name,
+        /// its files would land among the other one's, ".git" in ".git").
+        @Test func aLooseRepositoryIsMovedAsOneItemAndNeverJoinsAFolderOfItsName() throws {
+            let scratch = try BrowserScratch()
+            let code = try scratch.makeFolder("Code")
+            try scratch.makeFolder("Code/lanternfish/.git")
+            let clone = try scratch.makeFolder("Downloads/lanternfish")
+            try scratch.makeFolder("Downloads/lanternfish/.git")
+            scratch.makeFile("Downloads/lanternfish/README.md")
+            let papers = try scratch.makeFolder("Downloads/Papers")
+            scratch.makeFile("Downloads/Papers/Notes.txt")
+            let proposals = [Proposal(by: "test", item: clone, action: .move, to: code, reason: "a clone"),
+                             Proposal(by: "test", item: papers, action: .move, to: code, reason: "papers")]
+            let kinds = FilingViewController.placements(for: proposals).map(\.kind)
+            #expect(kinds == [.move(into: code, name: nil), .join(folder: code.appendingPathComponent("Papers", isDirectory: true))])
+        }
+
         @Test func aFolderHeadingShowsItsNameAndItsWholePath() async throws {
             let (_, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")

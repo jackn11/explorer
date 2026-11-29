@@ -68,6 +68,34 @@ import Testing
 
     private let minute: TimeInterval = 60
 
+    /// What a run would cost is reckoned from how many items it would show a model. A repository is one item
+    /// there, lying loose or inside a loose folder, and nothing in it is shown: so it counts as one. (Counted
+    /// file by file, a clone on the Desktop priced a run at a dozen requests, and Explorer held it back for
+    /// costing too much to look at by itself.)
+    @Test func aRepositoryCountsAsOneItemForWhatARunWouldCost() throws {
+        let home = try Home()
+        func folder(_ path: String) throws {
+            try FileManager.default.createDirectory(at: home.url.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        // A clone lying loose, with files at several depths.
+        try folder("Desktop/riverbank/.git")
+        try folder("Desktop/riverbank/Sources/Parts")
+        for number in 1...12 { try home.make("Desktop/riverbank/Sources/Parts/part\(number).txt", "a part", age: 600) }
+        try home.make("Desktop/riverbank/README.md", "read me", age: 600)
+        // A plain loose folder holding two files, a subfolder with one, and a clone.
+        try folder("Downloads/Workshop/Handouts")
+        try folder("Downloads/Workshop/sandpiper/.git")
+        try home.make("Downloads/Workshop/Agenda.txt", "agenda", age: 600)
+        try home.make("Downloads/Workshop/Speakers.txt", "speakers", age: 600)
+        try home.make("Downloads/Workshop/Handouts/Sheet.txt", "a sheet", age: 600)
+        for number in 1...9 { try home.make("Downloads/Workshop/sandpiper/file\(number).txt", "code", age: 600) }
+        let counts = FilingAutopilot.itemCounts(home: home.url, paths: ["Desktop/riverbank", "Downloads/Workshop", "Downloads/Water.pdf"])
+        #expect(counts["Desktop/riverbank"] == 1)
+        // The folder itself, its two files, the subfolder and its file, and the clone as one.
+        #expect(counts["Downloads/Workshop"] == 6)
+        #expect(counts["Downloads/Water.pdf"] == 1)
+    }
+
     @Test func newItemsAreGatheredThenAskedAboutOnce() async throws {
         let home = try Home()
         let (autopilot, model, records) = setUp(home)

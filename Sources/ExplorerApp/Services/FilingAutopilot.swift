@@ -281,14 +281,19 @@ import Foundation
         for path in paths {
             counts[path] = 1
             let url = HomeSurvey.url(of: path, home: home)
-            guard FilingViewController.isFolder(url) else { continue }
+            // (A repository lying loose is one item, as a package is: nothing in it is listed.)
+            guard FilingViewController.isFolder(url), !HomeSurvey.isRepository(url) else { continue }
             let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey],
                                                         options: [.skipsHiddenFiles, .skipsPackageDescendants])
             var inside = 0
             while inside <= HomeSurvey.mostInside, let next = walker?.nextObject() as? URL {
-                if HomeSurvey.isProgramFolder(next.lastPathComponent), (try? next.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                    walker?.skipDescendants()
-                    continue
+                if (try? next.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    if HomeSurvey.isProgramFolder(next.lastPathComponent) {
+                        walker?.skipDescendants()
+                        continue
+                    }
+                    // A repository inside the folder: one item, and nothing of what is in it.
+                    if HomeSurvey.isRepository(next) { walker?.skipDescendants() }
                 }
                 inside += 1
             }

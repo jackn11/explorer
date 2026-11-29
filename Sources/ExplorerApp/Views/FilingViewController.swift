@@ -1816,9 +1816,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             if action == .trash {
                 kind = .trash
-            } else if Self.isFolder(proposal.itemURL) {
+            } else if Self.isFolder(proposal.itemURL), !HomeSurvey.isRepository(proposal.itemURL) {
                 kind = .join(folder: proposal.contents == true ? into : into.appendingPathComponent(proposal.name ?? proposal.itemURL.lastPathComponent, isDirectory: true))
             } else {
+                // A file, a package, or a repository lying loose: one item, moved as it is. (A repository never joins
+                // a folder of its name: its files would be poured into the other one's, ".git" into ".git".)
                 kind = .move(into: into, name: proposal.name)
             }
             let reason = action == proposal.action ? proposal.reason : nil
