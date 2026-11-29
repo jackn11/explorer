@@ -99,7 +99,22 @@ import Foundation
     /// asked.
     @discardableResult
     public func check(now: Date = Date()) async -> FilingRun? {
-        guard running == nil, asking.setup.automatic(), let service = asking.setup.service() else { return nil }
+        guard running == nil, asking.setup.automatic() else { return nil }
+        // Nobody asked for this look, so the key is taken only where the Keychain gives it without asking: its
+        // dialog must never come up out of nowhere.
+        guard let service = asking.setup.service(quietly: true) else {
+            // A key that is kept and cannot be had quietly (after an update the Keychain treats Explorer as another
+            // app until the person lets it in once): the Filing page says what brings the suggestions back.
+            let setup = asking.setup
+            let key: FilingKeychain.Item = setup.choice().provider == .credit ? .creditKey : .ownKey
+            if setup.has(key), setup.quietSecret(key) == nil {
+                say(Self.waitingForTheKey)
+            } else if asking.money.note == Self.waitingForTheKey {
+                say(nil)
+            }
+            return nil
+        }
+        if asking.money.note == Self.waitingForTheKey { say(nil) }
         if let pausedUntil, now < pausedUntil { return nil }
         let home = asking.home, reading = asking.reading, money = asking.money
         let known = await filing.proposals.all()
@@ -196,6 +211,9 @@ import Foundation
         NotificationCenter.default.post(name: Self.proposalsChanged, object: filing.proposals)
         return run
     }
+
+    /// What the Filing page says while the key is kept and the Keychain will not give it without asking.
+    static let waitingForTheKey = "Automatic suggestions are waiting: press Suggest Places… once to let Explorer read its key."
 
     /// Something for the Filing page to say (nil: nothing), shown at once where a page is open.
     private func say(_ note: String?) {

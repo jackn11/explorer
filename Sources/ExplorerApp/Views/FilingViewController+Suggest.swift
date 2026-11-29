@@ -21,6 +21,8 @@ extension FilingViewController {
             return
         }
         guard suggesting == nil, let asking = services.filing?.asking else { return }
+        // The person asked for this: a key they refused the Keychain's dialog for may be asked about once more.
+        asking.setup.askAgain()
         if asking.setup.service() == nil {
             askFirst(about: files)
         } else {
