@@ -12,6 +12,10 @@ import Foundation
 /// because the text could not be read.
 ///
 /// Busy or failing servers are tried again, three times, after 5, 10 and 15 seconds.
+///
+/// The answer can also be had as it is written (`answering`), where the server holds it to the schema: the same
+/// request with `stream` set, answered in server-sent events. A server that will not answer that way is asked
+/// in the plain way.
 public struct ChatFiling: FilingModel {
     public enum Failure: Error, CustomStringConvertible, Equatable {
         case refused(status: Int, detail: String)
@@ -62,15 +66,20 @@ public struct ChatFiling: FilingModel {
     }
 
     /// The fields of a request that `extra` cannot set.
-    static let fixedFields: Set<String> = ["model", "messages", "response_format", PromptCache.key, "stream"]
+    static let fixedFields: Set<String> = ["model", "messages", "response_format", PromptCache.key, "stream", "stream_options"]
 
     /// Said after the request where no schema can be sent.
     static let shapeInWords = "\n\nAnswer with one JSON object and nothing else, of this shape: "
         + #"{"files": [{"file": "…", "action": "move", "to": "…", "reason": "…"}]}"#
 
     /// The body of a request: the model, the text as one message, and the shape its answer must have.
-    public func body(_ request: String, schema: Data, shape: Shape = .schema) throws -> Data {
+    /// `asItComes`: the answer is sent as it is written, with what it used at the end.
+    public func body(_ request: String, schema: Data, shape: Shape = .schema, asItComes: Bool = false) throws -> Data {
         var body: [String: Any] = ["model": name]
+        if asItComes {
+            body["stream"] = true
+            body["stream_options"] = ["include_usage": true]
+        }
         // One of OpenAI's models behind a router (named "openai/…" there): nothing is to be written to its prompt
         // cache (`PromptCache`). No other server is sent a setting it may not know.
         if name.lowercased().hasPrefix("openai/") { body[PromptCache.key] = PromptCache.none }
@@ -111,6 +120,92 @@ public struct ChatFiling: FilingModel {
             }
         }
         throw last ?? Failure.unreadable("no answer")
+    }
+
+    public func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    // As it is written only where the answer is held to the schema: asked for another way it may
+                    // come wrapped in words, and is read when it is whole.
+                    var reply: FilingReply?
+                    if ShapeMemory.shared.shape(for: endpoint) == .schema {
+                        reply = try await written(request, schema: schema) { continuation.yield(.text($0)) }
+                    }
+                    if reply == nil { reply = try await answer(request, schema: schema) }
+                    if let reply { continuation.yield(.reply(reply)) }
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Asks for the answer as it is written, tells each piece of its text as it arrives, and returns the reply
+    /// whole. Nil when the server will not answer this way (a 400 before anything came): the plain way is next.
+    /// A busy or failing server is asked again as in `ask`, but only while none of the answer has come.
+    func written(_ request: String, schema: Data, tell: @Sendable (String) -> Void) async throws -> FilingReply? {
+        var asking = URLRequest(url: endpoint, timeoutInterval: 600)
+        asking.httpMethod = "POST"
+        asking.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        asking.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        asking.httpBody = try body(request, schema: schema, shape: .schema, asItComes: true)
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var text = ""
+            do {
+                let (bytes, response) = try await session.bytes(for: asking)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                let failure: Failure
+                do {
+                    guard status == 200 else {
+                        var detail = ""
+                        for try await line in bytes.lines where detail.count < 2_000 { detail += line }
+                        if [400, 422].contains(status) { return nil }
+                        throw Self.failure(status: status, data: Data(detail.utf8))
+                    }
+                    var finish: String?, usage: [String: Any] = [:], model = ""
+                    for try await line in bytes.lines {
+                        // Other lines are a router's notes that it is still at work.
+                        guard line.hasPrefix("data:") else { continue }
+                        let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+                        if data == "[DONE]" { break }
+                        guard let chunk = (try? JSONSerialization.jsonObject(with: Data(data.utf8))) as? [String: Any] else { continue }
+                        // A router can answer 200 with an error inside, when the model's own server failed.
+                        if let error = chunk["error"] as? [String: Any] { throw Self.failure(status: error["code"] as? Int ?? 0, error: error) }
+                        if let name = chunk["model"] as? String { model = name }
+                        if let used = chunk["usage"] as? [String: Any] { usage = used }
+                        guard let choice = (chunk["choices"] as? [[String: Any]])?.first else { continue }
+                        if let reason = choice["finish_reason"] as? String { finish = reason }
+                        if let more = (choice["delta"] as? [String: Any])?["content"] as? String, !more.isEmpty {
+                            text += more
+                            tell(more)
+                        }
+                    }
+                    if finish == "length" {
+                        throw Failure.unreadable("it was cut off: this model's answers are too short for the list of files")
+                    }
+                    guard let object = Self.filingObject(in: text) else {
+                        throw Failure.unreadable(text.isEmpty ? "no text" : "no list of files in it")
+                    }
+                    return FilingReply(text: object, model: model,
+                                       inputTokens: usage["prompt_tokens"] as? Int ?? 0,
+                                       cachedTokens: (usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0,
+                                       outputTokens: usage["completion_tokens"] as? Int ?? 0)
+                } catch let inside as Failure {
+                    failure = inside
+                }
+                // What was told cannot be taken back: only an answer of which nothing came is asked for again.
+                guard text.isEmpty, case .refused(let code, _) = failure, Self.worthAnother.contains(code), attempt < waits.count else { throw failure }
+            } catch let error as URLError where error.code != .cancelled {
+                if !text.isEmpty || attempt >= waits.count { throw error }
+            }
+            try await Task.sleep(for: .seconds(waits[attempt]))
+            attempt += 1
+        }
     }
 
     /// Whether a refusal is about `response_format` and not about something else in the request.

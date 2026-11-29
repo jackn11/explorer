@@ -40,24 +40,107 @@ import Testing
 
     /// A model that answers from a list, one reply per request, and keeps what it was asked.
     final class StandIn: FilingModel, @unchecked Sendable {
-        let name = "stand-in"
+        let name: String
         let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
         var replies: [[[String: String]]]
+        /// Replies given as their text, used before `replies` (for a reply that is no whole JSON).
+        var texts: [String] = []
         var asked: [String] = []
         let pause: Duration
-        init(_ replies: [[[String: String]]], pause: Duration = .zero) {
+        init(_ replies: [[[String: String]]], pause: Duration = .zero, name: String = "stand-in") {
             self.replies = replies
             self.pause = pause
+            self.name = name
         }
 
         func answer(_ request: String, schema: Data) async throws -> FilingReply {
             asked.append(request)
             if pause > .zero { try await Task.sleep(for: pause) }
+            if !texts.isEmpty { return FilingReply(text: texts.removeFirst(), model: name) }
             let files = replies.isEmpty ? [] : replies.removeFirst()
-            let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
-            return FilingReply(text: text, model: name, inputTokens: 1_000_000, cachedTokens: 0, outputTokens: 100_000)
+            return FilingReply(text: Self.text(of: files), model: name, inputTokens: 1_000_000, cachedTokens: 0, outputTokens: 100_000)
+        }
+
+        static func text(of files: [[String: String]]) -> String {
+            // One item after another, each with its keys in the order the schema gives them.
+            let items = files.map { file in
+                "{" + ["file", "action", "to", "reason"].map { key in
+                    let value = String(decoding: (try? JSONSerialization.data(withJSONObject: file[key] ?? "", options: .fragmentsAllowed)) ?? Data(), as: UTF8.self)
+                    return "\"\(key)\":\(value)"
+                }.joined(separator: ",") + "}"
+            }
+            return "{\"files\":[" + items.joined(separator: ",") + "]}"
         }
     }
+
+    /// A model that writes its answer piece by piece, as the app's askers do for the model that writes from the
+    /// first second: one item of the reply a piece. `hangAfter`: after that many pieces it writes no more.
+    final class Writer: FilingModel, @unchecked Sendable {
+        let name = "openai/gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let files: [[String: String]]
+        let hangAfter: Int?
+        private let lock = NSLock()
+        private var requests = 0
+        init(_ files: [[String: String]], hangAfter: Int? = nil) {
+            self.files = files
+            self.hangAfter = hangAfter
+        }
+
+        var asked: Int {
+            lock.lock(); defer { lock.unlock() }
+            return requests
+        }
+
+        var pieces: [String] {
+            ["{\"files\":["] + files.enumerated().map { index, file in
+                let whole = StandIn.text(of: [file])
+                return (index == 0 ? "" : ",") + String(whole.dropFirst("{\"files\":[".count).dropLast(2))
+            } + ["]}"]
+        }
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            lock.withLock { requests += 1 }
+            return FilingReply(text: pieces.joined(), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            lock.withLock { requests += 1 }
+            let pieces = pieces, hangAfter = hangAfter, name = name
+            return AsyncThrowingStream { continuation in
+                let task = Task {
+                    for (index, piece) in pieces.enumerated() {
+                        if let hangAfter, index >= hangAfter {
+                            try? await Task.sleep(for: .seconds(60))
+                            continuation.finish()
+                            return
+                        }
+                        continuation.yield(.text(piece))
+                        try? await Task.sleep(for: .milliseconds(20))
+                    }
+                    continuation.yield(.reply(FilingReply(text: pieces.joined(), model: name, inputTokens: 1_000, outputTokens: 100)))
+                    continuation.finish()
+                }
+                continuation.onTermination = { _ in task.cancel() }
+            }
+        }
+    }
+
+    /// What a run told while it was under way, in order.
+    final class Kept<Value: Sendable>: @unchecked Sendable {
+        private let lock = NSLock()
+        private var kept: [Value] = []
+        func add(_ value: Value) {
+            lock.lock(); kept.append(value); lock.unlock()
+        }
+
+        var all: [Value] {
+            lock.lock(); defer { lock.unlock() }
+            return kept
+        }
+    }
+
+    typealias Given = Kept<FilingDelivery>
 
     static func answer(_ file: String, _ action: String, _ to: String = "", _ reason: String = "why") -> [String: String] {
         ["file": file, "action": action, "to": to, "reason": reason]
@@ -97,6 +180,8 @@ import Testing
         #expect(text.contains("\nClients/  (no files of its own, 2 folders in it)\n"))
         #expect(text.contains("\nHome/Bills/  (1 file, newest: Water bill 2026-09.pdf)\n"))
         #expect(text.contains("\nClients/Birch Dental/Invoices/  (2 files)\n    Invoice 102 Birch Dental.pdf\n    Invoice 101 Birch Dental.pdf\n"))
+        #expect(text.contains("\n\nFOLDERS THAT MAY MATTER FOR THESE FILES (found by a word search; each with its file count, its newest three files "
+                              + "and the folders in it)\n"))
         #expect(text.contains("\nNEW FOLDERS ALREADY PROPOSED FOR EARLIER FILES (use one of these when a file belongs in it)\nClients/Oak Cafe\n\nLOOSE FILES\n"))
         #expect(text.contains("\nDownloads/Water bill 2026-09 (1).pdf\n    changed "))
         #expect(text.contains("\n    identical to the filed file Home/Bills/Water bill 2026-09.pdf\n"))
@@ -373,5 +458,220 @@ import Testing
         let second = try #require(await store.keep(other))
         #expect(await store.tidy(mostBytes: 1_000) == 1)
         #expect(try decoder.decode(FilingRun.self, from: Data(contentsOf: second)).requestsDropped != nil)
+    }
+
+    @Test func theFoldersBesideAFolderAreNamedOnce() throws {
+        let home = try Home()
+        let poster = home.home.appendingPathComponent("Clients/Willow Press/Projects/poster")
+        try FileManager.default.createDirectory(at: poster, withIntermediateDirectories: true)
+        try Data("Willow Press poster brief".utf8).write(to: poster.appendingPathComponent("brief.pdf"))
+        let survey = home.survey()
+        let shortlist = FolderShortlist(survey)
+        // Shown with its parent: the parent's "folders in it" line names what is beside it, a line above.
+        let together = FilingPrompt.folders(for: [], survey: survey, shortlist: shortlist,
+                                            also: ["Clients/Willow Press/Projects", "Clients/Willow Press/Projects/mural"])
+        #expect(together.hasSuffix("Clients/Willow Press/Projects/  (0 files)\n    folders in it: mural, poster\n"
+                                   + "Clients/Willow Press/Projects/mural/  (1 file)\n    brief.pdf"))
+        #expect(!together.contains("beside it"))
+        // Shown without its parent, below the top two levels: nothing else names them, so its own line does.
+        let alone = FilingPrompt.folders(for: [], survey: survey, shortlist: shortlist, also: ["Clients/Willow Press/Projects/mural"])
+        #expect(alone.hasSuffix("Clients/Willow Press/Projects/mural/  (1 file)\n    brief.pdf\n    beside it: poster"))
+        // One of the top two levels: the outline lists every folder of those.
+        let top = FilingPrompt.folders(for: [], survey: survey, shortlist: shortlist, also: ["Clients/Birch Dental", "Home"])
+        #expect(top.contains("\nClients/Birch Dental/  (0 files)\n    folders in it: Invoices\nHome/  (0 files)\n    folders in it: Bills"))
+        #expect(!top.contains("beside it"))
+    }
+
+    @Test func requestsAreLargeOnlyForTheModelMeasuredWithLargeOnes() async throws {
+        #expect(FilingAssistant.requestSize(for: "gpt-6.2-sol") == 200 && FilingAssistant.requestSize(for: "openai/gpt-6.2-sol") == 200)
+        #expect(FilingAssistant.requestSize(for: "gpt-6-luna") == 40 && FilingAssistant.requestSize(for: "reflection/beam-1.0-501b-a23b") == 40)
+        #expect(FilingAssistant.requestSize(for: "gpt-6.2-sol-mini") == 40 && FilingAssistant.requestSize(for: "") == 40)
+        #expect(FilingAssistant.requests(forItems: 0, model: "gpt-6.2-sol") == 0 && FilingAssistant.requests(forItems: 200, model: "gpt-6.2-sol") == 1)
+        #expect(FilingAssistant.requests(forItems: 201, model: "openai/gpt-6.2-sol") == 2 && FilingAssistant.requests(forItems: 201, model: "gpt-6-luna") == 6)
+
+        // 45 loose files and a loose folder of 44: one request to the model measured with large ones, 40 items a
+        // request (the folder in two pieces) to any other.
+        let home = try Home()
+        for number in 1...39 { try Data("scan \(number)".utf8).write(to: home.home.appendingPathComponent("Downloads/Scan \(number).pdf")) }
+        let bag = home.home.appendingPathComponent("Downloads/Bag")
+        try FileManager.default.createDirectory(at: bag, withIntermediateDirectories: true)
+        for number in 1...44 { try Data("page \(number)".utf8).write(to: bag.appendingPathComponent("Page \(number).pdf")) }
+        let survey = home.survey()
+        let large = StandIn([], name: "gpt-6.2-sol")
+        _ = await FilingAssistant.run(survey: survey, model: large)
+        // The one request, and one second look for what its empty reply left out.
+        #expect(large.asked.count == 2 && !large.asked[0].contains("below: "))
+        #expect(large.asked[0].components(separatedBy: "\nDownloads/Scan ").count == 40 && large.asked[0].contains("\nDownloads/Bag/Page 44.pdf\n"))
+        let small = StandIn([])
+        _ = await FilingAssistant.run(survey: survey, model: small)
+        // 45 single files in 40 and 5, the folder's pieces of 40 and 4 each with the folder at their head, the small
+        // folder; then as many again for the second look.
+        #expect(small.asked.count == 8)
+        #expect(small.asked[2].contains("    below: 40 of the 44 files and folders in it (the rest are asked about separately)"))
+    }
+
+    @Test func answersAreReadAsTheyComeAndFromAReplyThatWasCutOff() async throws {
+        let whole = #"{"files":[{"file":"Downloads/a {1}.pdf","action":"move","to":"Bills/\"2026\" }","reason":"a \\ b"},"#
+            + #"{"file":"Downloads/b.pdf","action":"leave","to":"","reason":"é{"}]}"#
+        let all = FilingAssistant.AnswerReader.answers(in: whole)
+        #expect(all.map(\.file) == ["Downloads/a {1}.pdf", "Downloads/b.pdf"])
+        #expect(all[0].to == "Bills/\"2026\" }" && all[0].reason == "a \\ b" && all[1].reason == "é{")
+        // Character by character: each answer once, at the brace that closes it.
+        var reader = FilingAssistant.AnswerReader()
+        var seenAt: [Int] = []
+        for (index, character) in whole.enumerated() where !reader.read(String(character)).isEmpty { seenAt.append(index) }
+        let firstEnd = try #require(whole.range(of: "},{"))
+        #expect(seenAt == [whole.distance(from: whole.startIndex, to: firstEnd.lowerBound), whole.count - 3] && reader.count == 2)
+        // Cut off in the middle of the second answer: the first counts. No list at all: nothing.
+        #expect(FilingAssistant.AnswerReader.answers(in: String(whole.dropLast(20))).map(\.file) == ["Downloads/a {1}.pdf"])
+        #expect(FilingAssistant.AnswerReader.answers(in: "Sorry, I cannot help with that.").isEmpty && FilingAssistant.AnswerReader.answers(in: "").isEmpty)
+        // An item that is no answer is passed over.
+        #expect(FilingAssistant.AnswerReader.answers(in: #"{"files":[{"file":"x"},{"file":"y","action":"leave","to":"","reason":""}]}"#).map(\.file) == ["y"])
+
+        // A reply cut off at the model's limit: what is whole in it is kept, and only the rest is asked about again.
+        let home = try Home()
+        let only: Set<String> = ["Downloads/empty.txt", "Downloads/scan0042.pdf", "Downloads/Water bill 2026-10.pdf"]
+        let model = StandIn([[Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills")]])
+        let first = StandIn.text(of: [Self.answer("Downloads/empty.txt", "leave"), Self.answer("Downloads/scan0042.pdf", "leave"),
+                                      Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills")])
+        model.texts = [String(first.dropLast(40))]
+        let run = await FilingAssistant.run(survey: home.survey(), model: model, only: only)
+        #expect(model.asked.count == 2 && run.secondLook == 1 && run.unanswered == [])
+        #expect(!model.asked[1].contains("Downloads/empty.txt") && !model.asked[1].contains("scan0042") && model.asked[1].contains("Water bill 2026-10.pdf"))
+        #expect(run.proposals.map(\.itemURL.lastPathComponent) == ["empty.txt", "scan0042.pdf", "Water bill 2026-10.pdf"])
+    }
+
+    @Test func aRunGivesItsProposalsAsEachRequestIsAnswered() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let model = StandIn([
+            // The third file of this request is left out, and asked about once more at the end.
+            [Self.answer("Downloads/empty.txt", "leave"), Self.answer("Downloads/Invoice 103 Birch Dental.pdf", "move", "Clients/Birch Dental/Invoices")],
+            [Self.answer("Downloads/scan0042.pdf", "leave"), Self.answer("Downloads/Water bill 2026-09 (1).pdf", "trash"),
+             Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills")],
+            [Self.answer("Downloads/Subfolder", "leave")],
+            [Self.answer("Desktop/notes.txt", "move", "Home/Bills")],
+        ])
+        let given = Given()
+        let store = ProposalStore()
+        let run = await FilingAssistant.run(survey: survey, model: model, batchSize: 3, deliver: { delivery in
+            given.add(delivery)
+            await store.take(delivery)
+        })
+        let all = given.all
+        #expect(all.map { $0.proposals.map(\.itemURL.lastPathComponent) } == [
+            ["empty.txt", "Invoice 103 Birch Dental.pdf"], ["scan0042.pdf", "Water bill 2026-09 (1).pdf", "Water bill 2026-10.pdf"],
+            ["Subfolder"], ["notes.txt"],
+        ])
+        // Everything the run holds was given, once, and is the very proposal the run holds: nothing is added after.
+        #expect(all.flatMap(\.proposals).map(\.id).sorted() == run.proposals.map(\.id).sorted())
+        #expect(all.allSatisfy { $0.withdrawn.isEmpty })
+        #expect(all.map(\.askedFolders) == [[], [], [home.home.appendingPathComponent("Downloads/Subfolder").standardized.path], []])
+        #expect(await store.pending().map(\.id).sorted() == run.proposals.map(\.id).sorted())
+    }
+
+    @Test func aSecondLookThatAnswersDifferentlyTakesThePlaceOfWhatWasGiven() async throws {
+        let home = try Home()
+        let kept = home.home.appendingPathComponent("Work/shop_signage")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("signage".utf8).write(to: kept.appendingPathComponent("Old sign.pdf"))
+        let survey = home.survey()
+        let only: Set<String> = ["Downloads/empty.txt"]
+        // The first answer names a folder that looks like a kept one; asked again, the model takes the kept one.
+        var given = Given()
+        var store = ProposalStore()
+        var run = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")],
+                                                                           [Self.answer("Downloads/empty.txt", "move", "Work/shop_signage")]]),
+                                            only: only, deliver: { [given, store] in given.add($0); await store.take($0) })
+        #expect(given.all.count == 2 && given.all[0].proposals[0].flag != nil && given.all[1].proposals[0].to == kept.standardized.path)
+        #expect(given.all[1].withdrawn.isEmpty && given.all[1].proposals.map(\.id) == run.proposals.map(\.id))
+        // In the store the second took the first's place.
+        #expect(await store.pending().map(\.id) == run.proposals.map(\.id))
+        #expect(await store.all().first { $0.proposal.id == given.all[0].proposals[0].id }?.decided?.decision == .outOfDate)
+
+        // Asked again, it names a place nothing can be filed in: what was given is taken back.
+        given = Given()
+        store = ProposalStore()
+        run = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")],
+                                                                       [Self.answer("Downloads/empty.txt", "move", "Downloads/Signs")]]),
+                                        only: only, deliver: { [given, store] in given.add($0); await store.take($0) })
+        #expect(run.proposals.isEmpty && given.all.count == 2)
+        #expect(given.all[1].proposals.isEmpty && given.all[1].withdrawn == [given.all[0].proposals[0].id])
+        #expect(await store.pending().isEmpty)
+    }
+
+    @Test func aLooseFoldersAnswersAreGivenOnceEveryRequestAboutItIsAnswered() async throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let trip = home.home.appendingPathComponent("Downloads/Lisbon trip").standardized.path
+        // The folder in two pieces, a request each. The folder's own answer comes with the first; an answer for a
+        // file in it that goes elsewhere comes with the second.
+        let model = StandIn([
+            [Self.answer("Downloads/Lisbon trip", "move", "Travel/Lisbon"), Self.answer("Downloads/Lisbon trip/Map.pdf", "move", "Home/Bills")],
+            [Self.answer("Downloads/Lisbon trip/Day 2/Tram.jpg", "move", "Home/Bills")],
+        ])
+        let given = Given()
+        let store = ProposalStore()
+        // Waiting from an earlier run: a place for a file in the folder.
+        var old = Proposal(by: "m", item: URL(fileURLWithPath: trip + "/Hotel booking.pdf"), action: .move, to: home.home.appendingPathComponent("Home"), reason: "")
+        old.inside = trip
+        await store.add([old])
+        let run = await FilingAssistant.run(survey: survey, model: model, only: ["Downloads/Lisbon trip"], batchSize: 4, pieceSize: 3,
+                                            deliver: { given.add($0); await store.take($0) })
+        #expect(model.asked.count == 2)
+        // Nothing after the first request: moving the folder then would take the tram's picture along.
+        #expect(given.all.count == 1)
+        #expect(given.all[0].proposals.map(\.itemURL.lastPathComponent) == ["Lisbon trip", "Map.pdf", "Tram.jpg"])
+        #expect(given.all[0].askedFolders == [trip] && given.all[0].proposals.map(\.id) == run.proposals.map(\.id))
+        #expect(await store.pending().map(\.id) == run.proposals.map(\.id))
+    }
+
+    @Test func whatAModelWritesIsGivenWhileItWrites() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let answers = [Self.answer("Downloads/empty.txt", "leave"), Self.answer("Downloads/Invoice 103 Birch Dental.pdf", "move", "Clients/Birch Dental/Invoices"),
+                       Self.answer("Desktop/notes.txt", "leave"), Self.answer("Downloads/scan0042.pdf", "leave"),
+                       Self.answer("Downloads/Water bill 2026-09 (1).pdf", "trash"), Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills"),
+                       Self.answer("Downloads/Subfolder", "leave")]
+        let model = Writer(answers)
+        let given = Given()
+        let progress = Kept<String>()
+        let run = await FilingAssistant.run(survey: survey, model: model, progress: { progress.add("\($0.done) of \($0.total)") },
+                                            deliverEvery: 0, deliver: { given.add($0) })
+        // One request for everything, read as it was written: a file's proposal as soon as its answer is whole, the
+        // loose folder's once the request is answered.
+        #expect(model.asked == 1 && run.calls.count == 1 && run.secondLook == 0 && !run.stopped)
+        #expect(given.all.map { $0.proposals.map(\.itemURL.lastPathComponent) } == [
+            ["empty.txt"], ["Invoice 103 Birch Dental.pdf"], ["notes.txt"], ["scan0042.pdf"], ["Water bill 2026-09 (1).pdf"], ["Water bill 2026-10.pdf"], ["Subfolder"],
+        ])
+        #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
+        #expect(run.calls[0].reply?.inputTokens == 1_000)
+        // The count on the page goes up answer by answer.
+        let said = progress.all
+        #expect(said.first == "0 of 8" && said.last == "8 of 8" && said.contains("3 of 8"))
+
+        // Without anyone to give to, it is asked for its reply whole.
+        let whole = Writer(answers)
+        let quiet = await FilingAssistant.run(survey: survey, model: whole)
+        #expect(whole.asked == 1 && quiet.proposals.count == 7)
+    }
+
+    @Test func stoppingWhileAModelWritesKeepsWhatItHadWritten() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        // Two answers, then nothing more.
+        let model = Writer([Self.answer("Downloads/empty.txt", "leave"), Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills"),
+                            Self.answer("Downloads/scan0042.pdf", "leave")], hangAfter: 3)
+        let given = Given()
+        let task = Task { await FilingAssistant.run(survey: survey, model: model, deliverEvery: 0, deliver: { given.add($0) }) }
+        while given.all.count < 2 { try await Task.sleep(for: .milliseconds(10)) }
+        task.cancel()
+        let run = await task.value
+        #expect(run.stopped && run.calls.count == 1 && run.calls[0].error == "stopped" && run.calls[0].reply == nil)
+        // The record keeps the text that had come.
+        #expect(run.calls[0].partial == model.pieces.prefix(3).joined())
+        #expect(run.proposals.map(\.itemURL.lastPathComponent) == ["empty.txt", "Water bill 2026-10.pdf"])
+        #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
     }
 }

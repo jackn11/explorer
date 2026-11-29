@@ -116,6 +116,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     var suggestingLine: String { runner?.progress?.line ?? "" }
     private var proposalsObserver: NSObjectProtocol?
     private var runObserver: NSObjectProtocol?
+    /// A reading for suggestions that arrived is under way, and more arrived meanwhile (`showArrivals`).
+    private var arriving = false
+    private var arrivedMore = false
 
     isolated deinit {
         for observer in [proposalsObserver, runObserver] {
@@ -424,12 +427,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     public func show(_ location: Location, selecting urls: [URL]) {
         loadViewIfNeeded()
         if proposalsObserver == nil, let store = services.filing?.proposals {
-            // Suggestions made in the background (`FilingAutopilot`) show as they arrive.
+            // Suggestions show as they arrive: those made in the background (`FilingAutopilot`), and those of a run
+            // under way, which gives what it has while the rest is asked about.
             proposalsObserver = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: store, queue: .main) { [weak self] _ in
-                MainActor.assumeIsolated {
-                    guard let self, self.suggesting == nil, self.working == nil else { return }
-                    self.reload()
-                }
+                MainActor.assumeIsolated { self?.showArrivals() }
             }
         }
         if runObserver == nil, let runner {
@@ -490,6 +491,29 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     // MARK: Reading the records
 
+    /// Reads the records again because suggestions arrived, one reading at a time: while a model writes its
+    /// answers they arrive faster than a long history is read, and a reading begun anew at each arrival would
+    /// never get to its end.
+    func showArrivals() {
+        guard working == nil else { return }
+        if arriving {
+            arrivedMore = true
+            return
+        }
+        arriving = true
+        reload()
+        let reading = loading
+        Task { [weak self] in
+            await reading?.value
+            guard let self else { return }
+            self.arriving = false
+            if self.arrivedMore {
+                self.arrivedMore = false
+                self.showArrivals()
+            }
+        }
+    }
+
     /// Reads the proposals and the record again, and what is true of them now (off the main thread).
     func reload() {
         guard let filing = services.filing else {
@@ -531,8 +555,25 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 // one) is the user's to tick.
                 if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
             }
+            // What is selected in To Review stays selected, by what it is: suggestions arrive while a run is under
+            // way, and each arrival lays the rows out again (a table filled again forgets its selection).
+            let selected = self.reviewTable.selectedRowIndexes.compactMap { self.reviewRows.indices.contains($0) ? self.reviewRows[$0] : nil }
             self.rebuildRows()
             self.render()
+            if !selected.isEmpty {
+                let again = self.reviewRows.indices.filter { index in selected.contains { Self.isSameRow($0, self.reviewRows[index]) } }
+                self.reviewTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
+            }
+        }
+    }
+
+    /// Whether two rows of To Review are the same thing: the same suggestion, or the same group (whatever it
+    /// holds by now).
+    static func isSameRow(_ a: ReviewRow, _ b: ReviewRow) -> Bool {
+        switch (a, b) {
+        case (.proposal(let first), .proposal(let second)): first == second
+        case (.group(let first), .group(let second)): first.kind == second.kind
+        default: false
         }
     }
 

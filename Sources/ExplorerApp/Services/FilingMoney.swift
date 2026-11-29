@@ -5,8 +5,9 @@ import Foundation
 /// suggestions it starts by itself. One line a run in "Filing Spend.jsonl" beside the record of changes, appended
 /// and never rewritten; kept in memory only for tests.
 ///
-/// Why there is a limit: one request costs 3 to 10 cents with the larger model, more in a larger home (it carries
-/// the outline of the home), and Explorer asks by itself when new files land in Downloads.
+/// Why there is a limit: asking about a file costs about a tenth of a cent with the larger model, more in a larger
+/// home (a request shows the folders that may matter for its files), and Explorer asks by itself when new files
+/// land in Downloads.
 public nonisolated final class FilingMoney: @unchecked Sendable {
     public struct Entry: Codable, Sendable, Equatable {
         public var time: Date
@@ -17,6 +18,9 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         public var requests: Int
         /// The loose files and folders asked about.
         public var items: Int
+        /// Everything asked about: those, and what is inside the folders. Nil in lines written before this was
+        /// noted.
+        public var asked: Int?
         /// True for a run Explorer started by itself.
         public var automatic: Bool
     }
@@ -74,13 +78,14 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         set { lock.lock(); pageNote = newValue; lock.unlock() }
     }
 
-    /// Writes down what a run cost. A run whose model has no known price is counted at what a request usually
-    /// costs, so that the limit still holds.
+    /// Writes down what a run cost. A run whose model has no known price is counted at what asking about that
+    /// many items usually costs, so that the limit still holds.
     public func record(_ run: FilingRun, automatic: Bool, at time: Date = Date()) {
         let requests = run.calls.filter { $0.reply != nil }.count
         guard requests > 0 else { return }
-        let entry = Entry(time: time, model: run.model, cost: run.cost ?? Double(requests) * Self.usual(for: run.model),
-                          estimated: run.cost == nil ? true : nil, requests: requests, items: run.looseFiles, automatic: automatic)
+        let asked = run.looseFiles + (run.insideItems ?? 0)
+        let entry = Entry(time: time, model: run.model, cost: run.cost ?? Double(asked) * Self.usual(for: run.model),
+                          estimated: run.cost == nil ? true : nil, requests: requests, items: run.looseFiles, asked: asked, automatic: automatic)
         lock.lock()
         entries.append(entry)
         lock.unlock()
@@ -108,22 +113,34 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
             .reduce(0) { $0 + $1.cost }
     }
 
-    /// What a request to `model` costs, from its last runs here; before there are any, what the lab measured.
-    public func perRequest(model: String) -> Double {
+    /// A run teaches what an item costs only when it asked about at least this many: asking about one file
+    /// costs ten times as much a file as asking about a hundred (every request carries the rules and the top of
+    /// the home), and what an estimate is for is the large runs.
+    static let learntFrom = 20
+
+    /// What asking `model` about one item costs, from its last larger runs here; before there are any, what the
+    /// lab measured.
+    public func perItem(model: String) -> Double {
         lock.lock()
-        let recent = entries.filter { $0.model == model && $0.requests > 0 && $0.estimated != true }.suffix(20)
+        let recent = entries.filter { $0.model == model && ($0.asked ?? 0) >= Self.learntFrom && $0.estimated != true }.suffix(20)
         lock.unlock()
-        let requests = recent.reduce(0) { $0 + $1.requests }
-        return requests > 0 ? recent.reduce(0) { $0 + $1.cost } / Double(requests) : Self.usual(for: model)
+        let asked = recent.reduce(0) { $0 + ($1.asked ?? 0) }
+        return asked > 0 ? recent.reduce(0) { $0 + $1.cost } / Double(asked) : Self.usual(for: model)
     }
 
-    /// What a request costs before any has been made here: the lab's figure for its middle homes, at the listed
-    /// price with nothing read back from the model's cache (a run's requests are never read back). With
-    /// gpt-6.2-sol a request of 40 loose files was about 3 cents in homes of 130 to 200 folders, 7 in homes of 700
-    /// to 2,000 and 10 in homes of 2,000 to 10,000; with gpt-6-luna a twentieth of that. A model nothing is known
-    /// of is taken for the dearer.
+    /// About what asking `model` about `items` items would cost.
+    public func estimate(items: Int, model: String) -> Double {
+        Double(max(0, items)) * perItem(model: model)
+    }
+
+    /// What an item costs before any larger run was made here: the lab's figures at the listed prices, from the
+    /// dearer end of what it measured (homes of 2,000 to 10,000 folders). With gpt-6.2-sol, asked 200 items a
+    /// request, a file cost 0.06 to 0.14 cents; a model asked 40 items a request sends more for each file, 0.12 to
+    /// 0.2 cents at gpt-6.2-sol's prices, and a model nothing is known of is taken for that; gpt-6-luna costs a
+    /// twentieth of it.
     static func usual(for model: String) -> Double {
-        model.lowercased().contains("luna") ? 0.005 : 0.07
+        if model.lowercased().contains("luna") { return 0.0001 }
+        return FilingAssistant.takesLargeRequests(model) ? 0.0012 : 0.002
     }
 
     /// Dollars as the page says them: "$1.24", "$10" for whole dollars, "under 1¢".

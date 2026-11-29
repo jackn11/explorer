@@ -99,6 +99,13 @@ extension FilingViewController {
         } else if suggesting == nil {
             showEnding(of: runner)
         }
+        // A step of a run that is already showing changes its line and its bar only. The lists are left as they
+        // are: filled again they lose what is selected in them, and steps come several a second while a model
+        // writes its answers.
+        if runner.progress != nil, !progressBar.isHidden {
+            infoLabel.stringValue = suggestingLine
+            return
+        }
         render()
     }
 
@@ -135,7 +142,7 @@ extension FilingViewController {
     /// on.
     func confirmCost(requests: Int, estimate: Double, model: String) async -> Bool {
         let alert = NSAlert()
-        alert.messageText = "This takes about \(requests) requests: roughly \(FilingMoney.said(estimate))"
+        alert.messageText = "This takes about \(requests) request\(requests == 1 ? "" : "s"): roughly \(FilingMoney.said(estimate))"
         alert.informativeText = "That is what \(model) usually costs for this much. Nothing moves until you file the suggestions."
         alert.addButton(withTitle: "Suggest Places")
         alert.addButton(withTitle: "Cancel")
@@ -224,7 +231,8 @@ extension FilingViewController {
         let left = top.count - placed
         let inside = run.proposals.count - top.count
         let asked = run.calls.filter { $0.reply != nil }.flatMap(\.files).count
-        if asked == 0 {
+        // Nothing asked, and nothing kept of an answer that was stopped while it was being written.
+        if asked == 0 && run.proposals.isEmpty {
             let error = run.calls.compactMap(\.error).first { $0 != "stopped" }
             return error.map { "The model could not be asked: \($0)" } ?? "Stopped before anything was asked."
         }
@@ -237,7 +245,7 @@ extension FilingViewController {
         var facts = [run.model, Duration.seconds(run.seconds).formatted(.units(allowed: [.minutes, .seconds], width: .abbreviated))]
         if let cost = run.cost { facts.append(FilingMoney.said(cost)) }
         line += " " + facts.joined(separator: " · ")
-        if run.stopped { line += " · stopped after \(asked) files" }
+        if run.stopped { line += asked > 0 ? " · stopped after \(asked) files" : " · stopped" }
         if let unanswered = run.unanswered, !unanswered.isEmpty { line += " · \(unanswered.count) got no answer" }
         let failed = run.calls.filter { $0.error != nil && $0.error != "stopped" }
         if !failed.isEmpty { line += " · \(failed.flatMap(\.files).count) files not asked: \(failed[0].error!)" }

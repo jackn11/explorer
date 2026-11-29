@@ -4,9 +4,10 @@ import Testing
 
 /// The requests Explorer builds against the filing lab's own, byte for byte, on one of the lab's made-up homes.
 /// Runs only when EXPLORER_FILING_PARITY names a folder holding the home (`home/<person>`) and the lab's requests
-/// for it, written by the lab's method with ties broken by path: `prompts.json` for a home of single loose files,
-/// `prompts-folders.json` for one with loose folders (asked with everything in them, 40 items a piece, a folder
-/// answered for as a whole).
+/// for it, written by the lab's `parity.py` on this Mac (its method with ties broken by path): `prompts.json` for
+/// a home of single loose files, `prompts-folders.json` for one with loose folders (asked with everything in them,
+/// a folder answered for as a whole). Each says how many items a request holds (`size`: 40, or 200 as for the
+/// model asked with large requests).
 @Suite struct FilingLabParityTests {
     static var folder: URL? {
         ProcessInfo.processInfo.environment["EXPLORER_FILING_PARITY"].map { URL(fileURLWithPath: $0, isDirectory: true) }
@@ -20,6 +21,8 @@ import Testing
         var prompts: [String]
         var batches: [[String]]
         var identical: [String: String]?
+        /// Items a request, and a piece of a loose folder, hold at most; 40 where the lab did not say.
+        var size: Int?
     }
 
     static func home(in folder: URL) throws -> URL {
@@ -49,11 +52,13 @@ import Testing
         let dump = try JSONDecoder().decode(Dump.self, from: Data(contentsOf: folder.appendingPathComponent("prompts.json")))
         let survey = HomeSurvey.make(home: try Self.home(in: folder), reading: .bytes)
         let shortlist = FolderShortlist(survey)
-        let batches = stride(from: 0, to: survey.loose.count, by: 40).map { Array(survey.loose[$0..<min(survey.loose.count, $0 + 40)]) }
+        let size = dump.size ?? FilingAssistant.batchSize
+        let batches = stride(from: 0, to: survey.loose.count, by: size).map { Array(survey.loose[$0..<min(survey.loose.count, $0 + size)]) }
         #expect(batches.map { $0.map(\.path) } == dump.batches)
         let mine = batches.map { FilingPrompt.text(for: $0, survey: survey, shortlist: shortlist, proposed: []) }
         let same = try Self.compare(mine, with: dump.prompts, in: folder, named: "files")
-        print("FILING PARITY: \(same) of \(dump.prompts.count) requests the same, \(survey.loose.count) loose files, \(survey.order.count) folders")
+        #expect(mine.count == dump.prompts.count)
+        print("FILING PARITY: \(same) of \(dump.prompts.count) requests of \(size) the same, \(survey.loose.count) loose files, \(survey.order.count) folders")
     }
 
     @Test(.enabled(if: FilingLabParityTests.has("prompts-folders.json"))) func theRequestsWithLooseFoldersAreTheLabsRequests() throws {
@@ -61,7 +66,8 @@ import Testing
         let dump = try JSONDecoder().decode(Dump.self, from: Data(contentsOf: folder.appendingPathComponent("prompts-folders.json")))
         let survey = HomeSurvey.make(home: try Self.home(in: folder), reading: .bytes)
         let shortlist = FolderShortlist(survey)
-        let batches = FilingAssistant.batches(of: FilingAssistant.units(of: survey, only: nil, pieceSize: 40), batchSize: 40)
+        let size = dump.size ?? FilingAssistant.batchSize
+        let batches = FilingAssistant.batches(of: FilingAssistant.units(of: survey, only: nil, pieceSize: size), batchSize: size)
         #expect(batches.map { $0.flatMap { $0.asked.map(\.path) } } == dump.batches)
         // The loose folders that are exact copies of kept ones.
         let copies = Dictionary(uniqueKeysWithValues: survey.looseFolders.compactMap { each in each.top.identicalTo.map { (each.top.path, $0) } })
@@ -73,7 +79,7 @@ import Testing
         #expect(mine.count == dump.prompts.count)
         let same = try Self.compare(mine, with: dump.prompts, in: folder, named: "folders")
         let inside = survey.looseFolders.reduce(0) { $0 + $1.items.count }
-        print("FILING PARITY WITH FOLDERS: \(same) of \(dump.prompts.count) requests the same, \(survey.loose.count) loose files, "
+        print("FILING PARITY WITH FOLDERS: \(same) of \(dump.prompts.count) requests of \(size) the same, \(survey.loose.count) loose files, "
               + "\(survey.looseFolders.count) loose folders holding \(inside) items, \(survey.order.count) folders")
     }
 }
