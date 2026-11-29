@@ -102,8 +102,9 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             self?.rowClicked(row, modifiers: modifiers)
         }
         outlineView.setAccessibilityLabel("Sidebar")
-        // Files can be dropped on a folder's or a disk's row, on the Trash, and between the favourites
-        // (a new favourite); a favourite can be dragged to another place among them.
+        // Files can be dropped on a folder's or a disk's row, on the Trash, on a tag, on Filing and on
+        // AirDrop, and between the favourites (a new favourite); a favourite can be dragged to another
+        // place among them.
         outlineView.registerForDraggedTypes(FileDrops.draggedTypes + [SidebarFavorites.dragType])
         outlineView.setDraggingSourceOperationMask(.move, forLocal: true)
         outlineView.setDraggingSourceOperationMask([], forLocal: false)
@@ -117,6 +118,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
                   case .folder? = self.dropPlace(item: node, childIndex: NSOutlineViewDropOnItemIndex) else { return nil }
             return row
         }
+        outlineView.onDragLeft = { [weak self] in self?.dragLeft() }
         outlineView.spring.open = { [weak self] row in
             guard let self, let row = row as? Int else { return }
             self.rowClicked(row, modifiers: [])
@@ -496,6 +498,9 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         case tag(String)
         /// The Filing row: where the files belong is asked about, as for files dropped on the Filing page.
         case filing
+        /// AirDrop's row: the files go to the system's AirDrop window, which lists the people nearby, as
+        /// files dropped on the AirDrop page do.
+        case airDrop
     }
 
     private func dropPlace(item: Any?, childIndex index: Int) -> DropPlace? {
@@ -503,6 +508,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         if case .trash = row.kind { return .trash }
         if case .tag(let name, _) = row.kind { return .tag(name) }
         if row.kind == .filing { return .filing }
+        if row.kind == .airDrop { return .airDrop }
         switch row.kind {
         case .folder, .volume, .home, .iCloudDrive:
             return Self.fileURL(of: row, destinations: destinations).map { .folder($0) }
@@ -513,6 +519,13 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
 
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                             proposedChildIndex index: Int) -> NSDragOperation {
+        let operation = dropOperation(info, item: item, childIndex: index)
+        showDropPointer(for: operation, info: info)
+        return operation
+    }
+
+    /// What a drop there would do.
+    private func dropOperation(_ info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> NSDragOperation {
         // A gap between the favourites: a favourite moves there, or the dragged files become favourites.
         if let position = favoritePosition(item: item, childIndex: index) {
             if let moving = draggedFavorite(info) {
@@ -537,9 +550,38 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             // dropped silently, so the files slide back instead.
             guard let asking = services.filing?.asking, !asking.gate.isTaken else { return [] }
             return FileDrops.urls(in: info).isEmpty ? [] : .generic
+        case .airDrop:
+            return FileDrops.urls(in: info).isEmpty ? [] : .copy
         case nil:
             return []
         }
+    }
+
+    /// Whether the no-entry pointer is up, put there by the sidebar.
+    private(set) var showsNoEntryPointer = false
+
+    /// Files held over a place of the sidebar that cannot take them get Finder's no-entry pointer (a circle
+    /// with a line through it); where they can go, the pointer is the drag's usual one again. A favourite
+    /// being moved among the favourites keeps the usual pointer.
+    private func showDropPointer(for operation: NSDragOperation, info: any NSDraggingInfo) {
+        guard let pointer = services.dragPointer else { return }
+        let refused = operation.isEmpty && draggedFavorite(info) == nil && !FileDrops.urls(in: info).isEmpty
+        if refused {
+            // (Put up at every move: the system may have changed it in between.)
+            pointer(.operationNotAllowed)
+            showsNoEntryPointer = true
+        } else if showsNoEntryPointer {
+            // The system leaves a pointer set by the app in place: it is put back by hand, as the drag's own.
+            pointer(operation.contains(.copy) ? .dragCopy : operation.contains(.link) ? .dragLink : .arrow)
+            showsNoEntryPointer = false
+        }
+    }
+
+    /// The drag left the sidebar or ended: the no-entry pointer goes.
+    func dragLeft() {
+        guard showsNoEntryPointer else { return }
+        showsNoEntryPointer = false
+        services.dragPointer?(.arrow)
     }
 
     public func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
@@ -579,6 +621,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             guard !urls.isEmpty, let asking = services.filing?.asking, !asking.gate.isTaken else { return false }
             delegate?.sidebar(self, suggestPlacesFor: urls)
             return true
+        case .airDrop:
+            guard !urls.isEmpty else { return false }
+            let taken = services.workspace.sendWithAirDrop(urls)
+            if !taken { services.feedback.errorSound() }
+            return taken
         case nil:
             return false
         }

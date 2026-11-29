@@ -11,6 +11,24 @@ final class SidebarOutlineView: NSOutlineView {
     /// Called at every whole reload; tests count them (changes are applied row by row, not by reloading).
     var onReload: (() -> Void)?
 
+    /// Called when a drag leaves the sidebar, is dropped or ends.
+    var onDragLeft: (() -> Void)?
+
+    override func draggingExited(_ sender: (any NSDraggingInfo)?) {
+        super.draggingExited(sender)
+        onDragLeft?()
+    }
+
+    override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
+        super.concludeDragOperation(sender)
+        onDragLeft?()
+    }
+
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        super.draggingEnded(sender)
+        onDragLeft?()
+    }
+
     private var clickModifiers: NSEvent.ModifierFlags = []
     /// Whether AppKit sent the action for the press being handled.
     private var didReportClick = false
