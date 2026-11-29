@@ -97,6 +97,10 @@ final class FilingAskSheet: NSViewController {
     private(set) var offer: FilingCreditClient.Offer?
     private(set) var account: FilingCreditClient.Account?
     private(set) var creditState = CreditState.checking
+    private let setup: FilingSetup
+    /// The key of the way of paying that is set up: the one a run would ask with.
+    let waitingKey: FilingKeychain.Item
+    private var keyAskedFor = false
     /// The way of paying that is set up is credit (or nothing is set up yet, and credit comes first).
     let wantsCredit: Bool
     /// The user has changed something in this sheet, or the sheet has followed the credit service's first answer:
@@ -149,14 +153,19 @@ final class FilingAskSheet: NSViewController {
         self.pollEvery = pollEvery
         self.subject = subject
         self.looseCount = looseCount
+        self.setup = setup
         var choice = setup.choice()
         wantsCredit = credit != nil && choice.provider == .credit
+        waitingKey = wantsCredit ? .creditKey : .ownKey
+        // The person opened the sheet: a secret they refused the Keychain's dialog for may be asked about again.
+        // Whether keys are kept is told without reading them.
+        setup.askAgain()
         // Credit shows first only where it is known to be usable.
-        let usableBefore = setup.secret(.creditKey) != nil || setup.offer() != nil
+        let usableBefore = setup.has(.creditKey) || setup.offer() != nil
         if credit == nil || (choice.provider == .credit && !usableBefore) { choice.provider = .ownKey }
         initial = choice
-        hasOwnKey = setup.secret(.ownKey) != nil
-        hasCreditKey = setup.secret(.creditKey) != nil
+        hasOwnKey = setup.has(.ownKey)
+        hasCreditKey = setup.has(.creditKey)
         automatic = setup.automatic()
         offer = setup.offer()
         super.init(nibName: nil, bundle: nil)
@@ -370,6 +379,8 @@ final class FilingAskSheet: NSViewController {
         view = root
         showOffer()
         render()
+        // With credit, the look at the account comes first: it keeps the key anew where it can.
+        if waitingKey == .ownKey { askForWaitingKey() }
         if credit != nil {
             creditWork = Task { [weak self] in
                 guard let self else { return }
@@ -467,6 +478,7 @@ final class FilingAskSheet: NSViewController {
         } catch {
             creditState = .unreachable
         }
+        askForWaitingKey()
         followCredit()
         if let before = awaitingMoreThan, let account, account.boughtCents > before, !account.pending {
             awaitingMoreThan = nil
@@ -474,6 +486,17 @@ final class FilingAskSheet: NSViewController {
         }
         showOffer()
         render()
+    }
+
+    /// The key that is set up, when it is kept and the Keychain gives it only after asking the person, is asked
+    /// for now, once, while they are here: allowed, it is this copy's own from then on (`FilingSecrets`), and
+    /// the suggestions Explorer starts by itself can use it again. So pressing Suggest Places… is enough, with
+    /// no loose file to ask about either. Where the key can be had quietly, or none is kept, nothing is asked.
+    func askForWaitingKey() {
+        guard !keyAskedFor else { return }
+        keyAskedFor = true
+        guard setup.has(waitingKey), setup.quietSecret(waitingKey) == nil else { return }
+        _ = setup.secret(waitingKey)
     }
 
     /// After the credit service's first answer the sheet shows the way of paying that can be used, unless the user

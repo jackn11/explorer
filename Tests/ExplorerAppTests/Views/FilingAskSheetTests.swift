@@ -483,6 +483,118 @@ extension UITests {
             #expect(refusing.secret(.creditAccount) == nil)
         }
 
+        /// What a setup was asked, in order.
+        nonisolated final class Noted: @unchecked Sendable {
+            // The lock guards `list`.
+            private var list: [String] = []
+            private let lock = NSLock()
+            func note(_ what: String) { lock.lock(); list.append(what); lock.unlock() }
+            var all: [String] { lock.lock(); defer { lock.unlock() }; return list }
+            func count(_ prefix: String) -> Int { all.filter { $0.hasPrefix(prefix) }.count }
+        }
+
+        /// A setup whose every question about a secret is noted. `quiet`: what a quiet read gives (nil: the
+        /// Keychain would have to ask).
+        private func noting(_ setup: FilingSetup, quiet: @escaping @Sendable (FilingKeychain.Item) -> String? = { _ in nil }) -> (FilingSetup, Noted) {
+            let asked = Noted()
+            var noted = setup
+            let plain = setup.secret
+            noted.secret = { asked.note("read \($0.rawValue)"); return plain($0) }
+            noted.quietSecret = { asked.note("quiet \($0.rawValue)"); return quiet($0) }
+            noted.has = { asked.note("has \($0.rawValue)"); return plain($0) != nil }
+            noted.askAgain = { asked.note("again") }
+            return (noted, asked)
+        }
+
+        @Test func openingTheSheetAsksForAKeyOnlyWhereTheKeychainWouldNotGiveItQuietly() async throws {
+            // The usual case, a key this copy saved: the sheet knows it is kept and can start without a read that
+            // could bring up the dialog.
+            let (kept, quietly) = noting(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey), creditKey: "sk-made-up-credit"),
+                                         quiet: { $0 == .ownKey ? "sk-kept" : nil })
+            let sheet = await makeSheet(kept)
+            #expect(sheet.suggestButton.isEnabled && sheet.keyField.placeholderString?.isEmpty == false)
+            #expect(quietly.count("read") == 0 && quietly.all.filter { $0.hasPrefix("quiet") } == ["quiet Own key"] && quietly.count("has") >= 2)
+            // Opening it is the person's doing: a secret they refused may be asked about again.
+            #expect(quietly.all.first == "again")
+
+            // A key another copy saved, which the Keychain gives only after asking: asked for once, now, though
+            // there is no loose file to press Suggest Places for. Only the key that is set up, and only once.
+            let (foreign, asked) = noting(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey), creditKey: "sk-made-up-credit"))
+            let waiting = await makeSheet(foreign, looseCount: 0)
+            #expect(!waiting.suggestButton.isEnabled)
+            #expect(asked.all.filter { $0.hasPrefix("read") } == ["read Own key"])
+            waiting.askForWaitingKey()
+            #expect(asked.count("read") == 1)
+            // No key kept: nothing to ask for.
+            let (empty, nothing) = noting(.inMemory(choice: FilingChoice(provider: .ownKey)))
+            _ = await makeSheet(empty)
+            #expect(nothing.count("read") == 0 && nothing.count("quiet") == 0)
+
+            // With credit the look at the account comes first; the key is asked for after it, where still needed,
+            // and not again at the looks that follow.
+            let credit = Credit()
+            let (onCredit, creditAsked) = noting(.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit",
+                                                           offer: Self.offer))
+            let paying = await makeSheet(onCredit, credit: credit)
+            #expect(creditAsked.all.filter { $0.hasPrefix("read") } == ["read Credit key"])
+            await paying.loadCredit()
+            #expect(creditAsked.count("read") == 1)
+        }
+
+        @Test func aRunNobodyAskedForNeverAsksTheKeychain() {
+            let (setup, asked) = noting(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey), creditKey: "sk-made-up-credit"))
+            // A run Explorer starts by itself takes the key only where the Keychain gives it without asking.
+            #expect(setup.service(quietly: true) == nil)
+            #expect(asked.all == ["quiet Own key"])
+            // The person's own run asks for the one key it needs.
+            #expect(setup.service()?.key == "sk-kept")
+            #expect(asked.all.filter { $0.hasPrefix("read") } == ["read Own key"])
+            // Where nothing could be done with a key, it is not asked for at all.
+            let (unready, unasked) = noting(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey, model: " ")))
+            #expect(unready.service() == nil && unready.service(quietly: true) == nil && unasked.all.isEmpty)
+            let (unbought, never) = noting(.inMemory(choice: FilingChoice(provider: .credit), creditKey: "sk-made-up-credit"))
+            #expect(unbought.service() == nil && never.all.isEmpty)
+            // A quiet read that has the key serves the run.
+            let (known, _) = noting(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey)), quiet: { _ in "sk-kept" })
+            #expect(known.service(quietly: true)?.key == "sk-kept")
+        }
+
+        @Test func aCreditAccountTheKeychainRefusedIsNotTakenForNoCredit() async throws {
+            let configuration = URLSessionConfiguration.ephemeral
+            configuration.protocolClasses = [Service.self]
+            let client = FilingCreditClient(service: URL(string: "https://credit.example")!, session: URLSession(configuration: configuration))
+            Service.asked = []
+            Service.replies = []
+            // The account is kept, and the person refused the Keychain's dialog for it.
+            var refused = FilingSetup.inMemory(choice: FilingChoice())
+            refused.has = { $0 == .creditAccount }
+            let desk = FilingCreditDesk.live(client: client, setup: refused)
+            await #expect(throws: FilingCreditDesk.Failure.self) { _ = try await desk.account() }
+            // Buying now would open a second account and strand the first one's credit: no page, and nothing asked.
+            await #expect(throws: FilingCreditDesk.Failure.self) { _ = try await desk.buy(500) }
+            #expect(Service.asked.isEmpty && refused.secret(.creditAccount) == nil)
+            #expect("\(FilingCreditDesk.Failure.unread)" == "Your Keychain would not give Explorer its credit account")
+
+            // A look compares the kept key quietly: one that cannot be had without asking is kept anew, unasked.
+            let offer = #""server":"https://openrouter.ai/api/v1","factor":1.5,"top_ups":[500],"models":["#
+                + #"{"id":"maker/small-model","name":"Cheaper","about":"","input":0.3,"cached":0.04,"output":1.0}]"#
+            Service.replies = [(200, #"{"credit":{"left_cents":500,"bought_cents":500},"pending":false,"disabled":false,"key":"sk-made-up-credit","# + offer + "}"),
+                               (200, #"{"credit":{"left_cents":480,"bought_cents":500},"pending":false,"disabled":false,"key":"sk-made-up-credit","# + offer + "}")]
+            let (setup, asked) = noting(.inMemory(choice: FilingChoice(), creditAccount: "xc_made_up", creditKey: "sk-from-another-copy"))
+            let looking = FilingCreditDesk.live(client: client, setup: setup)
+            let first = try await looking.account()
+            #expect(first?.leftCents == 500)
+            #expect(asked.all == ["read Credit account", "quiet Credit key"])
+            // Kept anew by this copy. A quiet read that has the same key saves nothing.
+            #expect(setup.secret(.creditKey) == "sk-made-up-credit")
+            var knowing = FilingSetup.inMemory(choice: FilingChoice(), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit")
+            let saves = Noted()
+            let keep = knowing.saveSecret
+            knowing.saveSecret = { saves.note($0.rawValue); return keep($0, $1) }
+            let second = try await FilingCreditDesk.live(client: client, setup: knowing).account()
+            #expect(second?.leftCents == 480 && saves.all.isEmpty)
+        }
+
         /// A model that answers "leave" for one file, and keeps what it was made from.
         nonisolated final class Model: FilingModel, @unchecked Sendable {
             let name: String

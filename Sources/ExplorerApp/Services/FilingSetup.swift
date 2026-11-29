@@ -34,7 +34,17 @@ public nonisolated struct FilingChoice: Sendable, Equatable {
 public nonisolated struct FilingSetup: Sendable {
     public var choice: @Sendable () -> FilingChoice
     public var saveChoice: @Sendable (FilingChoice) -> Void
+    /// A secret, for something the person has just asked for: the Keychain may ask them about it, once in a run
+    /// of the app (`FilingSecrets`).
     public var secret: @Sendable (FilingKeychain.Item) -> String?
+    /// A secret for work nobody asked for just now (suggestions Explorer starts by itself): never a dialog; nil
+    /// also when the Keychain would have to ask.
+    public var quietSecret: @Sendable (FilingKeychain.Item) -> String?
+    /// Whether a secret is kept, told without reading it: never a dialog.
+    public var has: @Sendable (FilingKeychain.Item) -> Bool
+    /// The person has just done something that needs the secrets (opened the sheet, pressed Suggest Places): one
+    /// they refused the Keychain's dialog for may be asked about once more.
+    public var askAgain: @Sendable () -> Void
     /// Keeps a secret, or forgets it when nil. False when the Keychain refused.
     public var saveSecret: @Sendable (FilingKeychain.Item, String?) -> Bool
     /// What the credit service last said it offers: the server its keys are for, the models and their prices.
@@ -44,13 +54,19 @@ public nonisolated struct FilingSetup: Sendable {
     public var automatic: @Sendable () -> Bool
     public var saveAutomatic: @Sendable (Bool) -> Void
 
+    /// `quietSecret` and `has` left out: answered from `secret`, which then must never ask (a setup in memory).
     public init(choice: @escaping @Sendable () -> FilingChoice, saveChoice: @escaping @Sendable (FilingChoice) -> Void,
                 secret: @escaping @Sendable (FilingKeychain.Item) -> String?, saveSecret: @escaping @Sendable (FilingKeychain.Item, String?) -> Bool,
                 offer: @escaping @Sendable () -> FilingCreditClient.Offer?, saveOffer: @escaping @Sendable (FilingCreditClient.Offer?) -> Void,
-                automatic: @escaping @Sendable () -> Bool, saveAutomatic: @escaping @Sendable (Bool) -> Void) {
+                automatic: @escaping @Sendable () -> Bool, saveAutomatic: @escaping @Sendable (Bool) -> Void,
+                quietSecret: (@Sendable (FilingKeychain.Item) -> String?)? = nil, has: (@Sendable (FilingKeychain.Item) -> Bool)? = nil,
+                askAgain: @escaping @Sendable () -> Void = {}) {
         self.choice = choice
         self.saveChoice = saveChoice
         self.secret = secret
+        self.quietSecret = quietSecret ?? secret
+        self.has = has ?? { secret($0) != nil }
+        self.askAgain = askAgain
         self.saveSecret = saveSecret
         self.offer = offer
         self.saveOffer = saveOffer
@@ -59,16 +75,21 @@ public nonisolated struct FilingSetup: Sendable {
     }
 
     /// The server, key and model to ask with now. Nil while what was chosen is not ready: no key yet, an address
-    /// that is none, or credit never bought.
-    public func service() -> FilingService? {
+    /// that is none, or credit never bought; nil too when the Keychain refused the key.
+    ///
+    /// `quietly`: for a run nobody asked for just now. The Keychain's dialog never comes up for it; where the key
+    /// could only be had by asking, the answer is nil, until the person presses Suggest Places themselves.
+    public func service(quietly: Bool = false) -> FilingService? {
         let choice = choice()
+        let secret = quietly ? quietSecret : secret
         switch choice.provider {
         case .ownKey:
             let model = choice.model.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard let key = secret(.ownKey), let server = FilingService.address(choice.server), !model.isEmpty else { return nil }
+            // The key last: it is not asked for where nothing could be done with it.
+            guard let server = FilingService.address(choice.server), !model.isEmpty, let key = secret(.ownKey) else { return nil }
             return FilingService(server: server, key: key, model: model, price: FilingPrice.listed(for: model))
         case .credit:
-            guard let key = secret(.creditKey), let offer = offer(),
+            guard let offer = offer(), let key = secret(.creditKey),
                   let model = offer.models.first(where: { $0.id == choice.creditModel }) ?? offer.models.first else { return nil }
             return FilingService(server: offer.server, key: key, model: model.id, price: model.price(times: offer.factor), onCredit: true,
                                  request: model.request)
@@ -87,7 +108,7 @@ public nonisolated struct FilingSetup: Sendable {
             let defaults = UserDefaults.standard
             // Until the user chooses: their own key when they have given one, else credit.
             let provider = defaults.string(forKey: providerDefault).flatMap(FilingProvider.init(rawValue:))
-                ?? (FilingKeychain.read(.ownKey) != nil ? .ownKey : .credit)
+                ?? (FilingKeychain.has(.ownKey) ? .ownKey : .credit)
             return FilingChoice(provider: provider,
                                 server: defaults.string(forKey: serverDefault) ?? FilingService.openAI.absoluteString,
                                 model: defaults.string(forKey: modelDefault) ?? OpenAIFiling.Choice.best.rawValue,
@@ -104,7 +125,8 @@ public nonisolated struct FilingSetup: Sendable {
         offer: { UserDefaults.standard.data(forKey: offerDefault).flatMap { try? JSONDecoder().decode(FilingCreditClient.Offer.self, from: $0) } },
         saveOffer: { UserDefaults.standard.set($0.flatMap { try? JSONEncoder().encode($0) }, forKey: offerDefault) },
         automatic: { UserDefaults.standard.object(forKey: automaticDefault) as? Bool ?? true },
-        saveAutomatic: { UserDefaults.standard.set($0, forKey: automaticDefault) })
+        saveAutomatic: { UserDefaults.standard.set($0, forKey: automaticDefault) },
+        quietSecret: { FilingKeychain.read($0, quietly: true) }, has: { FilingKeychain.has($0) }, askAgain: { FilingKeychain.askAgain() })
 
     /// Kept in memory only (tests). `key` is a key of the user's own; with one, the choice is to use it.
     public static func inMemory(key: String? = nil, choice: FilingChoice = FilingChoice(provider: .ownKey), automatic: Bool = false,
@@ -180,8 +202,15 @@ public nonisolated struct FilingCreditDesk: Sendable {
 
     public nonisolated enum Failure: Error, CustomStringConvertible {
         case keychain
+        /// The credit account is in the Keychain and could not be read (the person refused the dialog).
+        case unread
 
-        public var description: String { "Your Keychain would not keep the credit account" }
+        public var description: String {
+            switch self {
+            case .keychain: "Your Keychain would not keep the credit account"
+            case .unread: "Your Keychain would not give Explorer its credit account"
+            }
+        }
     }
 
     /// The credit service itself. What it says is kept in `setup` as it comes: the account's token at the first
@@ -195,15 +224,23 @@ public nonisolated struct FilingCreditDesk: Sendable {
                 return offer
             },
             account: {
-                guard let token = setup.secret(.creditAccount) else { return nil }
+                guard let token = setup.secret(.creditAccount) else {
+                    // An account that is kept and was refused is not "no credit yet".
+                    if setup.has(.creditAccount) { throw Failure.unread }
+                    return nil
+                }
                 let account = try await client.account(token)
                 setup.saveOffer(account.offer)
-                // A key that cannot be kept cannot be asked with: better said now than at the first run.
-                if let key = account.key, key != setup.secret(.creditKey), !setup.saveSecret(.creditKey, key) { throw Failure.keychain }
+                // A key that cannot be kept cannot be asked with: better said now than at the first run. The kept
+                // key is only compared, so it is read quietly: one that cannot be had without asking is kept anew.
+                if let key = account.key, key != setup.quietSecret(.creditKey), !setup.saveSecret(.creditKey, key) { throw Failure.keychain }
                 return account
             },
             buy: { cents in
-                let checkout = try await client.checkout(cents: cents, account: setup.secret(.creditAccount))
+                let token = setup.secret(.creditAccount)
+                // Buying without the account that is kept would open a second one and strand the first one's credit.
+                if token == nil, setup.has(.creditAccount) { throw Failure.unread }
+                let checkout = try await client.checkout(cents: cents, account: token)
                 if let token = checkout.account, !setup.saveSecret(.creditAccount, token) { throw Failure.keychain }
                 return checkout.page
             })
