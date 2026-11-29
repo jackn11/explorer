@@ -212,7 +212,9 @@ public actor ProposalStore {
         refresh()
         var added: [Proposal] = []
         var replaced: [String] = []
-        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true { replaced.append(waiting.id) }
+        // (Not what the user chose a place for: that is the user's word about the item, and it stands until a
+        // new suggestion for that item takes it over, below.)
+        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true && chosen[waiting.id] == nil { replaced.append(waiting.id) }
         // A place the user chose for the item (`chosen`) is the user's word about the item, not about one
         // suggestion: it goes over to the proposal that replaces the one it was made for.
         var carried: [(from: String, to: Proposal, choice: Chosen)] = []
@@ -243,7 +245,16 @@ public actor ProposalStore {
     private func carry(_ carried: [(from: String, to: Proposal, choice: Chosen)]) {
         let time = Date()
         var lines: [Line] = []
-        for (from, proposal, choice) in carried where !Self.says(proposal, choice) {
+        for (from, proposal, choice) in carried {
+            if Self.says(proposal, choice) {
+                // The suggestion itself says the place now, so no choice is needed; but a box the user had
+                // unticked stays unticked. (It came back ticked, and the next File moved the file.)
+                guard unticked.contains(from) else { continue }
+                let tick = Tick(id: proposal.id, ticked: false, time: time)
+                lines.append(Line(tick: tick))
+                apply(tick)
+                continue
+            }
             let again = Chosen(id: proposal.id, to: choice.to, trash: choice.trash, time: time)
             let tick = Tick(id: proposal.id, ticked: !unticked.contains(from), time: time)
             lines += [Line(choice: again), Line(tick: tick)]
@@ -346,6 +357,11 @@ public actor ProposalStore {
     /// takes the decision back.
     public func decide(_ ids: [String], _ decision: ProposalDecision, run: String? = nil, at time: Date = Date()) {
         refresh()
+        // Only what still waits can go out of date. A page that had not heard of a filing made on another page
+        // wrote "out of date" over "filed", in no run: the filing's Undo then brought the files back and none of
+        // their suggestions.
+        let ids = decision == .outOfDate ? ids.filter { self.decision($0) == nil } : ids
+        guard !ids.isEmpty else { return }
         note(ids.map { Decided(id: $0, decision: decision, time: time, run: run) })
     }
 
@@ -372,7 +388,17 @@ public actor ProposalStore {
         guard let filed = proposals.first(where: { $0.id == id }) else { return nil }
         let from = folder.standardized.path
         note([Decided(id: id, decision: .declined, time: time, run: run, putBack: from)])
-        let item: URL? = ChangedItem.read(filed.itemURL) != nil ? filed.itemURL : (places.count == 1 ? places[0] : nil)
+        // The item that came back: where it landed, when it is one place; else what is at its old place, if that
+        // is the item itself. (Whatever stood at the old place was taken for it: with another file of that name
+        // there since, the row was made for that file, and the one put back had none.)
+        let item: URL?
+        if places.count == 1 {
+            item = places[0]
+        } else if let now = ChangedItem.read(filed.itemURL), filed.identity == nil || now.identity == filed.identity {
+            item = filed.itemURL
+        } else {
+            item = nil
+        }
         guard let item else { return nil }
         var left = Proposal(made: time, by: "explorer", item: item, action: .leave, reason: filed.reason)
         left.declined = Proposal.Declined(action: filed.action, to: filed.to, name: filed.name, putBack: from)

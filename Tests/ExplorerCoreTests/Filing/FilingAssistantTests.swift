@@ -251,6 +251,34 @@ import Testing
         #expect(dropped.top.files == 1 && dropped.top.identicalTo == nil)
         #expect(dropped.items.map(\.path) == ["Home/Bills", "Home/Bills/Water bill 2026-09.pdf"])
         #expect(dropped.items[1].identicalTo == nil)
+        // What was dropped is loose for this survey, not kept: the folder is not among the kept folders, nor is
+        // anything in it, and the request does not show it as a folder that keeps those files.
+        #expect(survey.folders["Home"] == nil && survey.folders["Home/Bills"] == nil && !survey.order.contains { $0 == "Home" || $0.hasPrefix("Home/") })
+    }
+
+    /// Files dropped from a kept folder are not shown as files that folder already keeps: the folder is shown
+    /// with what else it holds (its other files, its subfolders), so that where the dropped ones belong is
+    /// asked afresh. (Shown both ways, each was answered "already where it belongs".)
+    @Test func filesDroppedFromAKeptFolderAreNotAlsoShownAsKeptThere() throws {
+        let home = try Home()
+        let kitchen = home.home.appendingPathComponent("Documents/Kitchen")
+        for (path, text) in [("Rye loaf.pdf", "Rye loaf, the recipe"), ("Sourdough starter.pdf", "Notes on the sourdough starter"), ("Oven manual.pdf", "Oven manual"),
+                             ("Soups/Leek and potato.pdf", "Leek and potato soup"), ("Cakes/Lemon drizzle.pdf", "Lemon drizzle cake")] {
+            let url = kitchen.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let dropped = ["Rye loaf.pdf", "Sourdough starter.pdf"].map { kitchen.appendingPathComponent($0) }
+        let survey = HomeSurvey.make(home: home.home, extra: dropped, only: Set(dropped.map { HomeSurvey.path(of: $0, home: home.home) }), reading: .bytes)
+        #expect(survey.loose.map(\.path) == ["Documents/Kitchen/Rye loaf.pdf", "Documents/Kitchen/Sourdough starter.pdf"])
+        // The folder keeps what was not dropped, and its subfolders are kept folders as before.
+        #expect(survey.folders["Documents/Kitchen"]?.map(\.name) == ["Oven manual.pdf"])
+        #expect(survey.folders["Documents/Kitchen/Soups"]?.map(\.name) == ["Leek and potato.pdf"])
+        #expect(survey.order.contains("Documents/Kitchen") && survey.order.contains("Documents/Kitchen/Cakes"))
+        // The request: the two files are asked about, and the folder is not said to hold them.
+        let text = FilingPrompt.folders(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey))
+        #expect(text.contains("Documents/Kitchen/  (1 file") && !text.contains("newest: Rye") && !text.contains("newest: Sourdough"))
+        #expect(!text.components(separatedBy: "\n").contains { $0.hasPrefix("    Rye ") || $0.hasPrefix("    Sourdough ") })
     }
 
     /// A trip's folder in Downloads: two files, a folder with a file in it, a hidden file.
@@ -860,6 +888,275 @@ import Testing
         let small = await FilingAssistant.run(survey: few.survey(), model: failing)
         #expect(failing.asked.count == 1 && small.fellBackFrom == nil && small.failedCalls == 1 && small.proposals.isEmpty)
         #expect(small.filesNotAsked.count == 8)
+    }
+
+    /// Writes its answers as they come and loses the connection in the middle of its first one, after `answered`
+    /// of them; every later request is answered whole. Or refuses everything for a reason asking for less cannot
+    /// cure.
+    nonisolated final class Dropping: FilingModel, @unchecked Sendable {
+        struct KeyRefused: FilingFailureForGood, CustomStringConvertible {
+            var isForGood: Bool { true }
+            var description: String { "The server answered 401: Incorrect API key" }
+        }
+
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let answered: Int
+        let refusesAll: Bool
+        /// As a model answers when asked properly: for a loose folder one answer, and none for what is in it.
+        let onlyTops: Bool
+        private let lock = NSLock()
+        private var requests: [[String]] = []
+        init(answered: Int = 0, refusesAll: Bool = false, onlyTops: Bool = false) {
+            self.answered = answered
+            self.refusesAll = refusesAll
+            self.onlyTops = onlyTops
+        }
+        var asked: [[String]] { lock.withLock { requests } }
+
+        private func note(_ request: String) -> (names: [String], number: Int) {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            return lock.withLock {
+                requests.append(names)
+                return (names, requests.count)
+            }
+        }
+        private func reply(_ names: [String]) -> FilingReply {
+            FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let (names, _) = note(request)
+            if refusesAll { throw KeyRefused() }
+            return reply(names)
+        }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let (names, number) = note(request)
+            return AsyncThrowingStream { continuation in
+                if self.refusesAll {
+                    continuation.finish(throwing: KeyRefused())
+                } else if number == 1 {
+                    // The first `answered` answers, whole, and then the line goes dead.
+                    let answerable = self.onlyTops ? names.filter { $0.split(separator: "/").count <= 2 } : names
+                    let written = StandIn.text(of: answerable.prefix(self.answered).map { FilingAssistantTests.answer($0, "leave") })
+                    continuation.yield(.text(String(written.dropLast(2))))
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                } else {
+                    continuation.yield(.reply(self.reply(names)))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    /// A large request that failed after part of its answer had come was not refused for its size: what it
+    /// answered is kept, and only what it left unanswered is asked about once more. (All of it was asked again in
+    /// small requests, the answered items paid for twice, and the run kept to the dearer size.) What such a
+    /// request cost is counted, from the lengths, though no reply said what it used.
+    @Test func aRequestThatFailsPartWayIsAskedAgainOnlyForWhatItLeftUnanswered() async throws {
+        let home = try crowded()
+        let survey = home.survey()
+        let model = Dropping(answered: 100)
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: model, deliver: { given.add($0) })
+        // One request for everything; it dies after 100 answers (the 86 single files are the first of them).
+        #expect(model.asked.count == 2 && model.asked[0].count == 179)
+        let first = Set(model.asked[0].prefix(100))
+        #expect(first.contains("Downloads/Scan 1.pdf") && first.contains("Downloads/Scan 80.pdf"))
+        // Asked again: only what has no answer yet, in one request, and no file that was answered.
+        #expect(model.asked[1].count < 179 && !model.asked[1].contains { $0.hasPrefix("Downloads/Scan ") })
+        #expect(run.fellBackFrom == nil && run.failedCalls == 1 && run.calls.count == 2 && !run.stopped)
+        #expect(run.calls[0].reply == nil && run.calls[0].partial != nil && run.calls[1].reply != nil)
+        // Every item has its answer, from one request or the other, and none is said not to have been asked: the
+        // 86 single files were answered for by the request that died.
+        #expect(run.proposals.count == 88 && run.unanswered == [] && run.filesNotAsked.isEmpty)
+        #expect(run.calls[0].answered.count == 86 && run.calls[0].answered.allSatisfy { $0.split(separator: "/").count == 2 })
+        #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
+        // What the dead request cost is in the run's cost, told from what was sent and what had been written.
+        let estimated = try #require(run.estimatedPart)
+        let replied = (1_000 * 2.0 + 100 * 10.0) / 1_000_000
+        #expect(estimated > 0 && abs((run.cost ?? 0) - (replied + estimated)) < 0.000001)
+
+        // A model answers for a loose folder once, and for nothing in it that stays with it. A folder answered for
+        // that way before the answer broke off is not asked about again; the one the answer broke off at is.
+        // (Every loose folder was asked about again, having items with no answer of their own.)
+        let asAModel = Dropping(answered: 88, onlyTops: true)
+        let second = await FilingAssistant.run(survey: survey, model: asAModel, deliver: { _ in })
+        #expect(asAModel.asked.count == 2 && !asAModel.asked[1].isEmpty && !asAModel.asked[1].contains { $0.hasPrefix("Downloads/Bag") })
+        #expect(second.proposals.count == 88 && second.unanswered == [] && second.filesNotAsked.isEmpty)
+        #expect(second.askedFolders?.contains(home.home.appendingPathComponent("Downloads/Bag").standardized.path) == true)
+        // Broken off right after the Bag's own answer, the Bag is the one asked about again.
+        let atTheBag = Dropping(answered: 87, onlyTops: true)
+        _ = await FilingAssistant.run(survey: survey, model: atTheBag, deliver: { _ in })
+        #expect(atTheBag.asked.count == 2 && atTheBag.asked[1].contains { $0.hasPrefix("Downloads/Bag") })
+
+        // Refused for a reason asking for less cannot cure (the key): asked once, not five times more.
+        let refused = Dropping(refusesAll: true)
+        let nothing = await FilingAssistant.run(survey: survey, model: refused, deliver: { _ in })
+        #expect(refused.asked.count == 1 && nothing.fellBackFrom == nil && nothing.failedCalls == 1 && nothing.proposals.isEmpty)
+        #expect(nothing.cost == 0 && nothing.estimatedPart == nil)
+    }
+
+    /// A git repository lying loose in Downloads, or inside a loose folder, is one item, as a package is: nothing
+    /// in it is listed or asked about, so nothing is suggested out of it.
+    @Test func aRepositoryLyingLooseIsOneItemAndNothingInItIsAskedAbout() throws {
+        let home = try Home()
+        for (path, text) in [
+            ("Downloads/tidewatch/.git/HEAD", "ref: refs/heads/main\n"), ("Downloads/tidewatch/README.md", "tidewatch: how to build it"),
+            ("Downloads/tidewatch/src/parser.swift", "// tidewatch parser"),
+            ("Downloads/Odds/notes.txt", "odds and ends"), ("Downloads/Odds/wrenbase/.git/HEAD", "ref: refs/heads/main\n"),
+            ("Downloads/Odds/wrenbase/main.go", "// wrenbase"),
+        ] {
+            let url = home.home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let survey = home.survey()
+        let repository = try #require(survey.loose.first { $0.path == "Downloads/tidewatch" })
+        #expect(repository.isPackage && !survey.looseFolders.contains { $0.top.path == "Downloads/tidewatch" })
+        let odds = try #require(survey.looseFolders.first { $0.top.path == "Downloads/Odds" })
+        #expect(odds.items.map(\.path).sorted() == ["Downloads/Odds/notes.txt", "Downloads/Odds/wrenbase"])
+        #expect(odds.items.first { $0.path == "Downloads/Odds/wrenbase" }?.isPackage == true)
+        #expect(survey.everyLooseItem.allSatisfy { !$0.path.hasSuffix("README.md") && !$0.path.hasSuffix("parser.swift") && !$0.path.hasSuffix("main.go") })
+    }
+
+    /// A look made before repositories were one item listed a loose repository like any loose folder, and may have
+    /// left suggestions for things inside it. Once the repository is asked about anew, as one item, and answered,
+    /// those are out of date: it is named among the loose folders answered whole.
+    @Test func whatWaitedForThingsInsideALooseRepositoryIsOutOfDateOnceItIsAskedAboutAsOneItem() async throws {
+        let home = try Home()
+        for (path, text) in [("Downloads/moorhen/.git/HEAD", "ref: refs/heads/main\n"), ("Downloads/moorhen/README.md", "moorhen: notes on building it")] {
+            let url = home.home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let repository = home.home.appendingPathComponent("Downloads/moorhen").standardized.path
+        let survey = HomeSurvey.make(home: home.home, only: ["Downloads/moorhen"], reading: .bytes)
+        #expect(survey.loose.map(\.path) == ["Downloads/moorhen"])
+        let model = StandIn([[["file": "Downloads/moorhen", "action": "leave", "to": "", "reason": "a repository"]]])
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: model, deliver: { given.add($0) })
+        #expect(run.askedFolders == [repository])
+        #expect(given.all.flatMap(\.askedFolders) == [repository])
+        // What an earlier look suggested for a file inside it goes when the new answer comes.
+        let store = ProposalStore()
+        var old = Proposal(by: "an earlier look", item: URL(fileURLWithPath: repository + "/README.md"), action: .move,
+                           to: home.home.appendingPathComponent("Home/Bills"), reason: "taken for a paper")
+        old.inside = repository
+        await store.add([old])
+        await store.add(run.proposals, insideAsked: Set(run.askedFolders ?? []))
+        #expect(await store.pending().contains { $0.id == old.id } == false)
+    }
+
+    /// Answers with something that cannot be used, as a server does that cut the answer off: an error that says
+    /// what the request used.
+    nonisolated final class CutOff: FilingModel, @unchecked Sendable {
+        struct Unusable: FilingFailurePaid, CustomStringConvertible {
+            let used: FilingUsed?
+            var description: String { "The answer could not be read: it was cut off" }
+        }
+        let name = "some/short-model"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            throw Unusable(used: FilingUsed(inputTokens: 3_000, cachedTokens: 1_000, outputTokens: 500))
+        }
+    }
+
+    /// A request the server answered with something that could not be used was paid for: the run's cost counts
+    /// what the server said it used, exactly, not as an estimate. (It cost nothing in the record, and the month's
+    /// limit never saw it.)
+    @Test func aRequestAnsweredWithSomethingUnusableIsCountedAtWhatItUsed() async throws {
+        let home = try Home()
+        let run = await FilingAssistant.run(survey: home.survey(), model: CutOff(), deliver: { _ in })
+        #expect(run.failedCalls == run.calls.count && run.calls.allSatisfy { $0.reply == nil && $0.partial == nil && $0.used != nil })
+        let each = (2_000 * 2.0 + 1_000 * 0.1 + 500 * 10.0) / 1_000_000
+        #expect(abs((run.cost ?? 0) - each * Double(run.calls.count)) < 0.0000001 && run.estimatedPart == nil)
+    }
+
+    /// A server that cuts every answer off after `most` items: a request for more ends in an error with that many
+    /// answered, one for no more is answered whole.
+    nonisolated final class ShortAnswers: FilingModel, @unchecked Sendable {
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let most: Int
+        private let lock = NSLock()
+        private var requests: [[String]] = []
+        init(most: Int) { self.most = most }
+        var asked: [[String]] { lock.withLock { requests } }
+
+        private func note(_ request: String) -> [String] {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            lock.withLock { requests.append(names) }
+            return names
+        }
+        private func reply(_ names: [String]) -> FilingReply {
+            FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply { reply(note(request)) }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let names = note(request)
+            return AsyncThrowingStream { continuation in
+                if names.count > self.most {
+                    let written = StandIn.text(of: names.prefix(self.most).map { FilingAssistantTests.answer($0, "leave") })
+                    continuation.yield(.text(String(written.dropLast(2))))
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                } else {
+                    continuation.yield(.reply(self.reply(names)))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    /// Where the answers are cut off by their length, asking once more about what was left unanswered is cut off
+    /// as well. The rest is then asked about in requests of the usual size, each small enough for its answer, and
+    /// nothing is left unasked. (There was no third request: what two answers did not hold was never asked about.)
+    @Test func whereAnswersAreCutShortTheRestIsAskedAboutInSmallRequests() async throws {
+        let home = try crowded()
+        let model = ShortAnswers(most: 60)
+        let run = await FilingAssistant.run(survey: home.survey(), model: model, deliver: { _ in })
+        // All 179 at once: 60 answered. The 119 left: 60 more (26 files, and the answer breaks off inside the folder
+        // of 90). Then the two folders in requests of the usual size.
+        #expect(model.asked.map(\.count) == [179, 119, 41, 41, 13], "\(model.asked.map(\.count))")
+        #expect(run.fellBackFrom == 119 && run.failedCalls == 2 && !run.stopped)
+        #expect(run.filesNotAsked.isEmpty && run.unanswered == [] && run.proposals.count == 88)
+    }
+
+    /// Answers every request but the second one that asks about the Bag folder.
+    nonisolated final class FailsOnePiece: FilingModel, @unchecked Sendable {
+        let name = "some/other-model"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        let fails: Bool
+        private let lock = NSLock()
+        private var aboutTheBag = 0
+        init(fails: Bool) { self.fails = fails }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            let piece = lock.withLock { () -> Int in
+                if names.contains(where: { $0.hasPrefix("Downloads/Bag") }) { aboutTheBag += 1 }
+                return names.contains(where: { $0.hasPrefix("Downloads/Bag") }) ? aboutTheBag : 0
+            }
+            if fails, piece == 2 { throw URLError(.timedOut) }
+            return FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name)
+        }
+    }
+
+    /// A loose folder asked about in several requests is said to be asked about anew only when every one of them
+    /// was answered: then its new answer stands for all of it, and what waited for things inside it is out of
+    /// date. With one request failed it is not said, and what waited stays.
+    @Test func aLooseFolderIsAskedAboutAnewOnlyWhenAllOfItWasAnswered() async throws {
+        let home = try crowded()
+        let survey = home.survey()
+        let bag = HomeSurvey.url(of: "Downloads/Bag", home: survey.home).standardized.path
+        let whole = Given()
+        let all = await FilingAssistant.run(survey: survey, model: FailsOnePiece(fails: false), deliver: { whole.add($0) })
+        #expect(all.failedCalls == 0 && all.askedFolders?.contains(bag) == true)
+        #expect(whole.all.flatMap(\.askedFolders).contains(bag))
+        let part = Given()
+        let some = await FilingAssistant.run(survey: survey, model: FailsOnePiece(fails: true), deliver: { part.add($0) })
+        #expect(some.failedCalls == 1 && some.askedFolders?.contains(bag) == false)
+        #expect(!part.all.flatMap(\.askedFolders).contains(bag))
+        // The small folder, asked about in one answered request, is said as before.
+        #expect(some.askedFolders?.isEmpty == false)
     }
 
     @Test func stoppingDuringALargeRequestDoesNotAskAgainInSmallOnes() async throws {

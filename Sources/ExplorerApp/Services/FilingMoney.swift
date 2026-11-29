@@ -81,15 +81,21 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
     /// Writes down what a run cost. A run whose model has no known price is counted at what asking about that
     /// many items usually costs, so that the limit still holds.
     public func record(_ run: FilingRun, automatic: Bool, at time: Date = Date()) {
-        let requests = run.calls.filter { $0.reply != nil }.count
+        // The requests that were paid for: the answered ones, and those that ended with no reply after part of
+        // their answer had come (stopped, the connection lost). A run of only such requests was not written
+        // down at all, and the month's limit never saw it.
+        let paid = run.calls.filter { $0.reply != nil || $0.partial != nil || $0.used != nil }
+        let requests = paid.count
         guard requests > 0 else { return }
-        // What was asked about is what the answered requests asked about. A run that was stopped, or whose later
+        // What was asked about is what those requests asked about. A run that was stopped, or whose later
         // requests failed, set out to ask about more (its own totals count every loose item): counted whole, a
         // model with no listed price was charged for all of it, and a priced one seemed far cheaper an item
         // than it is.
-        let asked = Set(run.calls.filter { $0.reply != nil }.flatMap(\.files)).count
+        let asked = Set(paid.flatMap(\.files)).count
+        // A cost told in part from lengths is an estimate: it counts toward the limit and teaches no price.
+        let estimated = run.cost == nil || run.estimatedPart != nil
         let entry = Entry(time: time, model: run.model, cost: run.cost ?? Double(asked) * Self.usual(for: run.model),
-                          estimated: run.cost == nil ? true : nil, requests: requests, items: run.looseFiles, asked: asked, automatic: automatic)
+                          estimated: estimated ? true : nil, requests: requests, items: run.looseFiles, asked: asked, automatic: automatic)
         lock.lock()
         entries.append(entry)
         lock.unlock()

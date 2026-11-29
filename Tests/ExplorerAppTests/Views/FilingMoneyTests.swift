@@ -98,6 +98,73 @@ import Testing
         #expect(abs(learning.perItem(model: "some/priced-model") - 0.08 / Double(answered)) < 0.000001)
     }
 
+    /// Writes one answer of each request and then loses the connection.
+    nonisolated final class PartWay: FilingModel, @unchecked Sendable {
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        func answer(_ request: String, schema: Data) async throws -> FilingReply { throw URLError(.networkConnectionLost) }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let files = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") } ?? []
+            return AsyncThrowingStream { continuation in
+                if let first = files.first {
+                    continuation.yield(.text("{\"files\":[{\"file\":\"\(first)\",\"action\":\"leave\",\"to\":\"\",\"reason\":\"\"},"))
+                }
+                continuation.finish(throwing: URLError(.networkConnectionLost))
+            }
+        }
+    }
+
+    /// A run none of whose requests got a reply, though each had begun to be answered, was paid for: it is written
+    /// down, at what the lengths tell, and counts toward the month's limit. (It was not written down at all.) As
+    /// an estimate it teaches nothing about what an item costs.
+    @Test func aRunWhoseRequestsEndedPartWayIsWrittenDown() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("filing-money-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Downloads"), withIntermediateDirectories: true)
+        for number in 1...30 { try Data("a".utf8).write(to: home.appendingPathComponent("Downloads/file \(number).pdf")) }
+        let run = await FilingAssistant.run(survey: HomeSurvey.make(home: home, reading: .bytes), model: PartWay(), deliver: { _ in })
+        #expect(!run.calls.isEmpty && run.calls.allSatisfy { $0.reply == nil && $0.partial != nil })
+        let estimated = try #require(run.estimatedPart)
+        #expect(estimated > 0 && run.cost == estimated)
+        let money = FilingMoney.inMemory(limit: estimated / 2)
+        let january = Date(timeIntervalSince1970: 1_800_000_000)
+        money.record(run, automatic: false, at: january)
+        #expect(abs(money.spent(inMonthOf: january) - estimated) < 0.0000001 && money.isReached(inMonthOf: january))
+        #expect(money.perItem(model: "gpt-6.2-sol") == 0.0012)
+    }
+
+    /// Answers with something that cannot be used, as a server does that cut the answer off, and says what the
+    /// request used.
+    nonisolated final class CutOff: FilingModel, @unchecked Sendable {
+        struct Unusable: FilingFailurePaid, CustomStringConvertible {
+            let used: FilingUsed?
+            var description: String { "The answer could not be read: it was cut off" }
+        }
+        let name = "some/short-model"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            throw Unusable(used: FilingUsed(inputTokens: 3_000, cachedTokens: 1_000, outputTokens: 500))
+        }
+    }
+
+    /// A run whose requests were answered with something that could not be used (cut off at the model's limit) was
+    /// paid for: it is written down at what the server said it used and counts toward the month's limit. (It was
+    /// not written down, and Explorer, asking again by itself every half hour, never reached its limit.)
+    @Test func aRunWhoseAnswersCouldNotBeUsedIsWrittenDownAtWhatItUsed() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("filing-money-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Downloads"), withIntermediateDirectories: true)
+        for number in 1...30 { try Data("a".utf8).write(to: home.appendingPathComponent("Downloads/file \(number).pdf")) }
+        let run = await FilingAssistant.run(survey: HomeSurvey.make(home: home, reading: .bytes), model: CutOff(), deliver: { _ in })
+        #expect(!run.calls.isEmpty && run.calls.allSatisfy { $0.reply == nil && $0.used != nil })
+        let cost = try #require(run.cost)
+        #expect(cost > 0 && run.estimatedPart == nil)
+        let money = FilingMoney.inMemory(limit: cost / 2)
+        let january = Date(timeIntervalSince1970: 1_800_000_000)
+        money.record(run, automatic: true, at: january)
+        #expect(abs(money.spent(inMonthOf: january) - cost) < 0.0000001 && money.isReached(inMonthOf: january))
+    }
+
     @Test func whatAnItemCostsIsLearntFromTheLargerRunsHere() async throws {
         let money = FilingMoney.inMemory()
         // Before any run: what the lab measured, for the model asked 200 items a request (under any server's name

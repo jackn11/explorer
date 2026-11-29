@@ -135,6 +135,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What holds the page's suggestions together (`pageKeys`): a suggestion with nothing to decide is shown
     /// with them when it shares one.
     private var pageKeySet: Set<String> = []
+    /// Suggestions the last filing (or Move to Trash) could not carry out and left as they were, their items
+    /// still there. They stay on the page and are not counted against its size: counted, one of them kept every
+    /// group that did not fit beside it off the page, until it was declined.
+    private(set) var leftAsTheyWere: Set<String> = []
     /// Whether "Leave Where They Are" lists its files. Closed to begin with: nothing is asked about them (they
     /// stay where they are), so they are not what the page is opened for. A click on the heading opens it.
     private(set) var showsLeft = false
@@ -681,13 +685,27 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             // What is selected in To Review stays selected, by what it is: suggestions arrive while a run is under
             // way, and each arrival lays the rows out again (a table filled again forgets its selection).
-            let selected = self.reviewTable.selectedRowIndexes.compactMap { self.reviewRows.indices.contains($0) ? self.reviewRows[$0] : nil }
-            self.rebuildRows()
-            self.render()
-            if !selected.isEmpty {
-                let again = self.reviewRows.indices.filter { index in selected.contains { Self.isSameRow($0, self.reviewRows[index]) } }
-                self.reviewTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
+            self.keepingSelections {
+                self.rebuildRows()
+                self.render()
             }
+        }
+    }
+
+    /// Lays the lists out again with what is selected in each still selected, by what it is: a table filled again
+    /// forgets its selection. History's was not kept, so a change selected there to be put back lost its
+    /// selection at every arrival of a run under way, about once a second.
+    func keepingSelections(_ layOut: () -> Void) {
+        let review = reviewTable.selectedRowIndexes.compactMap { reviewRows.indices.contains($0) ? reviewRows[$0] : nil }
+        let history = historyTable.selectedRowIndexes.compactMap { historyRows.indices.contains($0) ? historyRows[$0] : nil }
+        layOut()
+        if !review.isEmpty {
+            let again = reviewRows.indices.filter { index in review.contains { Self.isSameRow($0, reviewRows[index]) } }
+            reviewTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
+        }
+        if !history.isEmpty {
+            let again = historyRows.indices.filter { history.contains(historyRows[$0]) }
+            historyTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
         }
     }
 
@@ -790,10 +808,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         var made = Set<String>()
         var count = 0
         var waiting: [[String]] = []
+        leftAsTheyWere.formIntersection(proposals.map(\.id))
         for group in pageGroups() {
             if group.contains(where: page.contains) {
                 made.formUnion(group)
-                count += group.count
+                count += group.filter { !leftAsTheyWere.contains($0) }.count
             } else {
                 waiting.append(group)
             }
@@ -999,7 +1018,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     var canUndoLastFiling: Bool {
         guard let lastFiling else { return false }
         let undo = services.operations.undoManager
-        return undo.canUndo && undo.undoActionName == lastFiling.stepName
+        // By the step itself, not by its name alone: a move made in another window since can be called the
+        // same, and the banner's Undo took that one back and said the filing was undone.
+        return undo.canUndo && undo.undoActionName == lastFiling.stepName && services.operations.topStepRun == lastFiling.run
     }
 
     /// What is ticked, and File; or what the selected changes allow.
@@ -1607,7 +1628,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             // Out of date is what is gone or has changed. An item the Trash refused (a locked file, a disk
             // without a Trash) is as it was, and its suggestion waits.
-            await filing.proposals.decide(await self.noLongerCurrent(result.skipped.compactMap(\.proposal)), .outOfDate)
+            let refused = result.skipped.compactMap(\.proposal)
+            let gone = await self.noLongerCurrent(refused)
+            await filing.proposals.decide(gone, .outOfDate)
+            self.leftAsTheyWere = Set(refused).subtracting(gone)
+            Self.announceDecisions(in: filing.proposals)
             let left = result.skipped.first.map { "\(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if trashedIDs.isEmpty {
                 // Nothing to undo, so no banner: said where the lines without a button are.
@@ -1625,6 +1650,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             self.reload()
             await self.loading?.value
         }
+    }
+
+    /// Tells whoever else shows the suggestions (the Filing page of another window or tab) that some were decided
+    /// here. This page hears it too, and takes no notice while its own work is under way: it reads the records
+    /// again when that is done. (Another page went on listing what this one had filed.)
+    static func announceDecisions(in store: ProposalStore) {
+        NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store)
     }
 
     /// Of these suggestions, the ones whose item is gone or is no longer the item that was asked about (read from
@@ -1696,6 +1728,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 await filing.proposals.decide(stale, .outOfDate)
                 await filing.proposals.decide(declined, .declined)
                 await filing.proposals.decide(left, .filed)
+                Self.announceDecisions(in: filing.proposals)
                 guard let self else { return }
                 self.lastFiling = nil
                 self.showBannerMessage(staying == 1 ? "Left 1 item where it is." : "Left \(staying) items where they are.")
@@ -1735,8 +1768,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // waits.
             let gone = await self.noLongerCurrent(skipped.compactMap(\.proposal).filter { !counted.contains($0) })
             await filing.proposals.decide(gone + stale, .outOfDate)
+            self.leftAsTheyWere = Set(skipped.compactMap(\.proposal)).subtracting(gone).subtracting(counted)
             await filing.proposals.decide(declined, .declined, run: run)
             await filing.proposals.decide(left, .filed, run: run)
+            Self.announceDecisions(in: filing.proposals)
             let leftAsWas = skipped.first.map { "\(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if filedIDs.isEmpty && result.madeFolders.isEmpty && emptied == 0 {
                 // Nothing was done, so there is nothing to undo and no banner: said where the lines without a
@@ -1744,14 +1779,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 self.lastFiling = nil
                 self.showBannerMessage(leftAsWas ?? "")
             } else {
+                // Something was done, and it is one step that can be undone, whether or not a suggestion was filed
+                // by it (an emptied folder moved to the Trash is such a step too): the banner says it, with Undo.
+                // (With no suggestion filed the banner stayed hidden, and nothing was said at all.)
                 let undoName = self.services.operations.undoManager.undoActionName
-                self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
+                self.lastFiling = (result.run, undoName)
                 self.bannerAction = .undo
-                var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
-                if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
-                if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
-                if let leftAsWas { line += " " + leftAsWas }
-                self.bannerLabel.stringValue = line
+                var parts: [String] = []
+                if !filedIDs.isEmpty { parts.append(filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items.") }
+                if !result.madeFolders.isEmpty { parts.append("Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s").") }
+                if emptied > 0 { parts.append("\(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash.") }
+                if let leftAsWas { parts.append(leftAsWas) }
+                self.bannerLabel.stringValue = parts.joined(separator: " ")
                 self.noteLabel.stringValue = ""
             }
             self.working = nil
@@ -1790,9 +1829,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             if action == .trash {
                 kind = .trash
-            } else if Self.isFolder(proposal.itemURL) {
+            } else if Self.isFolder(proposal.itemURL), !HomeSurvey.isRepository(proposal.itemURL) {
                 kind = .join(folder: proposal.contents == true ? into : into.appendingPathComponent(proposal.name ?? proposal.itemURL.lastPathComponent, isDirectory: true))
             } else {
+                // A file, a package, or a repository lying loose: one item, moved as it is. (A repository never joins
+                // a folder of its name: its files would be poured into the other one's, ".git" into ".git".)
                 kind = .move(into: into, name: proposal.name)
             }
             let reason = action == proposal.action ? proposal.reason : nil

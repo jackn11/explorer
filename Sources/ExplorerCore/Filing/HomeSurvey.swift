@@ -185,7 +185,7 @@ public struct HomeSurvey: Sendable {
                 for child in entries(of: dir) {
                     let name = child.lastPathComponent
                     guard !tooMany, let values = try? child.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
-                    if values.isDirectory == true && values.isPackage != true {
+                    if values.isDirectory == true && values.isPackage != true && !isRepository(child) {
                         if !programFolders.contains(name) { subfolders.append((child, dirPath + "/" + name, values)) }
                     } else {
                         items.append(item(child, path: dirPath + "/" + name, values: values, top: path))
@@ -262,7 +262,9 @@ public struct HomeSurvey: Sendable {
                 let name = url.lastPathComponent
                 guard only?.contains(top + "/" + name) ?? true,
                       let values = try? url.resourceValues(forKeys: Set(keys)), !skipped(name, values) else { continue }
-                if values.isDirectory == true, values.isPackage != true {
+                // A git repository lying loose (or inside a loose folder) is one item, as a package is: it is never
+                // looked into, so nothing in it is suggested out of it (which took tracked files from it).
+                if values.isDirectory == true, values.isPackage != true, !isRepository(url) {
                     folderList.append(folder(url, path: top + "/" + name, values: values))
                 } else {
                     loose.append(item(url, path: top + "/" + name, values: values, top: nil))
@@ -273,7 +275,7 @@ public struct HomeSurvey: Sendable {
             let path = Self.path(of: url, home: home)
             guard only?.contains(path) ?? true, !loose.contains(where: { $0.path == path }), !folderList.contains(where: { $0.top.path == path }),
                   let values = try? url.resourceValues(forKeys: Set(keys)) else { continue }
-            if values.isDirectory == true, values.isPackage != true {
+            if values.isDirectory == true, values.isPackage != true, !isRepository(url) {
                 folderList.append(folder(url, path: path, values: values))
             } else {
                 loose.append(item(url, path: path, values: values, top: nil))
@@ -321,7 +323,28 @@ public struct HomeSurvey: Sendable {
         survey.repositories = repositories
         survey.looseFolders = folderList
         survey.markCopies()
+        survey.leaveOutOfTheKept(extra.map { Self.path(of: $0, home: home) })
         return survey
+    }
+
+    /// Takes what is asked about outright (dropped on the Filing page) out of the kept folders: for this survey it
+    /// is loose, not kept. Left in, a file dropped from a kept folder was shown to the model twice, as a loose
+    /// file and as one of the files that folder already keeps, and the answer was that it is where it
+    /// belongs. (Done last: a copy of a dropped file lying in Downloads is still marked as its copy.)
+    mutating func leaveOutOfTheKept(_ asked: [String]) {
+        for path in asked {
+            if folders[path] != nil {
+                // A folder: it and every folder in it.
+                let inside = path + "/"
+                for key in folders.keys where key == path || key.hasPrefix(inside) { folders[key] = nil }
+                order.removeAll { $0 == path || $0.hasPrefix(inside) }
+                repositories = repositories.filter { $0 != path && !$0.hasPrefix(inside) }
+            } else if let slash = path.lastIndex(of: "/") {
+                // A file: no longer one of its folder's.
+                let parent = String(path[..<slash])
+                folders[parent]?.removeAll { $0.path == path }
+            }
+        }
     }
 
     /// A file named by its path from the home, or by its whole path when it is outside the home.

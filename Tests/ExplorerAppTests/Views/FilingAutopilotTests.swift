@@ -68,6 +68,34 @@ import Testing
 
     private let minute: TimeInterval = 60
 
+    /// What a run would cost is reckoned from how many items it would show a model. A repository is one item
+    /// there, lying loose or inside a loose folder, and nothing in it is shown: so it counts as one. (Counted
+    /// file by file, a clone on the Desktop priced a run at a dozen requests, and Explorer held it back for
+    /// costing too much to look at by itself.)
+    @Test func aRepositoryCountsAsOneItemForWhatARunWouldCost() throws {
+        let home = try Home()
+        func folder(_ path: String) throws {
+            try FileManager.default.createDirectory(at: home.url.appendingPathComponent(path), withIntermediateDirectories: true)
+        }
+        // A clone lying loose, with files at several depths.
+        try folder("Desktop/riverbank/.git")
+        try folder("Desktop/riverbank/Sources/Parts")
+        for number in 1...12 { try home.make("Desktop/riverbank/Sources/Parts/part\(number).txt", "a part", age: 600) }
+        try home.make("Desktop/riverbank/README.md", "read me", age: 600)
+        // A plain loose folder holding two files, a subfolder with one, and a clone.
+        try folder("Downloads/Workshop/Handouts")
+        try folder("Downloads/Workshop/sandpiper/.git")
+        try home.make("Downloads/Workshop/Agenda.txt", "agenda", age: 600)
+        try home.make("Downloads/Workshop/Speakers.txt", "speakers", age: 600)
+        try home.make("Downloads/Workshop/Handouts/Sheet.txt", "a sheet", age: 600)
+        for number in 1...9 { try home.make("Downloads/Workshop/sandpiper/file\(number).txt", "code", age: 600) }
+        let counts = FilingAutopilot.itemCounts(home: home.url, paths: ["Desktop/riverbank", "Downloads/Workshop", "Downloads/Water.pdf"])
+        #expect(counts["Desktop/riverbank"] == 1)
+        // The folder itself, its two files, the subfolder and its file, and the clone as one.
+        #expect(counts["Downloads/Workshop"] == 6)
+        #expect(counts["Downloads/Water.pdf"] == 1)
+    }
+
     @Test func newItemsAreGatheredThenAskedAboutOnce() async throws {
         let home = try Home()
         let (autopilot, model, records) = setUp(home)
@@ -530,6 +558,52 @@ import Testing
         #expect(money.note == "Automatic suggestions are paused: this month’s limit of \(FilingMoney.said(0.001)) is reached.")
     }
 
+    /// What was left for the user because the month had too little left is looked at again in the next month,
+    /// when it fits. (It waited until something else changed: what is left to spend was not what was compared.)
+    /// The page is told which bound held it back, and a pause at the limit ends with the month.
+    @Test func whatTheMonthHadNoRoomForIsAskedAboutInTheNext() async throws {
+        let home = try Home()
+        let (autopilot, model, records) = setUp(home, limit: 1)
+        let money = records.asking!.money
+        // A run the user started this month, and a limit that leaves a tenth of a cent after it: less than
+        // asking about any one item costs.
+        let run = await FilingAssistant.run(survey: HomeSurvey.make(home: home.url, reading: .bytes), model: model)
+        money.record(run, automatic: false, at: home.start)
+        let spent = money.spent(inMonthOf: home.start)
+        #expect(model.asked.count == 1 && spent >= 0.002)
+        money.limit = spent + 0.001
+        _ = await autopilot.check(now: home.start)
+        #expect(await autopilot.check(now: home.start + 10 * minute) == nil)
+        #expect(model.asked.count == 1)
+        #expect(money.note?.contains(", more than is left of this month’s limit. Suggest Places asks about ") == true, "\(money.note ?? "no note")")
+        // Nothing has changed a minute later, and nothing is counted again.
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil && model.asked.count == 1)
+        // The next month: nothing is spent yet, and what waited fits.
+        let later = home.start + 40 * 24 * 60 * minute
+        _ = await autopilot.check(now: later)
+        _ = await autopilot.check(now: later + 10 * minute)
+        #expect(model.asked.count == 2 && money.note == nil, "\(money.note ?? "no note")")
+
+        // A pause at the limit ends with the month too, also when nothing is waiting any more.
+        let quiet = try Home()
+        let (second, other, more) = setUp(quiet, limit: 1)
+        let purse = more.asking!.money
+        purse.record(await FilingAssistant.run(survey: HomeSurvey.make(home: quiet.url, reading: .bytes), model: other), automatic: false, at: quiet.start)
+        purse.limit = purse.spent(inMonthOf: quiet.start)
+        _ = await second.check(now: quiet.start)
+        _ = await second.check(now: quiet.start + 10 * minute)
+        #expect(purse.note?.hasPrefix("Automatic suggestions are paused: ") == true, "\(purse.note ?? "no note")")
+        // The user files everything by hand in the meantime.
+        for folder in ["Downloads", "Desktop"] {
+            for name in (try? FileManager.default.contentsOfDirectory(atPath: quiet.url.appendingPathComponent(folder).path)) ?? [] {
+                try FileManager.default.removeItem(at: quiet.url.appendingPathComponent(folder + "/" + name))
+            }
+        }
+        _ = await second.check(now: quiet.start + 40 * 24 * 60 * minute)
+        #expect(purse.note == nil, "\(purse.note ?? "no note")")
+        #expect(other.asked.count == 1)
+    }
+
     @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
         let home = try Home()
         // 600 files in one folder: about $1.20 at what an item usually costs, more than the dollar Explorer spends
@@ -549,6 +623,68 @@ import Testing
         #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
         #expect(await autopilot.check(now: home.start + 45 * minute) == nil)
         #expect(model.asked.count == 1)
+    }
+
+    /// A folder of `count` pictures in Downloads, last changed a quarter of an hour before the home's start.
+    private func album(_ name: String, of count: Int, in home: Home) throws {
+        let folder = home.url.appendingPathComponent("Downloads/" + name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for number in 0..<count { try home.make("Downloads/\(name)/IMG_\(number).jpg", "p", age: 900) }
+        try FileManager.default.setAttributes([.modificationDate: home.start.addingTimeInterval(-900)], ofItemAtPath: folder.path)
+    }
+
+    /// Two new folders that each cost less than Explorer spends on one run by itself, and more together: one is
+    /// asked about, the other at the next look, and nothing is said to be waiting. (The second was left for the
+    /// user with a note that it costs more than Explorer spends by itself, and was never looked at again.)
+    @Test func whatFitsByItselfButNotBesideTheRestIsAskedAboutAtTheNextLook() async throws {
+        let home = try Home()
+        // 300 files each: about $0.60 at what an item usually costs.
+        try album("Album one", of: 300, in: home)
+        try album("Album two", of: 300, in: home)
+        let (autopilot, model, records) = setUp(home)
+        _ = await autopilot.check(now: home.start)
+        _ = try #require(await autopilot.check(now: home.start + 10 * minute))
+        let first = model.asked.joined()
+        #expect(first.contains("Album one") && !first.contains("Album two"))
+        #expect(records.asking!.money.note == nil, "\(records.asking!.money.note ?? "")")
+        let before = model.asked.count
+        _ = try #require(await autopilot.check(now: home.start + 11 * minute))
+        #expect(model.asked[before...].joined().contains("Album two"))
+        #expect(records.asking!.money.note == nil, "\(records.asking!.money.note ?? "")")
+    }
+
+    /// The note about a folder left for the user is taken away when the limit is changed, and said again at the
+    /// next look while the folder still waits, though what one run may cost is the same under the new limit.
+    /// Likewise after a pause at the limit: the pause's note took its place, and when the pause ends the folder
+    /// still waits.
+    @Test func theNoteAboutAWaitingFolderComesBackAfterTheLimitChangedAndAfterAPause() async throws {
+        let home = try Home()
+        try album("Camera roll", of: 600, in: home)
+        let (autopilot, _, records) = setUp(home, limit: 10)
+        let money = records.asking!.money
+        _ = await autopilot.check(now: home.start)
+        _ = await autopilot.check(now: home.start + 10 * minute)
+        let note = try #require(money.note)
+        #expect(note.hasPrefix("A new folder is waiting: ") && note.contains("more than Explorer spends by itself"))
+        // As the sheet does it: another limit, and the note goes.
+        money.limit = 20
+        money.note = nil
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
+        #expect(money.note == note)
+        // With nothing changed it is not said (or counted) again at every look.
+        money.note = nil
+        #expect(await autopilot.check(now: home.start + 12 * minute) == nil && money.note == nil)
+        money.note = note
+
+        // The limit is reached: the pause is said in the note's place.
+        money.limit = money.spent(inMonthOf: home.start)
+        _ = await autopilot.check(now: home.start + 13 * minute)
+        #expect(money.note?.hasPrefix("Automatic suggestions are paused: ") == true, "\(money.note ?? "no note")")
+        // The next month, under the limit it had: the pause is over, and the folder still waits.
+        money.limit = 20
+        _ = await autopilot.check(now: home.start + 40 * 24 * 60 * minute)
+        _ = await autopilot.check(now: home.start + 40 * 24 * 60 * minute + 10 * minute)
+        #expect(money.note == note, "\(money.note ?? "no note")")
     }
 
     @Test func aFileDroppedOnThePageIsAskedAboutWhereverItIs() async throws {

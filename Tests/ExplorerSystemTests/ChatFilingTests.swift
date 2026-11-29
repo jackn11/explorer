@@ -223,15 +223,22 @@ import Testing
 
     @Test func anAnswerThatCannotBeReadIsAnErrorNotAnEmptyAnswer() throws {
         func read(_ reply: String) throws -> FilingReply { try ChatFiling.reply(from: Data(reply.utf8)) }
+        // An answer that came and cannot be used was paid for all the same: its error carries what the server
+        // said it used, so that the run's cost counts it. (Such a request cost nothing in the record.)
+        let used = FilingUsed(inputTokens: 1200, cachedTokens: 200, outputTokens: 90)
         // Cut off by the model's limit on the length of an answer.
-        #expect(throws: ChatFiling.Failure.self) { try read(Self.reply(#"{"files":[{"file":"Downloads/a.pdf","act"#, finish: "length")) }
+        #expect(throws: ChatFiling.Failure.unusable("it was cut off: this model's answers are too short for the list of files", used: used)) {
+            try read(Self.reply(#"{"files":[{"file":"Downloads/a.pdf","act"#, finish: "length"))
+        }
         // Words and no object; an object without the list; nothing at all; a refusal; no choices; no JSON.
-        #expect(throws: ChatFiling.Failure.unreadable("no list of files in it")) { try read(Self.reply("I could not decide.")) }
-        #expect(throws: ChatFiling.Failure.unreadable("no list of files in it")) { try read(Self.reply(#"{"answer":"none"}"#)) }
-        #expect(throws: ChatFiling.Failure.unreadable("no text")) { try read(Self.reply("")) }
-        #expect(throws: ChatFiling.Failure.unreadable("the model declined: I can't help with that")) {
+        #expect(throws: ChatFiling.Failure.unusable("no list of files in it", used: used)) { try read(Self.reply("I could not decide.")) }
+        #expect(throws: ChatFiling.Failure.unusable("no list of files in it", used: used)) { try read(Self.reply(#"{"answer":"none"}"#)) }
+        #expect(throws: ChatFiling.Failure.unusable("no text", used: used)) { try read(Self.reply("")) }
+        #expect(throws: ChatFiling.Failure.unusable("the model declined: I can't help with that", used: nil)) {
             try read(#"{"choices":[{"finish_reason":"stop","message":{"role":"assistant","content":null,"refusal":"I can't help with that"}}]}"#)
         }
+        #expect(ChatFiling.Failure.unusable("no text", used: used).description == "The answer could not be read: no text")
+        #expect(ChatFiling.Failure.unusable("no text", used: used).used == used && ChatFiling.Failure.unreadable("not JSON").used == nil)
         #expect(throws: ChatFiling.Failure.unreadable("no message in it")) { try read(#"{"choices":[]}"#) }
         #expect(throws: ChatFiling.Failure.unreadable("not JSON")) { try read("<html>") }
     }

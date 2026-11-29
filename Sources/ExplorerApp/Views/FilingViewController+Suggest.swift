@@ -102,7 +102,13 @@ extension FilingViewController {
             }
             // What is set up decides the button's title.
             self.render()
-            if purpose == .run { self.startSuggesting(about: files) }
+            // Suggest Places pressed in the sheet is a press like the page's: a key the Keychain refused the
+            // dialog for is asked about once more. (The sheet offers the kept key though it was refused, and
+            // the run it started found no key and said one was needed.)
+            if purpose == .run {
+                self.services.filing?.asking?.setup.askAgain()
+                self.startSuggesting(about: files)
+            }
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
         // Swift owns it: AppKit must not release it a second time when it closes.
@@ -115,7 +121,11 @@ extension FilingViewController {
     func startSuggesting(about files: [URL] = []) {
         guard let filing = services.filing, let asking = filing.asking, !asking.runner.isRunning else { return }
         guard let service = asking.setup.service() else {
-            showBannerMessage("Suggest Places needs credit or a key first.")
+            // A key that is kept and was not given (Deny in the Keychain's dialog) is not a key that is missing.
+            let setup = asking.setup
+            let kept: FilingKeychain.Item = setup.choice().provider == .credit ? .creditKey : .ownKey
+            showBannerMessage(setup.has(kept) ? "The Keychain did not give Explorer its key. Press Suggest Places to be asked again."
+                                              : "Suggest Places needs credit or a key first.")
             return
         }
         // One limit for every run: once this month's runs have cost it, a press asks nothing either.
@@ -158,7 +168,7 @@ extension FilingViewController {
             infoLabel.stringValue = suggestingLine
             return
         }
-        render()
+        keepingSelections { render() }
     }
 
     /// Waits for the run under way to end, then shows what it brought. The run is kept by the runner: this is
@@ -250,7 +260,7 @@ extension FilingViewController {
         let placed = top.filter { $0.action != .leave }.count
         let left = top.count - placed
         let inside = run.proposals.count - top.count
-        let asked = run.calls.filter { $0.reply != nil }.flatMap(\.files).count
+        let asked = run.calls.flatMap(\.answered).count
         // Nothing asked, and nothing kept of an answer that was stopped while it was being written.
         if asked == 0 && run.proposals.isEmpty {
             let error = run.calls.compactMap(\.error).first { $0 != "stopped" }

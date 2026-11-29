@@ -53,7 +53,7 @@ import Foundation
     private var noticed: [String: Date] = [:]
     /// Items left for the user because looking at them would cost more than Explorer spends by itself, and the
     /// limit that was in force then.
-    private var heldBack: (items: Set<String>, limit: Double)?
+    private var heldBack: (items: Set<String>, most: Double, limit: Double)?
     private(set) var pausedUntil: Date?
     /// What went wrong with the last run, for the Filing page.
     public private(set) var lastFailure: String?
@@ -120,6 +120,14 @@ import Foundation
         if asking.money.note == Self.waitingForTheKey { say(nil) }
         if let pausedUntil, now < pausedUntil { return nil }
         let home = asking.home, reading = asking.reading, money = asking.money
+        // Under the limit again (a new month, or a higher limit): the pause is over, also when nothing new waits
+        // (the note stayed into the next month when the waiting items had been filed by hand).
+        if money.note?.hasPrefix(Self.paused) == true, !money.isReached(inMonthOf: now) {
+            say(nil)
+            // What was held back before the pause is looked at afresh: its note went when the pause was said, and
+            // would not be said again while what waits and what may be spent are as they were.
+            heldBack = nil
+        }
         let known = await filing.proposals.all()
         let seen = Set(asked.keys).union(known.map { Self.mark(HomeSurvey.path(of: $0.proposal.itemURL, home: home), $0.proposal.modified) })
         let unseen = await Task.detached { Self.looseItems(home: home) }.value.filter { !seen.contains(Self.mark($0.path, $0.changed)) }
@@ -143,18 +151,23 @@ import Foundation
         let limit = money.limit
         let spent = money.spent(inMonthOf: now)
         if limit > 0, spent >= limit {
-            say("Automatic suggestions are paused: " + FilingMoney.reached(limit) + ".")
+            say(Self.paused + FilingMoney.reached(limit) + ".")
             return nil
         }
         let chosen = Array(fresh.prefix(Self.mostPerRun))
-        if let heldBack, heldBack.limit == limit, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
+        // The most this run may cost: what Explorer spends by itself on one run, or what is left of the month.
+        let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
+        // What was left for the user is looked at again only when what is waiting has changed, or what may be
+        // spent has: more is left in a new month, and what did not fit under the old one may fit.
+        // (The limit too: changing it takes the note away, and the note has to be said again if the items still
+        // wait, though what one run may cost is the same under the new limit.)
+        if let heldBack, heldBack.most == most, heldBack.limit == limit, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
 
         guard asking.gate.take() else { return nil }
         defer { asking.gate.release() }
         let model = asking.model(service)
         let only = Set(chosen.map(\.path))
         let perItem = money.perItem(model: model.name)
-        let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
         let work = Task.detached { () -> Outcome in
             // What it would cost is told from the counts, before anything is read. The smallest first: what fits
             // is asked about, and what would take Explorer past what it spends by itself is left for the user.
@@ -165,10 +178,13 @@ import Foundation
                 if cost(items + count) <= most {
                     affordable.insert(path)
                     items += count
-                } else {
+                } else if cost(count) > most {
+                    // Too much by itself: left for the user.
                     outcome.held.append(path)
                     outcome.heldItems += count
                 }
+                // (What would fit by itself but not beside the rest is neither: the next look asks about it. Held
+                // back with a note that it costs more than Explorer spends by itself, it was never looked at again.)
             }
             outcome.heldEstimate = cost(outcome.heldItems)
             guard !affordable.isEmpty else { return outcome }
@@ -184,13 +200,15 @@ import Foundation
         if outcome.held.isEmpty {
             heldBack = nil
         } else {
-            // Asked about again only when what is waiting, or the limit, has changed.
+            // Asked about again only when what is waiting, or what may be spent, has changed.
             let held = Set(outcome.held)
-            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), limit)
+            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), most, limit)
         }
         let waiting = outcome.held.isEmpty ? nil : "\(outcome.held.count == 1 ? "A new folder is" : "\(outcome.held.count) new items are") waiting: "
             + "looking at \(outcome.held.count == 1 ? "it" : "them") costs about \(FilingMoney.said(outcome.heldEstimate)), "
-            + "more than Explorer spends by itself. Suggest Places asks about \(outcome.held.count == 1 ? "it" : "them")."
+            // (Which of the two bounds held it back: what Explorer spends by itself, or what the month has left.)
+            + (most < FilingMoney.mostForOneRun ? "more than is left of this month’s limit." : "more than Explorer spends by itself.")
+            + " Suggest Places asks about \(outcome.held.count == 1 ? "it" : "them")."
         guard let run = outcome.run else {
             say(waiting)
             return nil
@@ -198,7 +216,7 @@ import Foundation
 
         // What a request answered for is asked about only once, whatever became of the answer; what a failed
         // request asked about is asked about again after the pause.
-        let answered = Set(run.calls.filter { $0.reply != nil }.flatMap(\.files))
+        let answered = Set(run.calls.flatMap(\.answered))
         for item in chosen where answered.contains(item.path) { asked[Self.mark(item.path, item.changed)] = now }
         saveAsked(now: now)
         // A large request that failed and whose items were then asked about in smaller ones left nothing unasked:
@@ -218,6 +236,8 @@ import Foundation
     }
 
     /// What the Filing page says while the key is kept and the Keychain will not give it without asking.
+    /// How the note of a pause at the month's limit begins.
+    static let paused = "Automatic suggestions are paused: "
     static let waitingForTheKey = "Automatic suggestions are waiting: press Suggest Places once to let Explorer read its key."
 
     /// Something for the Filing page to say (nil: nothing), shown at once where a page is open.
@@ -271,14 +291,19 @@ import Foundation
         for path in paths {
             counts[path] = 1
             let url = HomeSurvey.url(of: path, home: home)
-            guard FilingViewController.isFolder(url) else { continue }
+            // (A repository lying loose is one item, as a package is: nothing in it is listed.)
+            guard FilingViewController.isFolder(url), !HomeSurvey.isRepository(url) else { continue }
             let walker = FileManager.default.enumerator(at: url, includingPropertiesForKeys: [.isDirectoryKey],
                                                         options: [.skipsHiddenFiles, .skipsPackageDescendants])
             var inside = 0
             while inside <= HomeSurvey.mostInside, let next = walker?.nextObject() as? URL {
-                if HomeSurvey.isProgramFolder(next.lastPathComponent), (try? next.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                    walker?.skipDescendants()
-                    continue
+                if (try? next.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
+                    if HomeSurvey.isProgramFolder(next.lastPathComponent) {
+                        walker?.skipDescendants()
+                        continue
+                    }
+                    // A repository inside the folder: one item, and nothing of what is in it.
+                    if HomeSurvey.isRepository(next) { walker?.skipDescendants() }
                 }
                 inside += 1
             }

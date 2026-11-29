@@ -88,6 +88,51 @@ extension UITests {
 
         /// A folder's heading shows the folder's name, and beside it in grey the folder's whole path, ending in
         /// that name: for a kept folder and for one the filing makes.
+        /// A plain loose folder that is filed joins a folder of its name at the place it goes to. A repository
+        /// lying loose never does: it is one item, moved as it is (were it poured into another folder of its name,
+        /// its files would land among the other one's, ".git" in ".git").
+        @Test func aLooseRepositoryIsMovedAsOneItemAndNeverJoinsAFolderOfItsName() throws {
+            let scratch = try BrowserScratch()
+            let code = try scratch.makeFolder("Code")
+            try scratch.makeFolder("Code/lanternfish/.git")
+            let clone = try scratch.makeFolder("Downloads/lanternfish")
+            try scratch.makeFolder("Downloads/lanternfish/.git")
+            scratch.makeFile("Downloads/lanternfish/README.md")
+            let papers = try scratch.makeFolder("Downloads/Papers")
+            scratch.makeFile("Downloads/Papers/Notes.txt")
+            let proposals = [Proposal(by: "test", item: clone, action: .move, to: code, reason: "a clone"),
+                             Proposal(by: "test", item: papers, action: .move, to: code, reason: "papers")]
+            let kinds = FilingViewController.placements(for: proposals).map(\.kind)
+            #expect(kinds == [.move(into: code, name: nil), .join(folder: code.appendingPathComponent("Papers", isDirectory: true))])
+        }
+
+        /// A suggestion File could not carry out (its file is locked) stays on the page as it was. It does not count
+        /// against the page's size: counted, it kept a group that did not fit beside it off the page for good,
+        /// until it was declined.
+        @Test func whatAFilingLeftAsItWasDoesNotKeepTheNextGroupOffThePage() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let letters = scratch.url.appendingPathComponent("Documents/Letters")
+            let held = scratch.makeFile("Downloads/held letter.pdf")
+            #expect(chflags(held.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(held.path, 0) }
+            var made = [Proposal(by: "test model", item: held, action: .move, to: letters, reason: "a letter")]
+            for number in 1...25 {
+                made.append(Proposal(by: "test model", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+            }
+            await records.proposals.add(made)
+            await show(page)
+            // The letter came first and is a page with nothing beside it: the 25 bills are more than fit with it.
+            #expect(page.page.count == 1 && page.tickedProposals().count == 1)
+            page.fileTicked(nil)
+            await page.working?.value
+            await page.loading?.value
+            // The letter could not be moved and waits as it was; the bills are on the page with it now.
+            #expect(FileManager.default.fileExists(atPath: held.path))
+            #expect(page.leftAsTheyWere.count == 1 && page.page.count == 26)
+            #expect(await records.proposals.pending().count == 26)
+        }
+
         @Test func aFolderHeadingShowsItsNameAndItsWholePath() async throws {
             let (_, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")
@@ -623,6 +668,56 @@ extension UITests {
             await world.operations.idle()
             #expect(await eventually { page.proposals.isEmpty })
             #expect(names(in: bills) == ["invoice.pdf"] && names(in: downloads).isEmpty)
+        }
+
+        /// Three things a review found on the page. What is selected in History stays selected when the lists are
+        /// laid out again (an arrival of a run under way took it away about once a second). The banner's Undo is
+        /// for the page's own step, not for another that is called the same and was made since. And what a page
+        /// decides is told to any other page showing the suggestions.
+        @Test func historyKeepsItsSelectionAndTheBannersUndoIsForItsOwnStep() async throws {
+            let (world, page, scratch, records) = try setUp()
+            defer { withExtendedLifetime(world) {} }
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let one = scratch.makeFile("Downloads/one.pdf")
+            let two = scratch.makeFile("Downloads/two.pdf")
+            await records.proposals.add([Proposal(by: "test model", item: one, action: .move, to: bills, reason: "a bill"),
+                                         Proposal(by: "test model", item: two, action: .move, to: bills, reason: "a bill")])
+            await show(page)
+            // Another page (of another window) hears of what this one decides.
+            var heard = 0
+            let listener = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: records.proposals, queue: nil) { _ in heard += 1 }
+            defer { NotificationCenter.default.removeObserver(listener) }
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(heard >= 1)
+            #expect(page.canUndoLastFiling)
+
+            // History: a change selected stays selected when the page reads the records again.
+            page.setMode(.history)
+            #expect(await eventually { page.records.count == 2 })
+            let row = try #require(page.historyRows.firstIndex { if case .record = $0 { return true }; return false })
+            let chosen = page.historyRows[row]
+            page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
+            page.reload()
+            await page.loading?.value
+            #expect(page.historyTable.selectedRowIndexes.map { page.historyRows[$0] } == [chosen])
+            page.showArrivals()
+            await page.loading?.value
+            #expect(page.historyTable.selectedRowIndexes.map { page.historyRows[$0] } == [chosen])
+
+            // Another step called the same is made elsewhere: the banner's Undo is not for that one.
+            let stepName = world.operations.undoManager.undoActionName
+            let three = scratch.makeFile("Downloads/three.pdf")
+            let four = scratch.makeFile("Downloads/four.pdf")
+            _ = await world.operations.file([.init(item: three, kind: .move(into: bills, name: nil)), .init(item: four, kind: .move(into: bills, name: nil))],
+                                            actionName: stepName)
+            #expect(world.operations.undoManager.undoActionName == stepName)
+            #expect(!page.canUndoLastFiling)
+            // That step undone from the Edit menu, the page's own is next again: but whether it is cannot be told
+            // any more, so the banner leaves it to the Edit menu.
+            world.operations.undoManager.undo()
+            await world.operations.idle()
+            #expect(!page.canUndoLastFiling)
         }
 
         /// A Put Back undone from the Edit menu (not with the page's own button): the page hears of it, and the

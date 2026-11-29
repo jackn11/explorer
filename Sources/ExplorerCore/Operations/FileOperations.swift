@@ -1437,6 +1437,12 @@ import Foundation
                     if crosses { done.carried.append((url, item, index)) } else { done.moved.append((url, item, index)) }
                 }
             }
+            // A folder made for an item that then could not be moved into it is taken away again, the innermost
+            // first, while nothing at all is in it. (It was left behind empty, as a step of its own to undo, with
+            // nothing said of it.) Only a folder that is empty can go this way.
+            for folder in done.made.reversed() where rmdir(folder.url.path) == 0 {
+                done.made.removeAll { $0.url == folder.url }
+            }
             return done
         }
 
@@ -1593,13 +1599,21 @@ import Foundation
         }
     }
 
+    /// The run of the step put on the undo list last, for as long as it is known to be the one Undo takes next:
+    /// nil once it was undone. The list itself tells only a step's name, and steps of different kinds, made in
+    /// different windows, can share one ("Move of 2 Items").
+    public private(set) var topStepRun: String?
+
     /// Puts a step on the undo list. Undoing it puts it on the redo list at once and then does the work;
     /// if the work fails, the step is taken off again, so the menus never offer what cannot be done.
     @discardableResult
     private func record(_ step: Step) -> Invoker {
+        topStepRun = step.run
         let undoInvoker = Invoker()
         undoInvoker.handler = { [weak self] in
             guard let self else { return }
+            // Undone, it is no longer the step to be undone next (a redo records it again).
+            if self.topStepRun == step.run { self.topStepRun = nil }
             // This runs inside undo(): what is registered now is the redo.
             let redoInvoker = Invoker()
             redoInvoker.handler = { [weak self] in

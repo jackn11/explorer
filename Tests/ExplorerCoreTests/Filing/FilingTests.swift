@@ -251,6 +251,32 @@ import Testing
         #expect(names(in: "Inbox") == ["notes.txt"])
     }
 
+    /// A folder made for an item that then cannot be moved into it does not stay behind empty: nothing was done,
+    /// and there is nothing to undo.
+    @Test func aFolderMadeForAnItemThatCouldNotBeMovedIsTakenAwayAgain() async throws {
+        defer { cleanUp() }
+        let (operations, told) = makeOperations()
+        let held = try file("Downloads/held.pdf")
+        #expect(chflags(held.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { _ = chflags(held.path, 0) }
+        let free = try file("Downloads/free.pdf")
+        let deep = folder.appendingPathComponent("Papers/2026/Spring", isDirectory: true)
+        let result = await operations.file([.init(item: held, kind: .move(into: deep, name: nil), proposal: "p1")])
+        #expect(result.filed.isEmpty && result.madeFolders.isEmpty && result.skipped.map(\.proposal) == ["p1"])
+        #expect(!exists("Papers") && names(in: "Downloads") == ["held.pdf", "free.pdf"])
+        #expect(!operations.undoManager.canUndo && told.changes.isEmpty)
+        // A folder something did go into stays, and only the one nothing went into is taken away.
+        let other = folder.appendingPathComponent("Papers/2026/Autumn", isDirectory: true)
+        let second = await operations.file([.init(item: held, kind: .move(into: deep, name: nil), proposal: "p1"),
+                                            .init(item: free, kind: .move(into: other, name: nil), proposal: "p2")])
+        #expect(second.filed.map(\.proposal) == ["p2"] && second.skipped.map(\.proposal) == ["p1"])
+        #expect(names(in: "Papers/2026") == ["Autumn"] && names(in: "Papers/2026/Autumn") == ["free.pdf"])
+        #expect(Set(second.madeFolders.map(\.lastPathComponent)) == ["Papers", "2026", "Autumn"])
+        operations.undoManager.undo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && !exists("Papers") && names(in: "Downloads") == ["held.pdf", "free.pdf"])
+    }
+
     @Test func aFolderTheFilingMadeStaysWhenSomethingElseWasPutInIt() async throws {
         defer { cleanUp() }
         let (operations, told) = makeOperations()
@@ -409,6 +435,70 @@ import Testing
         let again = await store.add([Proposal(by: "model", item: notes, action: .leave, reason: "again")])
         let now = await store.choicesPending()
         #expect(now.count == 1 && now[again[0].id]?.trash == true)
+    }
+
+    /// Four things a review found in the records. An untick goes over to a new suggestion that says what the user
+    /// had chosen (it came back ticked). A place chosen for something inside a loose folder stands when the
+    /// folder is asked about anew. What is decided cannot go out of date afterwards (a page that had not heard
+    /// of a filing wrote "out of date" over it, and its Undo brought no suggestion back). And the row for a file
+    /// that was put back is for that file, not for another that has its old name by now.
+    @Test func whatTheUserSaidOfAnItemOutlivesANewSuggestionAndALateWord() async throws {
+        defer { cleanUp() }
+        let store = ProposalStore(file: folder.appendingPathComponent("Proposals.jsonl"))
+        let report = try file("Downloads/report.pdf")
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let first = await store.add([Proposal(by: "model", item: report, action: .leave, reason: "can't tell")])
+        await store.choose([first[0].id], folder: work)
+        await store.mark([first[0].id], ticked: false)
+        // A later run says Work itself: no choice is needed, and the box stays unticked.
+        let again = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "work report")])
+        #expect(await store.choicesPending()[again[0].id] == nil)
+        #expect(await store.untickedPending() == [again[0].id])
+
+        // Inside a loose folder: the user chose a place for one file; the folder is asked about anew, and the new
+        // answer says nothing of that file.
+        let trip = folder.appendingPathComponent("Downloads/Trip", isDirectory: true)
+        let map = try file("Downloads/Trip/map.pdf")
+        let ticket = try file("Downloads/Trip/ticket.pdf")
+        var forMap = Proposal(by: "model", item: map, action: .move, to: work, reason: "a map")
+        forMap.inside = trip.standardized.path
+        var forTicket = Proposal(by: "model", item: ticket, action: .move, to: work, reason: "a ticket")
+        forTicket.inside = trip.standardized.path
+        let inside = await store.add([forMap, forTicket])
+        let travel = folder.appendingPathComponent("Travel", isDirectory: true)
+        await store.choose([inside[0].id], folder: travel)
+        _ = await store.add([Proposal(by: "model", item: trip, action: .leave, reason: "a trip")], insideAsked: [trip.standardized.path])
+        let waiting = await store.pending().map(\.id)
+        #expect(waiting.contains(inside[0].id) && !waiting.contains(inside[1].id))
+        #expect(await store.choicesPending()[inside[0].id]?.to == travel.standardized.path)
+
+        // Filed in a run; a late "out of date" for it changes nothing, and the run's undo brings it back.
+        await store.decide([again[0].id], .filed, run: "filing-9")
+        await store.decide([again[0].id], .outOfDate)
+        #expect(await store.all().first { $0.proposal.id == again[0].id }?.decided?.decision == .filed)
+        #expect(await store.undo(run: "filing-9") == [again[0].id])
+        // What still waits does go out of date.
+        await store.decide([again[0].id], .outOfDate)
+        #expect(await store.all().first { $0.proposal.id == again[0].id }?.decided?.decision == .outOfDate)
+
+        // Put back while another file has its old name: the row is for the file that came back, where it landed.
+        let invoice = try file("Downloads/invoice.pdf")
+        let filedOne = await store.add([Proposal(by: "model", item: invoice, action: .move, to: work, reason: "an invoice")])
+        try FileManager.default.createDirectory(at: work, withIntermediateDirectories: true)
+        try FileManager.default.moveItem(at: invoice, to: work.appendingPathComponent("invoice.pdf"))
+        await store.decide([filedOne[0].id], .filed, run: "filing-10")
+        _ = try file("Downloads/invoice.pdf")
+        let landed = folder.appendingPathComponent("Downloads/invoice 2.pdf")
+        try FileManager.default.moveItem(at: work.appendingPathComponent("invoice.pdf"), to: landed)
+        let left = try #require(await store.putBack(filedOne[0].id, from: work, to: [landed], run: "put-back-10"))
+        #expect(left.itemURL.standardized.path == landed.standardized.path)
+        // With nowhere named and another file at the old place, there is no row at all.
+        let other = try file("Downloads/receipt.pdf")
+        let filedTwo = await store.add([Proposal(by: "model", item: other, action: .move, to: work, reason: "a receipt")])
+        try FileManager.default.removeItem(at: other)
+        _ = try file("Downloads/receipt.pdf")
+        await store.decide([filedTwo[0].id], .filed, run: "filing-11")
+        #expect(await store.putBack(filedTwo[0].id, from: work, to: [], run: "put-back-11") == nil)
     }
 
     @Test func aChosenPlaceGoesOverToTheSuggestionThatReplacesItsOwn() async throws {

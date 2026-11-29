@@ -17,16 +17,33 @@ import Foundation
 /// request with `stream` set, answered in server-sent events. A server that will not answer that way is asked
 /// in the plain way.
 public struct ChatFiling: FilingModel {
-    public enum Failure: Error, CustomStringConvertible, Equatable {
+    public enum Failure: Error, CustomStringConvertible, Equatable, FilingFailureForGood, FilingFailurePaid {
         case refused(status: Int, detail: String)
         case unreadable(String)
         /// The key, or the account behind it, has nothing left to spend.
         case noCredit(String)
+        /// The server answered, and its answer could not be used (cut off at the model's limit, declined, no
+        /// list of files in it): paid for all the same, with what the server said it used.
+        case unusable(String, used: FilingUsed?)
+
+        /// Nothing left to spend, or the key refused: asking for less does not help.
+        public var isForGood: Bool {
+            switch self {
+            case .noCredit: true
+            case .refused(let status, _): status == 401 || status == 403
+            case .unreadable, .unusable: false
+            }
+        }
+
+        public var used: FilingUsed? {
+            if case .unusable(_, let used) = self { return used }
+            return nil
+        }
 
         public var description: String {
             switch self {
             case .refused(let status, let detail): "The server answered \(status): \(detail)"
-            case .unreadable(let detail): "The answer could not be read: \(detail)"
+            case .unreadable(let detail), .unusable(let detail, _): "The answer could not be read: \(detail)"
             case .noCredit(let detail): "No credit left: \(detail)"
             }
         }
@@ -168,7 +185,7 @@ public struct ChatFiling: FilingModel {
                         throw Self.failure(status: status, data: Data(detail.utf8))
                     }
                     var finish: String?, usage: [String: Any] = [:], model = ""
-                    for try await line in bytes.lines {
+                    for try await line in LineFeedLines(bytes) {
                         // Other lines are a router's notes that it is still at work.
                         guard line.hasPrefix("data:") else { continue }
                         let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
@@ -283,20 +300,22 @@ public struct ChatFiling: FilingModel {
         if text.isEmpty, let parts = message["content"] as? [[String: Any]] {
             text = parts.compactMap { $0["text"] as? String }.joined()
         }
+        // An answer that came and cannot be used was paid for like any other: its error carries what it used.
+        let usage = whole["usage"] as? [String: Any]
+        let input = usage?["prompt_tokens"] as? Int ?? 0
+        let cached = (usage?["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+        let output = usage?["completion_tokens"] as? Int ?? 0
+        let used = usage == nil ? nil : FilingUsed(inputTokens: input, cachedTokens: cached, outputTokens: output)
         if choice["finish_reason"] as? String == "length" {
-            throw Failure.unreadable("it was cut off: this model's answers are too short for the list of files")
+            throw Failure.unusable("it was cut off: this model's answers are too short for the list of files", used: used)
         }
         if text.isEmpty, let refusal = message["refusal"] as? String, !refusal.isEmpty {
-            throw Failure.unreadable("the model declined: \(refusal)")
+            throw Failure.unusable("the model declined: \(refusal)", used: used)
         }
         guard let object = filingObject(in: text) else {
-            throw Failure.unreadable(text.isEmpty ? "no text" : "no list of files in it")
+            throw Failure.unusable(text.isEmpty ? "no text" : "no list of files in it", used: used)
         }
-        let usage = whole["usage"] as? [String: Any] ?? [:]
-        return FilingReply(text: object, model: whole["model"] as? String ?? "",
-                           inputTokens: usage["prompt_tokens"] as? Int ?? 0,
-                           cachedTokens: (usage["prompt_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0,
-                           outputTokens: usage["completion_tokens"] as? Int ?? 0)
+        return FilingReply(text: object, model: whole["model"] as? String ?? "", inputTokens: input, cachedTokens: cached, outputTokens: output)
     }
 
     /// The filing answer in a model's text, as JSON the assistant can read: the text itself when it is exactly
