@@ -100,7 +100,8 @@ Downloads and on your Desktop belong among the folders you already have. Its sug
 **To Review**, grouped by folder and about twenty at a time: untick what you disagree with, give a group
 another folder, send a file to the Trash with the button at the end of its row, then file the rest in one
 step. Nothing moves before that. A suggestion you unticked is not made again, and nothing is ever suggested
-into a git repository. **History** lists every change, and Put Back returns any of them to where it was.
+into a git repository. Undo puts a filing's suggestions back as they were. **History** lists every change, and
+Put Back returns any of them to where it was; what you put back waits under Leave Where They Are.
 
 Asking a model costs a little each time. The first time, you choose one of two ways to pay:
 
