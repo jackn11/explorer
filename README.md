@@ -16,6 +16,8 @@ Everything you use in Finder works the same way. What's different:
 - **Open source.** Change anything about it.
 - **Semantic Search.** Finds documents by what they are about, including text in pictures and speech in
   videos.
+- **Filing.** Suggests a folder for each loose file in Downloads and on your Desktop. Nothing moves until
+  you approve it. Pay as you go in the app, or use your own OpenAI or OpenRouter key.
 - **A path you can type.** The folder's full path is at the bottom of the window: click it and type to go
   anywhere. Option-C copies the selected item's path.
 - **Send to Open Dialog.** When another app asks for a file, select it in Explorer and press Command-Return.
@@ -23,9 +25,11 @@ Everything you use in Finder works the same way. What's different:
 
 <p align="center"><img src="docs/images/5-semantic-search.png" width="70%" alt="Semantic Search answering a question about a trip"></p>
 
+<p align="center"><img src="docs/images/6-filing.png" width="70%" alt="Filing: suggested folders for the files in Downloads, waiting for review"></p>
+
 ## Privacy
 
-- Explorer sends nothing about your files anywhere ([details](#privacy-details)).
+- Nothing about your files leaves your Mac unless you set up Filing ([details](#privacy-details)).
 - Semantic Search runs on your Mac.
 
 ## Easy install
@@ -75,6 +79,26 @@ own language model is used, which finds far less.
 
 The model, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
 
+### Filing
+
+Filing is in the sidebar. **Suggest Places…** asks a language model where the loose files and folders in
+Downloads and on your Desktop belong among the folders you already have. Its suggestions wait under
+**To Review**, grouped by folder: untick what you disagree with, then file the rest in one step. Nothing
+moves before that. **History** lists every change, and Put Back returns any of them to where it was.
+
+Asking a model costs a little each time, and there are two ways to pay:
+
+- **Explorer Credit:** buy $5, $10 or $20 in the app, by card. Requests use it at 1.5 times what the
+  model's provider charges.
+- **Your own key** for OpenAI or OpenRouter, which Explorer keeps in your Keychain. Filing 100 files costs
+  about 20¢ with OpenAI's gpt-6.2-sol. Another server that speaks OpenAI's API can be entered too, but only
+  those two have been tried.
+
+Once it is set up, Explorer also suggests places for new files by itself, about ten minutes after they
+arrive, and stops at $10 a month. The round button beside Suggest Places… turns that off or changes the limit.
+
+[Privacy details](#privacy-details) lists what is sent to the model.
+
 ### Making Explorer the file viewer
 
 The first time it opens, Explorer asks whether to become the Mac's default file viewer: folders you open,
@@ -89,12 +113,20 @@ looks now. To stop the daily check, untick "Check for updates automatically" in 
 
 ### Privacy details
 
-Explorer sends nothing about your files anywhere. Where it uses the network:
+Explorer sends nothing about your files anywhere unless you set up Filing. Where it uses the network:
 
 - **Network page:** it looks for computers on your local network, and connects to servers you ask it to.
 - **Updates:** it looks for a newer version once a day, in this repository's releases on GitHub.
 - **Semantic Search:** it downloads its search model once, from the same releases. If macOS does not have
   its speech model for your language yet, it asks macOS to fetch it.
+- **Filing**, only after you buy credit or give it a key: it sends the names of your folders and of the
+  newest files in them and, for each loose file or folder in Downloads and on the Desktop, its name, its
+  date, where it was downloaded from and its first 300 characters (read on your Mac, including text in
+  PDFs and pictures). With your own key this goes to the service you chose; with credit, to OpenRouter and
+  whoever runs the model. It keeps a copy of each request on your Mac for 30 days.
+- **Explorer Credit:** the Suggest Places… sheet asks Explorer's credit site what it sells and, once you
+  have bought, how much credit is left. Card payments are handled by Stripe. The site keeps a record of
+  payments and of the key it gives your copy of Explorer; it never sees your files.
 
 Its log holds counts and fixed words, never a file's name or a path.
 
