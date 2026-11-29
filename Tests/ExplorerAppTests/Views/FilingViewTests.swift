@@ -427,6 +427,38 @@ extension UITests {
             #expect(names(in: scratch.url.appendingPathComponent("Downloads")) == ["Water bill.pdf", "jottings.txt"])
         }
 
+        @Test func withNothingTickedDoneLeavesEverythingWhereItIsAndClearsTheSuggestions() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            let scan = scratch.makeFile("Downloads/scan.pdf")
+            let notes = scratch.makeFile("Downloads/notes.txt")
+            await records.proposals.add([
+                Proposal(by: "test", item: invoice, action: .move, to: bills, reason: "An invoice"),
+                Proposal(by: "test", item: scan, action: .move, to: bills, reason: "A scan"),
+                Proposal(by: "test", item: notes, action: .leave, reason: "Unclear"),
+            ])
+            await show(page)
+            // Something is ticked: the button files it.
+            #expect(page.fileButton.title == "File 2 Items" && page.fileButton.isEnabled)
+            // Nothing is ticked: the button is Done and can be pressed.
+            page.setTicked(page.proposals.map(\.id), false)
+            #expect(page.tickedProposals().isEmpty)
+            #expect(page.fileButton.title == "Done" && page.fileButton.isEnabled && !page.bottomBar.isHidden)
+            page.fileTicked(nil)
+            await page.working?.value
+            // No file moved; nothing waits any more; the two that could have been filed are written down as declined.
+            #expect(names(in: downloads) == ["invoice.pdf", "scan.pdf", "notes.txt"])
+            #expect(names(in: bills).isEmpty && names(in: world.trash.folder).isEmpty)
+            #expect(await records.proposals.pending().isEmpty)
+            let decided = await records.proposals.all().compactMap { $0.decided?.decision }
+            #expect(decided.filter { $0 == .declined }.count == 2 && decided.count == 3)
+            #expect(page.proposals.isEmpty && page.bottomBar.isHidden)
+            #expect(page.bannerLabel.stringValue == "Left 2 items where they are." && !page.banner.isHidden)
+            #expect(world.operations.undoManager.canUndo == false)
+        }
+
         @Test func withoutAKeyNothingIsAsked() async throws {
             let world = TestWorld()
             let scratch = try BrowserScratch()

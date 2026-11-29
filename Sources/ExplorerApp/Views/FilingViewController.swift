@@ -31,6 +31,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         static let declineNote = "Unticked suggestions are not made again."
         static let turnedDown = "Unticked before"
         static let suggest = "Suggest Places"
+        static let done = "Done"
+        static let move = "Move"
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -243,7 +245,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             banner.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        configure(reviewTable, columns: [("tick", "", 26, 26), ("name", "Name", 250, 120), ("from", "Now In", 130, 80),
+        // The boxes' column says what a tick does: the item is moved when the ticked ones are filed.
+        configure(reviewTable, columns: [("tick", Wording.move, 44, 44), ("name", "Name", 250, 120), ("from", "Now In", 130, 80),
                                         ("why", "Why", 300, 90)], label: "Suggestions")
         reviewTable.tableColumns.first?.resizingMask = []
         configure(historyTable, columns: [("name", "Name", 180, 110), ("what", "What", 110, 80), ("from", "From", 90, 60),
@@ -877,8 +880,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             let emptied = foldersToBeEmptied(by: chosen).count
             if emptied > 0 { line += " · \(emptied) emptied folder\(emptied == 1 ? "" : "s") to the Trash" }
             footLabel.stringValue = line
-            fileButton.title = chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items"
-            fileButton.isEnabled = !chosen.isEmpty && working == nil
+            // With nothing ticked the button is Done: everything stays where it is, and the suggestions are done
+            // with (there was no button to press for that, and "File 0 Items" could not be pressed).
+            fileButton.title = chosen.isEmpty ? Wording.done : (chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items")
+            // (A suggestion whose item changed since can be neither filed nor declined: with only those, nothing.)
+            fileButton.isEnabled = working == nil && open > 0
         } else {
             let selected = selectedRecords()
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
@@ -982,6 +988,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         tick.isHidden = group.kind == .leave
         tick.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
         tick.setAccessibilityLabel("File all of \(group.title)")
+        tick.toolTip = "Move all of these"
         // What stays has no box to tick; in its place a triangle opens and closes the list.
         let triangle = NSButton(title: "", target: self, action: #selector(toggleLeft(_:)))
         triangle.bezelStyle = .disclosure
@@ -1160,10 +1167,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             tick.isHidden = !goes
             tick.identifier = NSUserInterfaceItemIdentifier(proposal.id)
             tick.setAccessibilityLabel("File \(proposal.itemURL.lastPathComponent)")
+            tick.toolTip = "Move this item"
             tick.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(tick)
+            // Where it was when its column was just wide enough for it: under its group's box, and under the
+            // start of the column's name.
             NSLayoutConstraint.activate([
-                tick.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
+                tick.leadingAnchor.constraint(equalTo: cell.leadingAnchor, constant: 4),
                 tick.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
             return cell
@@ -1473,14 +1483,31 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     // MARK: Filing
 
-    /// Files what is ticked as one step; declines what is left unticked; notes what changed since.
+    /// Files what is ticked as one step; declines what is left unticked; notes what changed since. With nothing
+    /// ticked (the button then says Done) nothing moves: every suggestion is declined, and the list is done with.
     @objc func fileTicked(_ sender: Any?) {
         guard working == nil, let filing = services.filing else { return }
         let chosen = tickedProposals()
-        guard !chosen.isEmpty else { return }
         let declined = proposals.filter { action(of: $0) != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
         let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
         let left = proposals.filter { action(of: $0) == .leave }.map(\.id)
+        if chosen.isEmpty {
+            guard !declined.isEmpty else { return }
+            working = Task { [weak self] in
+                // Written down whether or not the page is still there.
+                await filing.proposals.decide(stale, .outOfDate)
+                await filing.proposals.decide(declined, .declined)
+                await filing.proposals.decide(left, .filed)
+                guard let self else { return }
+                self.lastFiling = nil
+                self.showBannerMessage(declined.count == 1 ? "Left 1 item where it is." : "Left \(declined.count) items where they are.")
+                self.working = nil
+                self.choices = [:]
+                self.reload()
+                await self.loading?.value
+            }
+            return
+        }
         let placements = Self.placements(for: chosen, choices: choices)
         let chose = choices
         working = Task { [weak self] in
