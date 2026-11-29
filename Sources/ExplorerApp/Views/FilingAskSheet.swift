@@ -166,8 +166,11 @@ final class FilingAskSheet: NSViewController {
 
     static let anotherModel = "Another model…"
 
+    /// `asksAgain` false: the page asked the Keychain for the key just now, as it opened the sheet, and was refused;
+    /// the refusal stands, so the sheet does not bring the same dialog back.
     init(setup: FilingSetup, credit: FilingCreditDesk?, looseCount: Int, subject: String? = nil, purpose: Purpose = .run,
-         pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default, openPage: @escaping (URL) -> Void = { _ in }) {
+         asksAgain: Bool = true, pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default,
+         openPage: @escaping (URL) -> Void = { _ in }) {
         self.purpose = purpose
         self.credit = credit
         self.notifications = notifications
@@ -179,9 +182,10 @@ final class FilingAskSheet: NSViewController {
         var choice = setup.choice()
         wantsCredit = credit != nil && choice.provider == .credit
         waitingKey = wantsCredit ? .creditKey : .ownKey
-        // The person opened the sheet: a secret they refused the Keychain's dialog for may be asked about again.
-        // Whether keys are kept is told without reading them.
-        setup.askAgain()
+        // The person opened the sheet: a secret they refused the Keychain's dialog for may be asked about again,
+        // unless they refused it a moment ago, to the press that brought the sheet up. Whether keys are kept is
+        // told without reading them.
+        if asksAgain { setup.askAgain() }
         // Credit shows first only where it is known to be usable.
         let usableBefore = setup.has(.creditKey) || setup.offer() != nil
         if credit == nil || (choice.provider == .credit && !usableBefore) { choice.provider = .ownKey }

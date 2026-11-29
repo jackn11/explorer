@@ -38,7 +38,8 @@ extension FilingViewController {
         // still enough for them.
         asking.setup.askAgain()
         guard asking.setup.service() != nil else {
-            showSheet(.run, about: files)
+            // A Deny to the dialog just now stands: the sheet does not ask the same again.
+            showSheet(.run, about: files, asksAgain: false)
             return
         }
         if files.isEmpty, FilingAutopilot.looseItems(home: asking.home).isEmpty {
@@ -55,8 +56,8 @@ extension FilingViewController {
     }
 
     /// The sheet: before a run (then a run about `files` when some were dropped, else about the loose files), or
-    /// for its options.
-    func showSheet(_ purpose: FilingAskSheet.Purpose, about files: [URL]) {
+    /// for its options. `asksAgain` false: the Keychain was asked just now, and a refusal then stands.
+    func showSheet(_ purpose: FilingAskSheet.Purpose, about files: [URL], asksAgain: Bool = true) {
         guard let asking = services.filing?.asking, let window = view.window, window.attachedSheet == nil else { return }
         if purpose == .run, asking.runner.isRunning { return }
         // What is loose: the files, and the folders too (each asked about with what is in it). Opened for its
@@ -72,7 +73,7 @@ extension FilingViewController {
         }
         let workspace = services.workspace
         let sheet = FilingAskSheet(setup: asking.setup, credit: asking.credit, looseCount: count, subject: subject, purpose: purpose,
-                                   openPage: { workspace.open([$0], withApplicationAt: nil) })
+                                   asksAgain: asksAgain, openPage: { workspace.open([$0], withApplicationAt: nil) })
         sheet.onDone = { [weak self, weak window, weak sheet] answer in
             if let sheetWindow = sheet?.view.window, let window { window.endSheet(sheetWindow) }
             guard let self, let answer else { return }

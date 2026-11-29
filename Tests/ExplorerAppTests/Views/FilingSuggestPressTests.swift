@@ -125,6 +125,58 @@ extension UITests {
             #expect(window.attachedSheet == nil && page.suggesting == nil && model.asked == 0)
         }
 
+        /// A Keychain whose own key is kept by another copy of Explorer: a read gets it only through the dialog,
+        /// which the person refuses every time. Counts the dialogs.
+        nonisolated final class RefusingKeychain: @unchecked Sendable {
+            // The lock guards `count`.
+            private let lock = NSLock()
+            private var count = 0
+            var dialogs: Int { lock.lock(); defer { lock.unlock() }; return count }
+
+            var store: FilingSecrets.Store {
+                FilingSecrets.Store(look: { [self] item, asking in
+                    guard item == .ownKey else { return .absent }
+                    guard asking else { return .wouldAsk }
+                    lock.lock(); count += 1; lock.unlock()
+                    return .refused
+                }, exists: { $0 == .ownKey }, put: { _, _ in true })
+            }
+        }
+
+        @Test func aDenyToTheKeychainAtAPressIsNotAskedAgainByTheSheet() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            let keychain = RefusingKeychain()
+            let secrets = FilingSecrets(store: keychain.store)
+            var setup = FilingSetup.inMemory(key: "sk-kept")
+            setup.secret = { secrets.read($0) }
+            setup.quietSecret = { secrets.read($0, quietly: true) }
+            setup.has = { secrets.has($0) }
+            setup.askAgain = { secrets.askAgain() }
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let (page, window) = try await pageInAWindow(world, home: home)
+            #expect(page.suggestButton.title == "Suggest Places")
+
+            // The press asks once; Deny; the sheet comes up and asks nothing more, showing the key as kept.
+            page.suggestClicked(nil)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(keychain.dialogs == 1 && model.asked == 0)
+            #expect(sheet.keyField.placeholderString == "Kept in your Keychain (type a new key to change it)")
+            sheet.cancel(nil)
+            // A press later is the person's doing again: one more dialog, and only one.
+            page.suggestClicked(nil)
+            #expect(keychain.dialogs == 2)
+            try #require(window.attachedSheet?.contentViewController as? FilingAskSheet).cancel(nil)
+            // Payment and Model… opened on its own asks once, as opening the sheet always did.
+            page.showPaymentAndModel(nil)
+            #expect(keychain.dialogs == 3)
+            try #require(window.attachedSheet?.contentViewController as? FilingAskSheet).cancel(nil)
+        }
+
         @Test func aPressWithNothingLooseSaysSoAndStillLetsTheKeychainAsk() async throws {
             let home = try BrowserScratch()
             try home.makeFolder("Downloads")
