@@ -108,8 +108,12 @@ public struct FilingCreditClient: Sendable {
     }
 
     /// What is sold. Needs no account.
+    ///
+    /// The offer and the account are asked for in their second version, which lists every model, those with a
+    /// `request` too. The first version is for apps that put nothing of a `request` into what they send: the
+    /// service offers them only models that need none.
     public func offer() async throws -> Offer {
-        let data = try await send("GET", "v1/offer", account: nil, body: nil)
+        let data = try await send("GET", "v2/offer", account: nil, body: nil)
         return try Self.decode(Offer.self, from: data)
     }
 
@@ -137,7 +141,7 @@ public struct FilingCreditClient: Sendable {
             var models: [Model]
             var topUps: [Int]
         }
-        let data = try await send("GET", "v1/account", account: token, body: nil)
+        let data = try await send("GET", "v2/account", account: token, body: nil)
         let wire = try Self.decode(Wire.self, from: data)
         return Account(leftCents: wire.credit.leftCents, boughtCents: wire.credit.boughtCents, pending: wire.pending, disabled: wire.disabled,
                        key: wire.key, offer: Offer(server: wire.server, factor: wire.factor, models: wire.models, topUps: wire.topUps))

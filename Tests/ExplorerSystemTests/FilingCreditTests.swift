@@ -59,7 +59,8 @@ import Testing
         #expect(offer.models.map(\.id) == ["openai/gpt-6.2-sol", "openai/gpt-6-luna"])
         #expect(offer.models[0].name == "Most accurate" && offer.models[0].about == "about 30¢ per 100 files")
         let request = try #require(Server.asked.first)
-        #expect(request.url?.absoluteString == "https://credit.example/v1/offer" && request.httpMethod == "GET")
+        // The second version of the address: the one that lists models with a `request` too.
+        #expect(request.url?.absoluteString == "https://credit.example/v2/offer" && request.httpMethod == "GET")
         #expect(request.value(forHTTPHeaderField: "Authorization") == nil)
         // Kept in the app's settings and read back as it was.
         let kept = try JSONDecoder().decode(FilingCreditClient.Offer.self, from: JSONEncoder().encode(offer))
@@ -109,7 +110,7 @@ import Testing
         let account = try await client().account("xc_made_up_token")
         #expect(account.leftCents == 412 && account.boughtCents == 500 && !account.pending && !account.disabled)
         #expect(account.key == "sk-made-up-key" && account.offer.topUps == [500, 1000, 2000])
-        #expect(Server.asked[0].url?.absoluteString == "https://credit.example/v1/account")
+        #expect(Server.asked[0].url?.absoluteString == "https://credit.example/v2/account")
         #expect(Server.asked[0].value(forHTTPHeaderField: "Authorization") == "Bearer xc_made_up_token")
         // Before the first payment is through there is no key yet.
         let waiting = try await client().account("xc_made_up_token")
