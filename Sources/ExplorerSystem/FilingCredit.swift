@@ -168,6 +168,12 @@ public struct FilingCreditClient: Sendable {
 
 /// Asking on bought credit. The asking itself is the server's own; only "nothing left to spend" is said as the
 /// user knows it: the server speaks of the key's limit in its own prices, which the user never saw.
+///
+/// Credit just bought takes the server about half a minute to honour (measured: a key whose limit was raised
+/// was still refused 21 seconds later and answered after 31). So the first request of a run that is refused for
+/// want of credit is asked again after 10, 15 and 20 seconds before the run is told the credit is used up. Only
+/// the first: once a request of the run has been answered, or the waiting has been done once, a refusal means
+/// what it says and is passed on at once.
 public struct CreditFiling: FilingModel {
     public enum Failure: Error, CustomStringConvertible, Equatable {
         case usedUp
@@ -176,20 +182,49 @@ public struct CreditFiling: FilingModel {
     }
 
     let asking: any FilingModel
+    let waits: [Double]
+    private let patience = Patience()
 
-    public init(_ asking: any FilingModel) {
+    public init(_ asking: any FilingModel, waits: [Double] = [10, 15, 20]) {
         self.asking = asking
+        self.waits = waits
     }
 
     public var name: String { asking.name }
     public var price: (input: Double, cached: Double, output: Double)? { asking.price }
 
     public func answer(_ request: String, schema: Data) async throws -> FilingReply {
-        do {
-            return try await asking.answer(request, schema: schema)
-        } catch let failure as ChatFiling.Failure {
-            if case .noCredit = failure { throw Failure.usedUp }
-            throw failure
+        var waited = 0
+        while true {
+            do {
+                let reply = try await asking.answer(request, schema: schema)
+                patience.spend()
+                return reply
+            } catch let failure as ChatFiling.Failure {
+                guard case .noCredit = failure else { throw failure }
+                // The first refusal of a run takes the waiting for itself; any later one is told at once.
+                guard waited > 0 || patience.take(), waited < waits.count else { throw Failure.usedUp }
+                try await Task.sleep(for: .seconds(waits[waited]))
+                waited += 1
+            }
+        }
+    }
+
+    /// Whether this run may still wait for credit to arrive: once, and only before its first answer.
+    private final class Patience: @unchecked Sendable {
+        // The lock guards `left`.
+        private let lock = NSLock()
+        private var left = true
+
+        /// Takes the one wait; false when it is gone.
+        func take() -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            defer { left = false }
+            return left
+        }
+
+        func spend() {
+            lock.lock(); left = false; lock.unlock()
         }
     }
 }

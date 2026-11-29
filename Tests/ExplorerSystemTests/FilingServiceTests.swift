@@ -48,6 +48,64 @@ import Testing
         }
     }
 
+    /// Refuses for want of credit while its list of refusals lasts, then answers; counts what it was asked.
+    final class Arriving: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        // The lock guards both.
+        private let lock = NSLock()
+        private var refusals: Int
+        private var count = 0
+        init(refusals: Int) { self.refusals = refusals }
+        var asked: Int { lock.lock(); defer { lock.unlock() }; return count }
+        func refuse(_ more: Int) { lock.lock(); refusals = more; lock.unlock() }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let refused: Bool = {
+                lock.lock(); defer { lock.unlock() }
+                count += 1
+                if refusals > 0 { refusals -= 1; return true }
+                return false
+            }()
+            if refused { throw ChatFiling.Failure.noCredit("Key limit exceeded") }
+            return FilingReply(text: #"{"files":[]}"#, model: name)
+        }
+    }
+
+    @Test func creditJustBoughtIsWaitedForOnceAtTheStartOfARun() async throws {
+        // Refused twice, then honoured: the run's first request waits and is answered.
+        let arriving = Arriving(refusals: 2)
+        let run = CreditFiling(arriving, waits: [0, 0, 0])
+        #expect(try await run.answer("first", schema: Data()).text == #"{"files":[]}"#)
+        #expect(arriving.asked == 3)
+        // Later in the same run a refusal means the credit is used up: told at once, nothing asked again.
+        arriving.refuse(5)
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await run.answer("later", schema: Data()) }
+        #expect(arriving.asked == 4)
+
+        // Never honoured: asked once and once more after each wait, then told; the next request is not waited for.
+        let empty = Arriving(refusals: 100)
+        let spent = CreditFiling(empty, waits: [0, 0, 0])
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("first", schema: Data()) }
+        #expect(empty.asked == 4)
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("second", schema: Data()) }
+        #expect(empty.asked == 5)
+
+        // A run that began with an answer never waits.
+        let fine = Arriving(refusals: 0)
+        let begun = CreditFiling(fine, waits: [0, 0, 0])
+        _ = try await begun.answer("first", schema: Data())
+        fine.refuse(1)
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await begun.answer("second", schema: Data()) }
+        #expect(fine.asked == 2)
+
+        // Stopping ends the waiting.
+        let waiting = CreditFiling(Arriving(refusals: 100), waits: [30, 30, 30])
+        let task = Task { try await waiting.answer("stop me", schema: Data()) }
+        try await Task.sleep(for: .milliseconds(200))
+        task.cancel()
+        await #expect(throws: CancellationError.self) { try await task.value }
+    }
+
     @Test func onBoughtCreditOnlyTheWordsForNothingLeftChange() async throws {
         let bought = FilingService(server: FilingService.openRouter, key: "sk-made-up", model: "openai/gpt-6.2-sol",
                                    price: FilingPrice(input: 3.0, cached: 0.15, output: 15.0), onCredit: true).asker()
@@ -57,7 +115,7 @@ import Testing
         #expect(try await fine.answer("x", schema: Data()).text == #"{"files":[]}"#)
         #expect(fine.name == "stand-in" && fine.price?.output == 15.0)
         // The server's own words speak of a limit in its prices; the user is told what to do instead.
-        let spent = CreditFiling(Fixed(failure: .noCredit("Key limit exceeded. $3.34 of $3.33 used")))
+        let spent = CreditFiling(Fixed(failure: .noCredit("Key limit exceeded. $3.34 of $3.33 used")), waits: [])
         await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("x", schema: Data()) }
         #expect(String(describing: CreditFiling.Failure.usedUp) == "Your credit is used up; add more with Suggest Places…")
         // Any other refusal is passed on as it is.
