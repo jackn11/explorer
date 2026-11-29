@@ -83,8 +83,8 @@ extension UITests {
             let sheet = await makeSheet(.inMemory(choice: FilingChoice()))
             #expect(shown(sheet) == [.server, .key, .ownModel, .automatic])
             #expect(sheet.serverPopup.itemTitles == ["OpenAI", "OpenRouter", "Another server…"] && sheet.serverPopup.indexOfSelectedItem == 0)
-            #expect(sheet.ownModelPopup.itemTitles == ["gpt-6.2-sol: the most accurate (about 20¢ per 100 files)",
-                                                       "gpt-6-luna: cheaper (about 1¢ per 100 files)", "Another model…"])
+            #expect(sheet.ownModelPopup.itemTitles == ["gpt-6.2-sol: the most accurate",
+                                                       "gpt-6-luna: cheaper", "Another model…"])
             #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
             #expect(sheet.keyField.placeholderString == "Paste your key")
             #expect(!sheet.suggestButton.isEnabled)
@@ -124,8 +124,8 @@ extension UITests {
             let sheet = await makeSheet(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey, model: "gpt-6-luna")))
             sheet.serverPopup.selectItem(at: 1)
             sheet.serverChanged(nil)
-            #expect(sheet.ownModelPopup.itemTitles == ["openai/gpt-6.2-sol: the most accurate (about 20¢ per 100 files)",
-                                                       "openai/gpt-6-luna: cheaper (about 1¢ per 100 files)", "Another model…"])
+            #expect(sheet.ownModelPopup.itemTitles == ["openai/gpt-6.2-sol: the most accurate",
+                                                       "openai/gpt-6-luna: cheaper", "Another model…"])
             #expect(sheet.ownModelPopup.indexOfSelectedItem == 1 && sheet.modelText == "openai/gpt-6-luna")
             #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(shown(sheet) == [.server, .key, .ownModel, .automatic] && sheet.suggestButton.isEnabled)
