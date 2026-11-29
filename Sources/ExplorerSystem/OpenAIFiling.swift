@@ -5,12 +5,16 @@ import Foundation
 /// input, the answer held to a strict JSON schema, the model's default reasoning effort. Busy or failing
 /// servers are tried again, three times, after 5, 10 and 15 seconds.
 ///
+/// The answer can also be had as it is written (`answering`): the same request with `stream` set, answered in
+/// server-sent events. gpt-6.2-sol writes its first answer within a second of being asked.
+///
 /// This is how OpenAI's own server is asked. Every other server is asked through `ChatFiling`.
 public struct OpenAIFiling: FilingModel {
     /// The models the lab measured, with their listed prices (dollars per million tokens).
     public enum Choice: String, CaseIterable, Sendable {
         /// Right on 99 to 100% of files in homes of up to 10,006 folders, and in 1,001 loose files it sent
-        /// nothing to the Trash wrongly and nothing to a wrong folder. About a quarter of a cent a file.
+        /// nothing to the Trash wrongly and nothing to a wrong folder. About a tenth of a cent a file, asked
+        /// about 200 files a request.
         case best = "gpt-6.2-sol"
         /// A twentieth of the price, 97 to 100% right; its few harmful answers were wrong Trash (which Explorer
         /// refuses for a file that is no copy) and files of one client filed under a client with a like name.
@@ -65,14 +69,16 @@ public struct OpenAIFiling: FilingModel {
         self.waits = waits
     }
 
-    /// The body of a request: the model, the text, and the schema its answer must keep to.
-    public func body(_ request: String, schema: Data) throws -> Data {
+    /// The body of a request: the model, the text, and the schema its answer must keep to. `asItComes`: the
+    /// answer is sent as it is written.
+    public func body(_ request: String, schema: Data, asItComes: Bool = false) throws -> Data {
         let shape = try JSONSerialization.jsonObject(with: schema)
-        let body: [String: Any] = [
+        var body: [String: Any] = [
             "model": name, "input": request,
             "text": ["format": ["type": "json_schema", "name": "filing", "schema": shape, "strict": true]],
             PromptCache.key: PromptCache.none,
         ]
+        if asItComes { body["stream"] = true }
         return try JSONSerialization.data(withJSONObject: body)
     }
 
@@ -97,6 +103,80 @@ public struct OpenAIFiling: FilingModel {
             try await Task.sleep(for: .seconds(waits[attempt]))
             attempt += 1
         }
+    }
+
+    public func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    let reply = try await written(request, schema: schema) { continuation.yield(.text($0)) }
+                    continuation.yield(.reply(reply))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
+    /// Asks for the answer as it is written, tells each piece of its text as it arrives, and returns the reply
+    /// whole. A busy or failing server is asked again as in `answer`, but only while none of the answer has come:
+    /// what was told cannot be taken back.
+    func written(_ request: String, schema: Data, tell: @Sendable (String) -> Void) async throws -> FilingReply {
+        var asking = URLRequest(url: endpoint, timeoutInterval: 600)
+        asking.httpMethod = "POST"
+        asking.setValue("Bearer " + key, forHTTPHeaderField: "Authorization")
+        asking.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        asking.httpBody = try body(request, schema: schema, asItComes: true)
+        var attempt = 0
+        while true {
+            try Task.checkCancellation()
+            var told = false
+            do {
+                let (bytes, response) = try await session.bytes(for: asking)
+                let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+                if status == 200 {
+                    for try await line in bytes.lines {
+                        guard let event = Self.event(in: line), let kind = event["type"] as? String else { continue }
+                        switch kind {
+                        case "response.output_text.delta":
+                            if let more = event["delta"] as? String, !more.isEmpty {
+                                told = true
+                                tell(more)
+                            }
+                        case "response.completed", "response.incomplete":
+                            // The last event holds the reply as a plain request would have got it.
+                            return try Self.reply(from: JSONSerialization.data(withJSONObject: event["response"] ?? [String: Any]()))
+                        case "response.failed":
+                            let error = (event["response"] as? [String: Any])?["error"] as? [String: Any]
+                            throw Failure.unreadable(error?["message"] as? String ?? "the server gave up on it")
+                        case "error":
+                            throw Failure.unreadable(event["message"] as? String ?? "the server gave up on it")
+                        default:
+                            break
+                        }
+                    }
+                    throw Failure.unreadable("the answer ended before it was whole")
+                }
+                var detail = ""
+                for try await line in bytes.lines where detail.count < 500 { detail += line }
+                guard [429, 500, 502, 503].contains(status), attempt < waits.count else {
+                    throw Failure.refused(status: status, detail: String(detail.prefix(500)))
+                }
+            } catch let error as URLError where error.code != .cancelled {
+                if told || attempt >= waits.count { throw error }
+            }
+            try await Task.sleep(for: .seconds(waits[attempt]))
+            attempt += 1
+        }
+    }
+
+    /// What a line of an answer sent as it is written holds: the JSON after "data:". Nil for any other line.
+    static func event(in line: String) -> [String: Any]? {
+        guard line.hasPrefix("data:") else { return nil }
+        let text = line.dropFirst(5).trimmingCharacters(in: .whitespaces)
+        return (try? JSONSerialization.jsonObject(with: Data(text.utf8))) as? [String: Any]
     }
 
     /// The answer's text and what it used, from the Responses API's reply.

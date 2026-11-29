@@ -2,8 +2,8 @@ import Foundation
 
 /// The request the filing assistant sends for one batch of loose files: the filing lab's chosen prompt
 /// ("pattern", with the outline of the top of the home and a word search's shortlist of folders; EXPERIMENTS.md
-/// of `explorer-filing-lab`, sections 5 and 8), word for word. The rules stay these four: a rule added to fix one
-/// kind of miss was tried and dropped. To change how a case is answered, change what the model is shown.
+/// of `explorer-filing-lab`, sections 5, 8 and 15), word for word. The rules stay these four: a rule added to fix
+/// one kind of miss was tried and dropped. To change how a case is answered, change what the model is shown.
 public enum FilingPrompt {
     public static let bare = "Below is someone's home folder: the folders they already keep files in, and a list of loose files. "
         + "For each loose file, say where it should go."
@@ -57,7 +57,13 @@ public enum FilingPrompt {
     }
 
     /// The folders part: the top two levels of the home with what each holds, then the folders a word search
-    /// finds likely for these files (and those in `also`), each with its newest files and the folders beside it.
+    /// finds likely for these files (and those in `also`), each with its newest files and the folders in it.
+    ///
+    /// The folders beside a folder are named once. A folder's own "beside it" line is left out where the request
+    /// names them anyway: where its parent is shown too (that folder's "folders in it" line, a few lines up),
+    /// and for the folders of the top two levels (the outline lists every one of those). Said for every folder
+    /// shown, those lines were a third to three fifths of a request, and the answers were the same without them
+    /// (the lab's section 15).
     public static func folders(for batch: [HomeSurvey.File], survey: HomeSurvey, shortlist: FolderShortlist, also: Set<String> = []) -> String {
         let folders = survey.folders
         var shown = also.filter { folders[$0] != nil }
@@ -87,11 +93,14 @@ public enum FilingPrompt {
             }
             lines.append("\(folder)/  (\(holds))")
         }
-        lines += ["", "FOLDERS THAT MAY MATTER FOR THESE FILES (found by a word search; each with its file count, its newest three files, "
-                  + "and the folders beside it)"]
+        lines += ["", "FOLDERS THAT MAY MATTER FOR THESE FILES (found by a word search; each with its file count, its newest three files "
+                  + "and the folders in it)"]
         for folder in shown.sorted(by: FolderShortlist.precedes) {
             lines.append(line(folder, files: folders[folder] ?? [], inside: shortlist.children[folder, default: []]))
-            let beside = shortlist.children[FolderShortlist.parent(folder), default: []].filter { $0 != folder }
+            let parent = FolderShortlist.parent(folder)
+            // Named already: by its parent's "folders in it" line, or by the outline.
+            if shown.contains(parent) || folder.filter({ $0 == "/" }).count <= 1 { continue }
+            let beside = shortlist.children[parent, default: []].filter { $0 != folder }
                 .map(FolderShortlist.name).sorted(by: FolderShortlist.precedes)
             if !beside.isEmpty { lines.append("    beside it: " + listed(beside)) }
         }

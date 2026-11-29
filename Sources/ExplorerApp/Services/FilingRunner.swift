@@ -55,6 +55,7 @@ public final class FilingRunner {
         guard finishing == nil, asking.gate.take() else { return false }
         let model = asking.model(service)
         let money = asking.money
+        let store = filing.proposals
         ending = nil
         stopped = false
         progress = Progress(line: Self.reading)
@@ -65,8 +66,8 @@ public final class FilingRunner {
             // is told from the counts, before anything is read (reading a large folder of pictures takes a while).
             let paths = only ?? Set(FilingAutopilot.looseItems(home: asking.home).map(\.path))
             let items = FilingAutopilot.itemCounts(home: asking.home, paths: paths).values.reduce(0, +)
-            let requests = (items + FilingAssistant.batchSize - 1) / FilingAssistant.batchSize
-            let estimate = Double(requests) * money.perRequest(model: model.name)
+            let requests = FilingAssistant.requests(forItems: items, model: model.name)
+            let estimate = money.estimate(items: items, model: model.name)
             if estimate > FilingMoney.confirmAbove {
                 await self?.say(Self.waiting)
                 guard await confirm(requests, estimate, model.name) else { return nil }
@@ -74,9 +75,14 @@ public final class FilingRunner {
             }
             let survey = HomeSurvey.make(home: asking.home, extra: files, only: only, reading: asking.reading)
             if Task.isCancelled { return nil }
-            return await FilingAssistant.run(survey: survey, model: model, only: only) { [weak self] progress in
+            // What the run has for the user is kept as it comes, so that the first suggestions can be looked at
+            // (and filed) while the rest are asked about.
+            return await FilingAssistant.run(survey: survey, model: model, only: only, progress: { [weak self] progress in
                 Task { @MainActor in self?.progressed(progress, model: model.name) }
-            }
+            }, deliver: { delivery in
+                await store.take(delivery)
+                NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store)
+            })
         }
         self.work = work
         // The runner itself waits for the run and keeps what it brings: no page has to live that long.
@@ -84,7 +90,7 @@ public final class FilingRunner {
             let run = await work.value
             var ending = Ending.nothing
             if let run {
-                _ = await filing.proposals.add(run.proposals, insideAsked: Set(run.askedFolders ?? []))
+                // Its suggestions are in the store already: each was kept as it came.
                 let record = await asking.runs.keep(run)
                 money.record(run, automatic: false)
                 ending = .ran(run, record: record)

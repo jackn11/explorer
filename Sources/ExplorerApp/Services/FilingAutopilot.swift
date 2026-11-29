@@ -151,12 +151,12 @@ import Foundation
         defer { asking.gate.release() }
         let model = asking.model(service)
         let only = Set(chosen.map(\.path))
-        let perRequest = money.perRequest(model: model.name)
+        let perItem = money.perItem(model: model.name)
         let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
         let work = Task.detached { () -> Outcome in
             // What it would cost is told from the counts, before anything is read. The smallest first: what fits
             // is asked about, and what would take Explorer past what it spends by itself is left for the user.
-            func cost(_ items: Int) -> Double { Double((items + FilingAssistant.batchSize - 1) / FilingAssistant.batchSize) * perRequest }
+            func cost(_ items: Int) -> Double { Double(items) * perItem }
             var outcome = Outcome()
             var affordable: Set<String> = [], items = 0
             for (path, count) in Self.itemCounts(home: home, paths: only).sorted(by: { $0.value == $1.value ? $0.key < $1.key : $0.value < $1.value }) {

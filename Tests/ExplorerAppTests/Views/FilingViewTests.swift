@@ -735,7 +735,7 @@ extension UITests {
             let world = TestWorld()
             let scratch = try BrowserScratch()
             try scratch.makeFolder("Downloads")
-            // 1,300 loose files: 33 requests, about $2.31 at what a request usually costs.
+            // 1,300 loose files: 7 requests of 200 to this model, about $1.56 at what a file usually costs with it.
             for number in 0..<1_300 { scratch.makeFile("Downloads/file \(number).txt") }
             let model = PageModel([])
             world.services.useFiling(asking(scratch, model: model, key: "sk-test"))
@@ -745,13 +745,13 @@ extension UITests {
             world.windows.answers = [.alertSecondButtonReturn]
             page.startSuggesting()
             await page.suggesting?.value
-            #expect(world.windows.asked.last?.messageText == "This takes about 33 requests: roughly $2.31")
+            #expect(world.windows.asked.last?.messageText == "This takes about 7 requests: roughly $1.56")
             #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
             // Go ahead: it asks (and, getting no answers, asks once more).
             world.windows.answers = [.alertFirstButtonReturn]
             page.startSuggesting()
             await page.suggesting?.value
-            #expect(model.asked == 66)
+            #expect(model.asked == 14)
             #expect(page.bannerLabel.stringValue.contains("1300 got no answer") || page.bannerLabel.stringValue.contains("1,300 got no answer"))
         }
     }

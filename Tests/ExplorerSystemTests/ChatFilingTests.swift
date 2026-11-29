@@ -92,7 +92,7 @@ import Testing
         let items = (((named["schema"] as? [String: Any])?["properties"] as? [String: Any])?["files"] as? [String: Any])?["items"] as? [String: Any]
         #expect(items?["required"] as? [String] == ["file", "action", "to", "reason"])
         // The assistant reads the text as it is.
-        #expect(FilingAssistant.Answer.read(reply.text).count == 1)
+        #expect(FilingAssistant.AnswerReader.answers(in: reply.text).count == 1)
     }
 
     @Test func whatElseARequestCarriesIsAddedAndNeverReplacesTheModelTheTextOrTheShape() throws {
@@ -252,11 +252,71 @@ import Testing
         let loose = #"{"files":[{"file":"Downloads/a.pdf","action":"leave"},{"file":"Downloads/b.pdf","action":"move","to":"Documents/Bills"},{"action":"trash"},"#
             + #"{"file":"Downloads/c.pdf","action":"move","to":"Documents/Tax","reason":"A tax form","sure":true}]}"#
         let made = try #require(ChatFiling.filingObject(in: loose))
-        let read = FilingAssistant.Answer.read(made)
+        let read = FilingAssistant.AnswerReader.answers(in: made)
         #expect(read.map(\.file) == ["Downloads/a.pdf", "Downloads/b.pdf", "Downloads/c.pdf"])
         #expect(read.map(\.to) == ["", "Documents/Bills", "Documents/Tax"] && read.map(\.reason) == ["", "", "A tax form"])
         #expect(ChatFiling.filingObject(in: "no braces here") == nil)
         #expect(ChatFiling.filingObject(in: "} backwards {") == nil)
+    }
+
+    /// An answer sent as it is written, as a router sends it: a note that it is at work, the text in `pieces`,
+    /// and what was used at the end.
+    static func chunks(_ pieces: [String], finish: String = "stop") -> String {
+        func data(_ fields: [String: Any]) -> String { "data: " + String(decoding: try! JSONSerialization.data(withJSONObject: fields), as: UTF8.self) }
+        var lines = [": ROUTER PROCESSING", ""]
+        for piece in pieces {
+            lines += [data(["model": "openai/gpt-6.2-sol", "choices": [["index": 0, "delta": ["role": "assistant", "content": piece]]]]), ""]
+        }
+        let last: [[String: Any]] = [["index": 0, "delta": ["role": "assistant", "content": ""], "finish_reason": finish]]
+        lines += [data(["model": "openai/gpt-6.2-sol", "choices": last]), ""]
+        lines += [data(["model": "openai/gpt-6.2-sol", "choices": last,
+                        "usage": ["prompt_tokens": 1200, "completion_tokens": 90, "prompt_tokens_details": ["cached_tokens": 200], "cost": 0.0033]]), ""]
+        return (lines + ["data: [DONE]", ""]).joined(separator: "\n")
+    }
+
+    @Test func anAnswerIsReadAsItIsWritten() async throws {
+        let pieces = [String(Self.files.prefix(25)), String(Self.files.dropFirst(25))]
+        let whole = FilingPiece.reply(FilingReply(text: Self.files, model: "openai/gpt-6.2-sol", inputTokens: 1200, cachedTokens: 200, outputTokens: 90))
+        func written(by asker: ChatFiling) async throws -> [FilingPiece] {
+            var got: [FilingPiece] = []
+            for try await piece in asker.answering("the request", schema: FilingPrompt.schema) { got.append(piece) }
+            return got
+        }
+        Server.expect([(200, Self.chunks(pieces))])
+        #expect(try await written(by: model()) == [.text(pieces[0]), .text(pieces[1]), whole])
+        #expect(Server.bodies[0]["stream"] as? Bool == true && Server.bodies[0]["stream_options"] as? [String: Bool] == ["include_usage": true])
+        #expect((Server.bodies[0]["response_format"] as? [String: Any])?["type"] as? String == "json_schema")
+        #expect(((Server.bodies[0]["messages"] as? [[String: Any]])?.first)?["content"] as? String == "the request")
+
+        // A server that will not answer that way is asked in the plain way.
+        Server.expect([(400, "{\"error\":{\"message\":\"stream_options is not supported\"}}"), (200, Self.reply(Self.files))])
+        #expect(try await written(by: model()) == [whole])
+        #expect(Server.asked.count == 2 && Server.bodies[1]["stream"] == nil && Server.bodies[1]["stream_options"] == nil)
+        // So is one found to take no schema: its answers may come wrapped in words.
+        Server.expect([(200, Self.reply("Here you go: " + Self.files))])
+        ShapeMemory.shared.remember(.words, for: URL(string: "https://router.example/api/v1/chat/completions")!)
+        #expect(try await written(by: model()) == [whole])
+        #expect(Server.asked.count == 1 && Server.bodies[0]["stream"] == nil && Server.bodies[0]["response_format"] == nil)
+
+        // An error inside a 200 before anything came: a busy server is asked again.
+        Server.expect([(200, "data: {\"error\":{\"code\":503,\"message\":\"busy\"}}\n\n"), (200, Self.chunks(pieces))])
+        #expect(try await written(by: model()) == [.text(pieces[0]), .text(pieces[1]), whole])
+        #expect(Server.asked.count == 2)
+        // Cut off at the model's limit: what came of the answer was told, and the asking ends as failed.
+        Server.expect([(200, Self.chunks([String(Self.files.prefix(40))], finish: "length"))])
+        var got: [FilingPiece] = []
+        var failed = false
+        do {
+            for try await piece in model().answering("the request", schema: FilingPrompt.schema) { got.append(piece) }
+        } catch is ChatFiling.Failure {
+            failed = true
+        }
+        #expect(failed && got == [.text(String(Self.files.prefix(40)))])
+        // What else a request carries cannot switch it off or on.
+        let fields = try JSONSerialization.jsonObject(with: ChatFiling(model: "m", key: "k", server: URL(string: "https://router.example/v1")!,
+                                                                      extra: "{\"stream\":true,\"stream_options\":{\"x\":1},\"max_tokens\":9}")
+            .body("x", schema: FilingPrompt.schema)) as? [String: Any]
+        #expect(fields?["stream"] == nil && fields?["stream_options"] == nil && fields?["max_tokens"] as? Int == 9)
     }
 
     @Test func stoppingEndsTheAsking() async throws {

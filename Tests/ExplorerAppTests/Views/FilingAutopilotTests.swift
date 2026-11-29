@@ -285,6 +285,46 @@ import Testing
         #expect(kept(in: runs) == 1)
     }
 
+    @Test func suggestionsShowOnThePageWhileTheRestIsStillAskedAbout() async throws {
+        let model = SlowModel()
+        let (home, records, asking, _) = try slowHome(model)
+        defer { withExtendedLifetime(home) {} }
+        let world = TestWorld()
+        world.services.useFiling(records)
+        let page = FilingViewController(services: world.services)
+        page.loadViewIfNeeded()
+        page.show(.filing, selecting: [])
+        await page.loading?.value
+        #expect(page.proposals.isEmpty)
+        page.startSuggesting()
+        // The first request is answered and the second is being waited for: what the first brought is kept and is
+        // on the page, to be looked at and filed, while the run goes on.
+        #expect(await until { model.asked.count == 2 })
+        let answered = Model.files(in: model.asked[0]).count
+        #expect(await records.proposals.pending().count == answered)
+        #expect(await until { page.proposals.count == answered })
+        #expect(asking.runner.isRunning && !page.progressBar.isHidden && !page.stopButton.isHidden)
+        // What is selected stays selected when more arrives and the rows are laid out again: here the one row,
+        // the group of what is left where it is, which a new group pushes down.
+        #expect(page.reviewRows.count == 1)
+        let group = page.reviewRows[0]
+        page.reviewTable.selectRowIndexes([0], byExtendingSelection: false)
+        let more = Proposal(by: "m", item: home.url.appendingPathComponent("Documents/Bills/Gas.pdf"), action: .move,
+                            to: home.url.appendingPathComponent("Documents/Misc"), reason: "")
+        await records.proposals.add([more])
+        NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: records.proposals)
+        #expect(await until { page.proposals.count == answered + 1 })
+        #expect(page.reviewRows.count == 3 && page.reviewTable.selectedRowIndexes == [2] && FilingViewController.isSameRow(page.reviewRows[2], group))
+        // Stopped: nothing of it is lost or added twice, and the page says what the run came to.
+        page.stopSuggesting(nil)
+        await page.suggesting?.value
+        #expect(!asking.runner.isRunning && page.proposals.count == answered + 1)
+        #expect(await records.proposals.all().count == answered + 1)
+        let said = page.bannerLabel.stringValue
+        #expect(said.hasPrefix("Suggested places for 0 of ") && said.contains(" files; \(answered) best left where they are. "))
+        #expect(said.hasSuffix(" · stopped after \(answered) files"))
+    }
+
     @Test func aLookExplorerTookByItselfIsStoppedAndKeptWhenExplorerQuits() async throws {
         let model = SlowModel()
         let (home, records, asking, runs) = try slowHome(model)
@@ -343,19 +383,22 @@ import Testing
 
     @Test func theMonthsLimitStopsWhatExplorerAsksByItself() async throws {
         let home = try Home()
-        // The stand-in has no listed price: a request counts as the usual 7 cents. The limit takes one request.
-        let (autopilot, model, records) = setUp(home, limit: 0.07)
+        // The stand-in has no listed price: what it is asked about counts at the usual price for an item, a cent
+        // for the three files and the folder with one file in it. The limit takes that one run.
+        let one = 5 * FilingMoney.usual(for: "stand-in")
+        let (autopilot, model, records) = setUp(home, limit: one)
         let money = records.asking!.money
         _ = await autopilot.check(now: home.start)
         _ = await autopilot.check(now: home.start + 10 * minute)
         #expect(model.asked.count == 1)
-        #expect(abs(money.spent(inMonthOf: home.start + 10 * minute, automaticOnly: true) - 0.07) < 0.0001 && money.note == nil)
+        #expect(abs(one - 0.01) < 0.000001)
+        #expect(abs(money.spent(inMonthOf: home.start + 10 * minute, automaticOnly: true) - one) < 0.0001 && money.note == nil)
         // The limit is reached: the next new file is noticed and not asked about, and the page is told why.
         try home.make("Downloads/late.pdf", "arrived later", age: -12 * minute)
         _ = await autopilot.check(now: home.start + 13 * minute)
         #expect(await autopilot.check(now: home.start + 24 * minute) == nil)
         #expect(model.asked.count == 1)
-        #expect(money.note == "Automatic suggestions are paused: this month’s limit of $0.07 is reached.")
+        #expect(money.note == "Automatic suggestions are paused: this month’s limit of $0.01 is reached.")
         // A higher limit lets it go on.
         money.limit = 1
         _ = await autopilot.check(now: home.start + 25 * minute)
@@ -364,7 +407,8 @@ import Testing
 
     @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
         let home = try Home()
-        // 600 files in one folder: 16 requests at 7 cents, more than the dollar Explorer spends on one run by itself.
+        // 600 files in one folder: about $1.20 at what an item usually costs, more than the dollar Explorer spends
+        // on one run by itself.
         let big = home.url.appendingPathComponent("Downloads/Camera roll")
         try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
         for number in 0..<600 { try home.make("Downloads/Camera roll/IMG_\(number).jpg", "p", age: 900) }
@@ -375,7 +419,7 @@ import Testing
         // Everything else was asked about; the large folder waits, and the page says so.
         #expect(model.asked.count == 1 && !model.asked[0].contains("Camera roll") && model.asked[0].contains("Downloads/Water.pdf"))
         #expect(run.proposals.count == 4)
-        #expect(records.asking!.money.note == "A new folder is waiting: looking at it costs about $1.12, more than Explorer spends by itself. Suggest Places asks about it.")
+        #expect(records.asking!.money.note == "A new folder is waiting: looking at it costs about $1.20, more than Explorer spends by itself. Suggest Places asks about it.")
         // It is not counted again every minute, and never asked about by itself.
         #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
         #expect(await autopilot.check(now: home.start + 45 * minute) == nil)
@@ -397,7 +441,7 @@ import Testing
         #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["Electricity.pdf"])
         #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file; 1 best left where it is."))
         // What a run the user started cost is written down too, apart from what Explorer spends by itself.
-        #expect(abs(records.asking!.money.spent() - 0.07) < 0.0001 && records.asking!.money.spent(automaticOnly: true) == 0)
+        #expect(abs(records.asking!.money.spent() - 0.002) < 0.0001 && records.asking!.money.spent(automaticOnly: true) == 0)
 
         // A folder is asked about with everything in it.
         page.suggest(for: [home.url.appendingPathComponent("Documents/Misc")])

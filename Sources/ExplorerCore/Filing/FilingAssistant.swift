@@ -18,6 +18,14 @@ public struct FilingReply: Sendable, Equatable, Codable {
     }
 }
 
+/// A piece of a model's answer as it is written.
+public enum FilingPiece: Sendable, Equatable {
+    /// More of the answer's text: what follows what came before.
+    case text(String)
+    /// The answer whole, with what it used. The last piece.
+    case reply(FilingReply)
+}
+
 /// What asks a language model where files go: OpenAI's Responses API in the app (`OpenAIFiling`), a stand-in in
 /// tests. It gets the whole request and the schema of the answer, and returns the answer as it came.
 public protocol FilingModel: Sendable {
@@ -26,6 +34,25 @@ public protocol FilingModel: Sendable {
     /// Dollars per million tokens: fresh input, cached input, output. Nil when not known.
     var price: (input: Double, cached: Double, output: Double)? { get }
     func answer(_ request: String, schema: Data) async throws -> FilingReply
+    /// The answer as it is written: its text piece by piece, then the reply whole. Ending without a reply means
+    /// the asking was given up. What cannot tell its answer before it is whole gives the reply alone (as below).
+    func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error>
+}
+
+extension FilingModel {
+    public func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                do {
+                    continuation.yield(.reply(try await answer(request, schema: schema)))
+                    continuation.finish()
+                } catch {
+                    continuation.finish(throwing: error)
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
 }
 
 /// One request of a run, kept whole so that anyone can read what was sent and what came back.
@@ -35,6 +62,9 @@ public struct FilingCall: Codable, Sendable, Equatable {
     public var reply: FilingReply?
     public var error: String?
     public var seconds: Double
+    /// For a request that ended without a reply while its answer was being written (stopped, or the connection
+    /// lost): the text that had come, whose whole answers were kept.
+    public var partial: String? = nil
 }
 
 /// How a run is going, for the page: files looked at so far of all.
@@ -89,13 +119,32 @@ public struct FilingRun: Codable, Sendable {
     public var failedCalls: Int { calls.filter { $0.error != nil }.count }
 }
 
+/// What a run has for the user while it is still under way: given as it comes, so that the first suggestions
+/// can be looked at while the rest are asked about. Taken by `ProposalStore.take`.
+public struct FilingDelivery: Sendable, Equatable {
+    /// Proposals that are new, and proposals that take the place of one given before for the same item (a second
+    /// look answered differently).
+    public var proposals: [Proposal]
+    /// Proposals given before that no longer hold, by their ids.
+    public var withdrawn: [String]
+    /// The loose folders (whole paths) these are the first answers about: what was waiting for things inside
+    /// them from an earlier run is out of date.
+    public var askedFolders: [String]
+}
+
 /// Asks a model where the loose files and loose folders of a home belong and makes its answers into proposals
 /// for the user to review. Nothing is moved here: `FileOperations.file` moves what the user ticks.
 ///
-/// As in the lab (`explorer-filing-lab`, EXPERIMENTS.md sections 5, 10 and 11): 40 items a request; a loose folder
-/// goes with everything in it, each file and folder inside an item of its own, in pieces of 40 when it holds
-/// more; a new folder proposed in one request is listed for the next, so that what belongs together ends up
-/// together; every file of a request is given to the word search that picks the kept folders shown.
+/// As in the lab (`explorer-filing-lab`, EXPERIMENTS.md sections 5, 10, 11 and 15): 40 items a request, 200 with
+/// the model measured with requests that large; a loose folder goes with everything in it, each file and folder
+/// inside an item of its own, in pieces when it holds more than a request takes; a new folder proposed in one
+/// request is listed for the next, so that what belongs together ends up together; every file of a request is
+/// given to the word search that picks the kept folders shown.
+///
+/// **Fewer, larger requests cost less**: the folders two files have in common are shown once, not once a request.
+/// With gpt-6.2-sol one request for 199 loose files gave the answers of five requests of 40 for 60 to 75% of the
+/// input, and one for 1,001 files was right on every file. The cheaper models are not asked that way: one stops
+/// at its limit of output before the answer is whole, another answers a tenth of the list and calls it done.
 ///
 /// The program's own checks, whatever the model says:
 /// - **Every reply must be whole.** A loose file or folder a reply gave no answer for is asked about once more
@@ -107,9 +156,29 @@ public struct FilingRun: Codable, Sendable {
 /// - **Moves only into the home**, not into a loose folder, a hidden one or the system's, and a folder never into
 ///   itself.
 public enum FilingAssistant {
+    /// Items a request asks about at most, and items of one loose folder in one request at most.
     public static let batchSize = 40
-    /// Items of one loose folder in one request at most.
-    public static let pieceSize = 40
+    /// The same for a model measured with larger requests.
+    public static let largeBatchSize = 200
+
+    /// True for the model the lab measured with large requests, under whatever a server calls it
+    /// ("openai/gpt-6.2-sol"). Two things were seen of it: its answers are as good for 200 files in one request as
+    /// for 40, and it writes its answer from the first second, so what it has answered can be shown while it writes.
+    public static func takesLargeRequests(_ model: String) -> Bool {
+        (model.split(separator: "/").last.map(String.init) ?? model).lowercased() == "gpt-6.2-sol"
+    }
+
+    /// Items one request to `model` asks about at most.
+    public static func requestSize(for model: String) -> Int {
+        takesLargeRequests(model) ? largeBatchSize : batchSize
+    }
+
+    /// How many requests `items` loose items take with `model`, before any second look: for telling what a run
+    /// may cost from the counts alone.
+    public static func requests(forItems items: Int, model: String) -> Int {
+        let size = requestSize(for: model)
+        return (max(0, items) + size - 1) / size
+    }
 
     /// What is asked about together: a single file, or a loose folder with (a piece of) what is in it.
     struct Unit {
@@ -165,21 +234,29 @@ public enum FilingAssistant {
         return batches
     }
 
-    /// How many requests a survey would take (before any second look), for telling what a run may cost.
-    public static func requests(for survey: HomeSurvey, only: Set<String>? = nil) -> Int {
-        batches(of: units(of: survey, only: only, pieceSize: pieceSize), batchSize: batchSize).count
-    }
-
     /// `only`: the loose files and loose folders to ask about (paths from the home); all of them when nil.
-    public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int = batchSize,
-                           pieceSize: Int = pieceSize, id: String = UUID().uuidString.lowercased(),
-                           progress: @Sendable (FilingProgress) -> Void = { _ in }) async -> FilingRun {
+    /// `batchSize`, `pieceSize`: items a request asks about at most, and items of one loose folder in a request at
+    /// most; what suits the model when nil.
+    ///
+    /// `deliver` is given what the run has for the user as it comes: after every request, and while a request is
+    /// being answered where the model writes its answer from the start (no oftener than every `deliverEvery`
+    /// seconds). Whoever passes it adds nothing afterwards: everything in the run's `proposals` was given. A loose
+    /// folder's answers are given once every request about that folder is answered: an answer for something inside
+    /// it may still come after the folder's own.
+    public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int? = nil,
+                           pieceSize: Int? = nil, id: String = UUID().uuidString.lowercased(),
+                           progress: @Sendable (FilingProgress) -> Void = { _ in },
+                           deliverEvery: TimeInterval = 1,
+                           deliver: (@Sendable (FilingDelivery) async -> Void)? = nil) async -> FilingRun {
         let started = Date()
         let shortlist = FolderShortlist(survey)
         let existing = Set(survey.order.map { $0.lowercased() })
         let kept = Dictionary(survey.order.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
-        let units = units(of: survey, only: only, pieceSize: pieceSize)
+        let batchSize = batchSize ?? requestSize(for: model.name)
+        let units = units(of: survey, only: only, pieceSize: pieceSize ?? batchSize)
         let folderAnswers = units.contains { $0.folder != nil }
+        // Read while it is written only where that shows anything, and where someone is shown it.
+        let asItComes = deliver != nil && takesLargeRequests(model.name)
         var proposed: [String] = []
         var calls: [FilingCall] = []
         var answers: [String: Answer] = [:]
@@ -189,31 +266,93 @@ public enum FilingAssistant {
         var done = 0
         progress(FilingProgress(done: 0, total: total))
 
-        // One request for a batch of units; the answers it gave, by the path of what each is for.
-        func ask(_ batch: [Unit], also: Set<String>) async -> [String: Answer] {
+        // What was given so far. A proposal is made once and is the same one every time after (`made`), so one
+        // that was given is known by its id.
+        var made: [String: Proposal] = [:]
+        var given: [String: Proposal] = [:]
+        var announced: Set<String> = []
+        var lastGiven = Date.distantPast
+        // The requests still to come that ask about each loose folder, and each folder's whole path.
+        var piecesLeft: [String: Int] = [:]
+        for unit in units { if let folder = unit.folder { piecesLeft[folder, default: 0] += 1 } }
+        let wholePath = Dictionary(uniqueKeysWithValues: piecesLeft.keys.map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) })
+
+        /// Gives what there is that was not given yet. `everything`: also what is held back for a loose folder
+        /// that later requests still ask about.
+        func give(everything: Bool = false) async {
+            guard let deliver else { return }
+            lastGiven = Date()
+            let now = proposals(from: answers, units: units, survey: survey, kept: kept, children: shortlist.children, by: model.name, batch: id,
+                                reusing: &made).proposals
+            let open = everything ? [] : Set(piecesLeft.filter { $0.value > 0 }.keys.compactMap { wholePath[$0] })
+            var new: [Proposal] = []
+            for proposal in now where !open.contains(proposal.inside ?? proposal.item) && given[proposal.item]?.id != proposal.id {
+                new.append(proposal)
+                given[proposal.item] = proposal
+            }
+            let holding = Set(now.map(\.item))
+            let gone = given.filter { !holding.contains($0.key) }
+            for item in gone.keys { given[item] = nil }
+            // Only the folders a request was answered for: a failed or stopped request replaces nothing.
+            let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
+            let folders = piecesLeft.keys.filter { replied.contains($0) && !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
+            announced.formUnion(folders)
+            guard !new.isEmpty || !gone.isEmpty || !folders.isEmpty else { return }
+            await deliver(FilingDelivery(proposals: new, withdrawn: gone.values.map(\.id).sorted(), askedFolders: folders.compactMap { wholePath[$0] }.sorted()))
+        }
+
+        // One request for a batch of units. Its answers are kept as they are read: the first answer for each
+        // item, or, for a second look, the answers for what is `wanted` (in place of what was answered before).
+        func ask(_ batch: [Unit], also: Set<String>, wanted: Set<String>? = nil) async {
             let asked = batch.flatMap(\.asked)
             let request = FilingPrompt.text(lines: (["LOOSE FILES"] + batch.flatMap(\.lines)).joined(separator: "\n"), search: batch.flatMap(\.search),
                                             survey: survey, shortlist: shortlist, proposed: proposed, also: also, folderAnswers: folderAnswers)
             let clock = Date()
             var call = FilingCall(files: asked.map(\.path), request: request, reply: nil, error: nil, seconds: 0)
-            var found: [String: Answer] = [:]
-            do {
-                let reply = try await model.answer(request, schema: FilingPrompt.schema)
-                call.reply = reply
-                let matcher = Matcher(asked)
-                for item in Answer.read(reply.text) {
-                    guard let entry = matcher.entry(for: item.file) else {
-                        setAside.append(.init(file: item.file, answer: item.said, why: "Nothing asked about has that name"))
-                        continue
-                    }
-                    if found[entry.path] != nil {
-                        setAside.append(.init(file: entry.path, answer: item.said, why: "Answered twice; the first answer is kept"))
-                        continue
-                    }
-                    found[entry.path] = item
-                    let to = item.to.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
-                    if item.action == "move", !to.isEmpty, !existing.contains(to.lowercased()) { proposed.append(to) }
+            var found: Set<String> = []
+            let matcher = Matcher(asked)
+            func take(_ item: Answer) {
+                guard let entry = matcher.entry(for: item.file) else {
+                    setAside.append(.init(file: item.file, answer: item.said, why: "Nothing asked about has that name"))
+                    return
                 }
+                guard found.insert(entry.path).inserted else {
+                    setAside.append(.init(file: entry.path, answer: item.said, why: "Answered twice; the first answer is kept"))
+                    return
+                }
+                if let wanted {
+                    if wanted.contains(entry.path) { answers[entry.path] = item }
+                } else if answers[entry.path] == nil {
+                    answers[entry.path] = item
+                }
+                let to = item.to.trimmingCharacters(in: .whitespaces).trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+                if item.action == "move", !to.isEmpty, !existing.contains(to.lowercased()) { proposed.append(to) }
+            }
+            var reader = AnswerReader()
+            do {
+                var whole: FilingReply?
+                if asItComes {
+                    let counted = batch.reduce(0) { $0 + $1.counted }
+                    for try await piece in model.answering(request, schema: FilingPrompt.schema) {
+                        switch piece {
+                        case .text(let more):
+                            let items = reader.read(more)
+                            guard !items.isEmpty else { continue }
+                            items.forEach(take)
+                            progress(FilingProgress(done: done + min(found.count, counted), total: total))
+                            if Date().timeIntervalSince(lastGiven) >= deliverEvery { await give() }
+                        case .reply(let reply):
+                            whole = reply
+                        }
+                    }
+                } else {
+                    whole = try await model.answer(request, schema: FilingPrompt.schema)
+                }
+                // No reply at the end: the asking was given up (Stop). What was read until then is kept.
+                guard let whole else { throw CancellationError() }
+                call.reply = whole
+                // What the reply holds beyond what was read as it came: all of it, for a reply that came whole.
+                AnswerReader.answers(in: whole.text).dropFirst(reader.count).forEach(take)
             } catch {
                 // Stopping shows as the request's own error (a cancelled task, or a cancelled connection).
                 if Task.isCancelled || error is CancellationError {
@@ -222,17 +361,21 @@ public enum FilingAssistant {
                 } else {
                     call.error = String(describing: error)
                 }
+                // What had come of an answer that never became a reply is kept with the record: its whole
+                // answers count.
+                if reader.count > 0 { call.partial = reader.text }
             }
             call.seconds = Date().timeIntervalSince(clock)
             calls.append(call)
-            return found
         }
 
         for batch in batches(of: units, batchSize: batchSize) {
             if Task.isCancelled { stopped = true; break }
-            for (path, answer) in await ask(batch, also: []) where answers[path] == nil { answers[path] = answer }
+            await ask(batch, also: [])
             done += batch.reduce(0) { $0 + $1.counted }
+            for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 1] -= 1 } }
             progress(FilingProgress(done: done, total: total))
+            await give()
             if stopped { break }
         }
 
@@ -263,10 +406,14 @@ public enum FilingAssistant {
                 progress(FilingProgress(done: done, total: total))
                 for batch in batches(of: again, batchSize: batchSize) {
                     if Task.isCancelled { stopped = true; break }
-                    for (path, answer) in await ask(batch, also: also) where wanted.contains(path) { answers[path] = answer }
+                    // A loose folder asked about again is held back again until this request is answered.
+                    for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 0] += 1 } }
+                    await ask(batch, also: also, wanted: wanted)
+                    for unit in batch { if let folder = unit.folder { piecesLeft[folder, default: 1] -= 1 } }
                     secondLook += 1
                     done += batch.reduce(0) { $0 + $1.counted }
                     progress(FilingProgress(done: done, total: total))
+                    await give()
                     if stopped { break }
                 }
             }
@@ -276,10 +423,12 @@ public enum FilingAssistant {
             }
         }
 
-        let made = proposals(from: answers, units: units, survey: survey, kept: kept, children: shortlist.children, by: model.name, batch: id)
+        let all = proposals(from: answers, units: units, survey: survey, kept: kept, children: shortlist.children, by: model.name, batch: id,
+                            reusing: &made)
+        await give(everything: true)
         var run = FilingRun(id: id, started: started, seconds: Date().timeIntervalSince(started), model: model.name, home: survey.home.path,
                             folders: survey.order.count, looseFiles: units.filter { $0.folder == nil }.count + Set(units.compactMap(\.folder)).count,
-                            cutShort: survey.cutShort, calls: calls, proposals: made.proposals, setAside: setAside + made.setAside, stopped: stopped)
+                            cutShort: survey.cutShort, calls: calls, proposals: all.proposals, setAside: setAside + all.setAside, stopped: stopped)
         run.insideItems = units.filter { $0.folder != nil }.reduce(0) { $0 + $1.asked.count - 1 }
         // Only the folders a request was answered for: a failed or stopped request replaces nothing.
         let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
@@ -302,12 +451,57 @@ public enum FilingAssistant {
         var to: String
         var reason: String
 
-        static func read(_ text: String) -> [Answer] {
-            struct Whole: Decodable { var files: [Answer] }
-            return (try? JSONDecoder().decode(Whole.self, from: Data(text.utf8)))?.files ?? []
+        var said: String { action + (to.isEmpty ? "" : " to " + to) + (reason.isEmpty ? "" : " (\(reason))") }
+    }
+
+    /// Reads the answers out of a reply's text as it comes: every item of its list that is whole so far. A reply
+    /// is one object holding a list of objects, so an item is whole when the second brace open is closed again.
+    /// This is also how a reply that was cut off is read (a model stopped at its limit of output in the middle of
+    /// its answer): the items that are whole count, where the text as a whole is no JSON.
+    struct AnswerReader {
+        private var bytes: [UInt8] = []
+        private var at = 0
+        private var depth = 0
+        private var inString = false
+        private var escaped = false
+        private var itemStart: Int?
+        /// How many answers were read so far.
+        private(set) var count = 0
+        /// The text taken so far.
+        var text: String { String(decoding: bytes, as: UTF8.self) }
+
+        /// Takes more of the text; the answers that became whole with it.
+        mutating func read(_ more: String) -> [Answer] {
+            bytes.append(contentsOf: more.utf8)
+            var found: [Answer] = []
+            // Bytes will do: a quote, a backslash and a brace are never part of another character in UTF-8.
+            while at < bytes.count {
+                let byte = bytes[at]
+                if inString {
+                    if escaped { escaped = false } else if byte == 0x5C { escaped = true } else if byte == 0x22 { inString = false }
+                } else if byte == 0x22 {
+                    inString = true
+                } else if byte == 0x7B {
+                    depth += 1
+                    if depth == 2 { itemStart = at }
+                } else if byte == 0x7D {
+                    if depth == 2, let start = itemStart {
+                        if let item = try? JSONDecoder().decode(Answer.self, from: Data(bytes[start...at])) { found.append(item) }
+                        itemStart = nil
+                    }
+                    depth -= 1
+                }
+                at += 1
+            }
+            count += found.count
+            return found
         }
 
-        var said: String { action + (to.isEmpty ? "" : " to " + to) + (reason.isEmpty ? "" : " (\(reason))") }
+        /// Every whole answer in a reply's text.
+        static func answers(in text: String) -> [Answer] {
+            var reader = AnswerReader()
+            return reader.read(text)
+        }
     }
 
     /// Which of the items a request asked about an answer is for: by its path as written, without regard to
@@ -362,8 +556,11 @@ public enum FilingAssistant {
 
     /// The answers made proposals, after the program's own checks. In order: the single files, then each loose
     /// folder followed by what in it was answered for on its own.
+    ///
+    /// `made`: the proposals made before, by what each says. What is said again is the proposal made then, with
+    /// its id, so that a run can make its proposals over as answers come and tell what is new.
     static func proposals(from answers: [String: Answer], units: [Unit], survey: HomeSurvey, kept: [String: String], children: [String: [String]],
-                          by: String, batch: String) -> (proposals: [Proposal], setAside: [FilingRun.SetAside]) {
+                          by: String, batch: String, reusing made: inout [String: Proposal]) -> (proposals: [Proposal], setAside: [FilingRun.SetAside]) {
         var proposals: [Proposal] = []
         var setAside: [FilingRun.SetAside] = []
         // Where each folder asked about goes, once its answer is known to be one that can be carried out: for
@@ -374,11 +571,17 @@ public enum FilingAssistant {
         func parent(_ path: String) -> String { (path as NSString).deletingLastPathComponent }
         func make(_ entry: HomeSurvey.File, _ action: Proposal.Action, to: String? = nil, name: String? = nil, reason: String,
                   contents: Bool = false, flag: String? = nil) {
+            let says = [entry.path, action.rawValue, to ?? "\u{0}", name ?? "\u{0}", reason, contents ? "contents" : "", flag ?? "\u{0}"].joined(separator: "\u{1}")
+            if let before = made[says] {
+                proposals.append(before)
+                return
+            }
             var proposal = Proposal(by: by, batch: batch, item: survey.url(of: entry), action: action,
                                     to: to.map { $0.isEmpty ? survey.home : survey.home.appendingPathComponent($0, isDirectory: true) }, name: name, reason: reason)
             if contents { proposal.contents = true }
             proposal.flag = flag
             if let inside = entry.inside { proposal.inside = HomeSurvey.url(of: inside, home: survey.home).standardized.path }
+            made[says] = proposal
             proposals.append(proposal)
         }
         /// Where an item inside a loose folder ends up if nothing is said for it: with the nearest folder it is

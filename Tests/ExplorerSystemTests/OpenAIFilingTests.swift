@@ -88,6 +88,52 @@ import Testing
         await #expect(throws: OpenAIFiling.Failure.self) { try await model.answer("refused", schema: FilingPrompt.schema) }
     }
 
+    /// An answer sent as it is written: the Responses API's events, the text in `pieces`.
+    static func events(_ pieces: [String]) -> String {
+        func data(_ fields: [String: Any]) -> String { "data: " + String(decoding: try! JSONSerialization.data(withJSONObject: fields), as: UTF8.self) }
+        var lines = ["event: response.created", data(["type": "response.created", "response": ["status": "in_progress"]]), ""]
+        for piece in pieces { lines += ["event: response.output_text.delta", data(["type": "response.output_text.delta", "delta": piece]), ""] }
+        let whole: [String: Any] = [
+            "status": "completed", "model": "gpt-6.2-sol-2026-11-01",
+            "output": [["type": "message", "content": [["type": "output_text", "text": pieces.joined()]]]],
+            "usage": ["input_tokens": 1200, "input_tokens_details": ["cached_tokens": 0], "output_tokens": 90],
+        ]
+        lines += ["event: response.completed", data(["type": "response.completed", "response": whole]), ""]
+        return lines.joined(separator: "\n")
+    }
+
+    @Test func anAnswerIsReadAsItIsWritten() async throws {
+        let text = #"{"files":[{"file":"Downloads/a.pdf","action":"leave","to":"","reason":"unclear"}]}"#
+        let pieces = [String(text.prefix(30)), String(text.dropFirst(30))]
+        Server.replies = [(503, "busy"), (200, Self.events(pieces))]
+        Server.asked = []
+        Server.bodies = []
+        let model = OpenAIFiling(choice: .best, key: "sk-test", session: session(), waits: [0, 0, 0])
+        var got: [FilingPiece] = []
+        for try await piece in model.answering("the request", schema: FilingPrompt.schema) { got.append(piece) }
+        #expect(got == [.text(pieces[0]), .text(pieces[1]),
+                        .reply(FilingReply(text: text, model: "gpt-6.2-sol-2026-11-01", inputTokens: 1200, cachedTokens: 0, outputTokens: 90))])
+        // The busy server was asked again. The request is the plain one with `stream` set.
+        #expect(Server.asked.count == 2)
+        let body = try #require(try JSONSerialization.jsonObject(with: Server.bodies[1]) as? [String: Any])
+        #expect(body["stream"] as? Bool == true && body["input"] as? String == "the request")
+        #expect(body["prompt_cache_options"] as? [String: String] == ["mode": "explicit"])
+        #expect(((body["text"] as? [String: Any])?["format"] as? [String: Any])?["strict"] as? Bool == true)
+        // The plain request says nothing of it.
+        #expect(try (JSONSerialization.jsonObject(with: model.body("x", schema: FilingPrompt.schema)) as? [String: Any])?["stream"] == nil)
+
+        // A refusal is an error, and so is an answer that ends before it is whole (what came of it was told).
+        Server.replies = [(401, "{\"error\":{\"message\":\"Incorrect API key\"}}")]
+        var refused = false
+        do { for try await _ in model.answering("refused", schema: FilingPrompt.schema) {} } catch is OpenAIFiling.Failure { refused = true }
+        #expect(refused)
+        Server.replies = [(200, "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"{\"}\n\n")]
+        got = []
+        var cut = false
+        do { for try await piece in model.answering("cut", schema: FilingPrompt.schema) { got.append(piece) } } catch is OpenAIFiling.Failure { cut = true }
+        #expect(cut && got == [.text("{")])
+    }
+
     @Test func anAnswerWithoutTextIsAnError() {
         #expect(throws: OpenAIFiling.Failure.self) {
             try OpenAIFiling.reply(from: Data("{\"status\":\"incomplete\",\"output\":[]}".utf8))

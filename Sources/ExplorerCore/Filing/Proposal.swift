@@ -154,6 +154,18 @@ public actor ProposalStore {
         return added
     }
 
+    /// Takes what a run gives while it is under way (`FilingAssistant.run`'s `deliver`): its new proposals, each
+    /// in place of what was waiting for the same item, and out of date what the run took back. Returns what was
+    /// added.
+    @discardableResult
+    public func take(_ delivery: FilingDelivery) -> [Proposal] {
+        let added = add(delivery.proposals, insideAsked: Set(delivery.askedFolders))
+        let waiting = Set(pendingNow().map(\.id))
+        let gone = delivery.withdrawn.filter(waiting.contains)
+        if !gone.isEmpty { decide(gone, .outOfDate) }
+        return added
+    }
+
     /// Notes what became of proposals.
     public func decide(_ ids: [String], _ decision: ProposalDecision, at time: Date = Date()) {
         refresh()
