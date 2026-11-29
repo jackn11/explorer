@@ -133,6 +133,21 @@ public enum FileItemReader {
         }
     }
 
+    /// What tells the item at `url` from any other, and nothing more: its identity, exactly as `read` gives it,
+    /// and when it was made. Nil when nothing is there. Like `read`, it fetches nothing from the cloud.
+    public static func identity(at url: URL) -> (identity: FileIdentity?, created: Date?)? {
+        DatalessFiles.withoutFetching {
+            var fresh = url
+            fresh.removeAllCachedResourceValues()
+            guard let values = try? fresh.resourceValues(forKeys: [.fileIdentifierKey, .volumeUUIDStringKey, .volumeURLKey, .creationDateKey]) else {
+                return nil
+            }
+            // A volume without a UUID is known by where it is mounted.
+            let identity = values.fileIdentifier.map { FileIdentity(volume: values.volumeUUIDString ?? values.volume?.path ?? "", file: $0) }
+            return (identity, values.creationDate)
+        }
+    }
+
     /// Asks `url` for its values, taking what the URL has cached (a listing's enumerator has fetched them
     /// already), and maps them. The caller has made sure nothing can be downloaded.
     static func item(reading url: URL) throws -> FileItem {

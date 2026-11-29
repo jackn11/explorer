@@ -55,8 +55,11 @@ public struct ChangedItem: Equatable, Sendable {
 
     /// The item at `url` as it is on disk now; nil when nothing is there.
     public static func read(_ url: URL) -> ChangedItem? {
-        guard let item = try? FileItemReader.read(url) else { return nil }
-        return ChangedItem(url: url, identity: item.identity, created: item.created)
+        // Only what tells the item from another is asked of the system. (Everything a listing shows was read for
+        // it, its kind and its tags among the rest: a tenth of a millisecond an item, for a question asked of
+        // every item of the history at every reading of the Filing page, and of every item filed.)
+        guard let facts = FileItemReader.identity(at: url) else { return nil }
+        return ChangedItem(url: url, identity: facts.identity, created: facts.created)
     }
 
     /// True when the item at `url` now is this one: the same file identity (or, on a volume without

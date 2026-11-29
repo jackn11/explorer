@@ -175,7 +175,20 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
+    /// The work of the presses under way (`carryOut`), each after the one before it; nil when there is none.
     private(set) var working: Task<Void, Never>?
+    /// A press whose work is under way or waits its turn: what it took off the page, and what is said while it is
+    /// carried out.
+    private struct Press {
+        let number: Int
+        let ids: Set<String>
+        let line: String
+    }
+    private var presses: [Press] = []
+    private var pressCount = 0
+    /// True while this page tells the others what it decided: it does not read the records again for its own
+    /// word (it does when its press's work is done).
+    private var announcing = false
     /// Suggestions an undo brought back, not yet read: the next reading shows their page again.
     private var shownAgain: Set<String> = []
     /// Writing down ticks and unticks, one after the other; tests wait for it.
@@ -602,9 +615,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     /// Reads the records again because suggestions arrived, one reading at a time: while a model writes its
     /// answers they arrive faster than a long history is read, and a reading begun anew at each arrival would
-    /// never get to its end.
+    /// never get to its end. A press being carried out does not hold arrivals up (what it is deciding stays off
+    /// the page whatever is read, `reload`); only the page's own word that it decided something is no arrival.
     func showArrivals() {
-        guard working == nil else { return }
+        guard !announcing else { return }
         if arriving {
             arrivedMore = true
             return
@@ -657,7 +671,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 return (current, existing, whereabouts, inside)
             }.value
             guard let self, asked == self.generation else { return }
-            self.proposals = waiting
+            // What a press under way is deciding is off the page already (`carryOut`), though the records say it
+            // waits until that press's work is done.
+            let deciding = self.presses.reduce(into: Set<String>()) { $0.formUnion($1.ids) }
+            self.proposals = deciding.isEmpty ? waiting : waiting.filter { !deciding.contains($0.id) }
             self.current = facts.current
             self.existing = facts.existing
             self.filesInside = facts.inside
@@ -1062,7 +1079,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // with (there was no button to press for that, and "File 0 Items" could not be pressed).
             fileButton.title = chosen.isEmpty ? Wording.done : (chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items")
             // (A suggestion whose item changed since can be neither filed nor declined: with only those, nothing.)
-            fileButton.isEnabled = working == nil && (open > 0 || hasWhatStays)
+            // (Not held back by a filing under way: each press is carried out after the one before it.)
+            fileButton.isEnabled = open > 0 || hasWhatStays
         } else {
             let selected = selectedRecords()
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
@@ -1603,7 +1621,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// for them, as one step that Edit > Undo and the banner's Undo take back (named as the window's own Move to
     /// Trash names it). Their suggestions are decided with it; an item that changed since is left alone.
     @objc func trashSelected(_ sender: Any?) {
-        guard working == nil, let filing = services.filing else { return }
+        guard let filing = services.filing else { return }
         let chosen = selectedProposalIDs.compactMap(proposal).filter { isCurrent($0.id) }
         guard !chosen.isEmpty else { return }
         let placements = chosen.map { proposal in
@@ -1614,9 +1632,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
         let stepName = chosen.count == 1 ? "Move of “\(FileNames.shown(chosen[0].itemURL.lastPathComponent))”" : "Move of \(chosen.count) Items"
         let suggestedTrash = Set(chosen.filter { $0.action == .trash && choices[$0.id] == nil }.map(\.id))
-        working = Task { [weak self] in
-            guard let self else { return }
-            let result = await self.services.operations.file(placements, actionName: stepName)
+        // (Kept for after the press: the page lets go of these at once.)
+        let asked = Dictionary(chosen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let line = chosen.count == 1 ? "Moving 1 item to the Trash…" : "Moving \(chosen.count) items to the Trash…"
+        carryOut(Set(asked.keys), saying: line) { [weak self, operations = services.operations] in
+            let result = await operations.file(placements, actionName: stepName)
             let trashedIDs = result.filed.compactMap(\.proposal)
             // Decided in the step's run, so that its Undo brings the suggestions back.
             for id in trashedIDs {
@@ -1629,42 +1649,113 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Out of date is what is gone or has changed. An item the Trash refused (a locked file, a disk
             // without a Trash) is as it was, and its suggestion waits.
             let refused = result.skipped.compactMap(\.proposal)
-            let gone = await self.noLongerCurrent(refused)
+            let gone = await Self.noLongerCurrent(refused.compactMap { asked[$0] })
             await filing.proposals.decide(gone, .outOfDate)
-            self.leftAsTheyWere = Set(refused).subtracting(gone)
-            Self.announceDecisions(in: filing.proposals)
+            // (So far whether or not the page is still there: the press was taken. The rest is the page's to say.)
+            guard let self else {
+                Self.announceDecisions(in: filing.proposals)
+                return
+            }
+            self.comeBack(Set(refused).subtracting(gone))
+            self.announceDecisions(in: filing.proposals)
             let left = result.skipped.first.map { "\(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if trashedIDs.isEmpty {
                 // Nothing to undo, so no banner: said where the lines without a button are.
                 self.lastFiling = nil
                 self.showBannerMessage(left ?? "")
             } else {
-                self.lastFiling = (result.run, self.services.operations.undoManager.undoActionName)
+                self.lastFiling = (result.run, operations.undoManager.undoActionName)
                 self.bannerAction = .undo
                 let line = trashedIDs.count == 1 ? "Moved 1 item to the Trash." : "Moved \(trashedIDs.count) items to the Trash."
                 self.bannerLabel.stringValue = line + (left.map { " " + $0 } ?? "")
                 self.noteLabel.stringValue = ""
             }
-            for id in trashedIDs { self.choices[id] = nil }
-            self.working = nil
-            self.reload()
-            await self.loading?.value
         }
     }
 
     /// Tells whoever else shows the suggestions (the Filing page of another window or tab) that some were decided
-    /// here. This page hears it too, and takes no notice while its own work is under way: it reads the records
-    /// again when that is done. (Another page went on listing what this one had filed.)
+    /// here. (Another page went on listing what this one had filed.)
     static func announceDecisions(in store: ProposalStore) {
         NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store)
     }
 
+    /// The same from this page, which hears its own word too and takes no notice of it (`showArrivals`): it reads
+    /// the records again when the press's work is done.
+    private func announceDecisions(in store: ProposalStore) {
+        announcing = true
+        defer { announcing = false }
+        Self.announceDecisions(in: store)
+    }
+
     /// Of these suggestions, the ones whose item is gone or is no longer the item that was asked about (read from
     /// the disk, off the main thread).
-    private func noLongerCurrent(_ ids: [String]) async -> [String] {
-        let asked = ids.compactMap(proposal)
+    private static func noLongerCurrent(_ asked: [Proposal]) async -> [String] {
         guard !asked.isEmpty else { return [] }
         return await Task.detached { asked.filter { !$0.isCurrent }.map(\.id) }.value
+    }
+
+    /// Answers a press at once and carries it out behind the page. What the press decides (`ids`) leaves the page
+    /// now and the next page shows; the banner says what is being done (`line`); and `work` (the files moved, the
+    /// records written, what the banner says of it) runs after the work of the presses before it, so that File
+    /// can be pressed again straight away. What could not be carried out is back on the page when its work is
+    /// done (`comeBack`), with the line that says why.
+    ///
+    /// (The page stayed as it was, its button looking ready, until the moves, the records and the reading that
+    /// follows were all done, and a press made meanwhile was dropped. With files that take time to move, or a
+    /// long history to read, a press looked as if it did nothing.)
+    private func carryOut(_ ids: Set<String>, saying line: String, _ work: @escaping @MainActor () async -> Void) {
+        pressCount += 1
+        let number = pressCount
+        presses.append(Press(number: number, ids: ids, line: line))
+        working = Task { [weak self, earlier = working] in
+            await earlier?.value
+            await work()
+            guard let self else { return }
+            self.presses.removeAll { $0.number == number }
+            if self.presses.isEmpty { self.working = nil }
+            // What is still being done is said again: in the banner where the press just done left it free, else
+            // in the note, beside what that press did.
+            if let next = self.presses.first, !next.line.isEmpty {
+                if self.bannerLabel.stringValue.isEmpty {
+                    self.sayUnderWay(next.line)
+                } else if self.noteLabel.stringValue.isEmpty {
+                    self.note(next.line)
+                }
+            }
+            self.reload()
+            await self.loading?.value
+        }
+        proposals.removeAll { ids.contains($0.id) }
+        // (With a press before it still being carried out, that one's line stays.)
+        if presses.count == 1, !line.isEmpty { sayUnderWay(line) }
+        keepingSelections {
+            rebuildRows()
+            render()
+        }
+    }
+
+    /// Says what a press is doing, in the banner, without a button: where what it did is said when it is done. The
+    /// banner comes with the press, so the list moves once, as the page changes, and not again under the pointer
+    /// when the work ends.
+    private func sayUnderWay(_ line: String) {
+        bannerAction = .none
+        bannerLabel.stringValue = line
+        note("")
+        renderBanner()
+    }
+
+    /// The note at the right-hand end of the line under the switch, by itself (`showBannerMessage` says a line in
+    /// place of the banner's too).
+    private func note(_ line: String) {
+        noteLabel.stringValue = line
+        noteLabel.toolTip = line.isEmpty ? nil : line
+    }
+
+    /// Suggestions a press could not carry out, their items still there: back on the page shown (it has moved on
+    /// since the press), where the line about them is.
+    private func comeBack(_ ids: Set<String>) {
+        leftAsTheyWere = ids
+        page.formUnion(ids)
     }
 
     private func chooseFolder(for ids: [String]) {
@@ -1713,7 +1804,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// since. With nothing ticked (the button then says Done) nothing moves: every suggestion on the page is
     /// declined, and the page is done with. The next page is made from what waits then.
     @objc func fileTicked(_ sender: Any?) {
-        guard working == nil, let filing = services.filing else { return }
+        guard let filing = services.filing else { return }
         let chosen = tickedProposals()
         // The page's unticked ones; those on later pages wait for theirs.
         let declined = proposals.filter { isAsked($0) && page.contains($0.id) && !ticked.contains($0.id) }.map(\.id)
@@ -1723,27 +1814,28 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Everything stays: what was unticked, and what was suggested to stay.
             let staying = declined.count + left.filter(isCurrent).count
             guard staying > 0 else { return }
-            working = Task { [weak self] in
+            carryOut(Set(stale + declined + left), saying: "") { [weak self] in
                 // Written down whether or not the page is still there.
                 await filing.proposals.decide(stale, .outOfDate)
                 await filing.proposals.decide(declined, .declined)
                 await filing.proposals.decide(left, .filed)
-                Self.announceDecisions(in: filing.proposals)
-                guard let self else { return }
+                guard let self else {
+                    Self.announceDecisions(in: filing.proposals)
+                    return
+                }
+                self.announceDecisions(in: filing.proposals)
                 self.lastFiling = nil
                 self.showBannerMessage(staying == 1 ? "Left 1 item where it is." : "Left \(staying) items where they are.")
-                self.working = nil
-                self.choices = [:]
-                self.reload()
-                await self.loading?.value
             }
             return
         }
         let placements = Self.placements(for: chosen, choices: choices)
         let chose = choices
-        working = Task { [weak self] in
-            guard let self else { return }
-            let result = await self.services.operations.file(placements)
+        // (Kept for after the press: the page lets go of these at once.)
+        let asked = Dictionary(chosen.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let line = chosen.count == 1 ? "Filing 1 item…" : "Filing \(chosen.count) items…"
+        carryOut(Set(chosen.map(\.id) + declined + left + stale), saying: line) { [weak self, operations = services.operations] in
+            let result = await operations.file(placements)
             // A folder that joined another gave a change for each thing in it: one proposal all the same.
             var counted = Set<String>()
             let filedIDs = result.filed.compactMap(\.proposal).filter { counted.insert($0).inserted }
@@ -1756,7 +1848,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             for id in filedIDs {
                 switch chose[id] {
                 case .folder(let folder)?:
-                    await filing.proposals.filed(id, to: folder, name: self.proposal(id)?.name, run: run)
+                    await filing.proposals.filed(id, to: folder, name: asked[id]?.name, run: run)
                 case .trash?:
                     await filing.proposals.filedToTrash(id, run: run)
                 case nil:
@@ -1766,12 +1858,19 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Of what was left as it was, out of date is only what is gone or has changed: an item that could not
             // be moved for another reason (its place refused it, the Trash did) is as it was, and its suggestion
             // waits.
-            let gone = await self.noLongerCurrent(skipped.compactMap(\.proposal).filter { !counted.contains($0) })
+            let gone = await Self.noLongerCurrent(skipped.compactMap(\.proposal).filter { !counted.contains($0) }.compactMap { asked[$0] })
             await filing.proposals.decide(gone + stale, .outOfDate)
-            self.leftAsTheyWere = Set(skipped.compactMap(\.proposal)).subtracting(gone).subtracting(counted)
             await filing.proposals.decide(declined, .declined, run: run)
             await filing.proposals.decide(left, .filed, run: run)
-            Self.announceDecisions(in: filing.proposals)
+            // (So far whether or not the page is still there: the press was taken, and a press waiting its turn
+            // behind a filing that takes long is carried out though the page was left meanwhile. The rest is
+            // the page's to say.)
+            guard let self else {
+                Self.announceDecisions(in: filing.proposals)
+                return
+            }
+            self.comeBack(Set(skipped.compactMap(\.proposal)).subtracting(gone).subtracting(counted))
+            self.announceDecisions(in: filing.proposals)
             let leftAsWas = skipped.first.map { "\(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if filedIDs.isEmpty && result.madeFolders.isEmpty && emptied == 0 {
                 // Nothing was done, so there is nothing to undo and no banner: said where the lines without a
@@ -1782,7 +1881,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 // Something was done, and it is one step that can be undone, whether or not a suggestion was filed
                 // by it (an emptied folder moved to the Trash is such a step too): the banner says it, with Undo.
                 // (With no suggestion filed the banner stayed hidden, and nothing was said at all.)
-                let undoName = self.services.operations.undoManager.undoActionName
+                let undoName = operations.undoManager.undoActionName
                 self.lastFiling = (result.run, undoName)
                 self.bannerAction = .undo
                 var parts: [String] = []
@@ -1793,10 +1892,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 self.bannerLabel.stringValue = parts.joined(separator: " ")
                 self.noteLabel.stringValue = ""
             }
-            self.working = nil
-            self.choices = [:]
-            self.reload()
-            await self.loading?.value
         }
     }
 
@@ -1889,11 +1984,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     @objc func undoLastFiling(_ sender: Any?) {
         guard canUndoLastFiling else { return }
         services.operations.undoManager.undo()
-        bannerLabel.stringValue = "The filing was undone."
+        let undone = "The filing was undone."
+        bannerLabel.stringValue = undone
         lastFiling = nil
         Task { [weak self] in
             await self?.services.operations.idle()
-            self?.bannerLabel.stringValue = ""
+            // (Only its own line: a press carried out meanwhile has said what it did there.)
+            if self?.bannerLabel.stringValue == undone { self?.bannerLabel.stringValue = "" }
             self?.reload()
         }
     }
@@ -1977,8 +2074,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private func putBack(_ chosen: [ChangeRecord], actionName: String, alsoFolders: [ChangeRecord] = []) {
         guard working == nil, !chosen.isEmpty || !alsoFolders.isEmpty else { return }
         let when = chosen.first.map { $0.time.formatted(date: .abbreviated, time: .shortened) } ?? ""
+        // Where each is now, as the press saw it: the page may read the records again while it is carried out.
+        let nows = Dictionary(chosen.compactMap { record in nowURL(of: record).map { (record.id, $0) } }, uniquingKeysWith: { first, _ in first })
         var placements: [FileOperations.Placement] = chosen.compactMap { record in
-            guard let now = nowURL(of: record), let from = record.fromURL else { return nil }
+            guard let now = nows[record.id], let from = record.fromURL else { return nil }
             return FileOperations.Placement(item: now, kind: .move(into: from.deletingLastPathComponent(), name: from.lastPathComponent),
                                             expected: record.identity, reason: "Put back from \(Self.what(record).lowercased()) of \(when)")
         }
@@ -1986,15 +2085,16 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         placements += alsoFolders.sorted { $0.to.count > $1.to.count }.map {
             FileOperations.Placement(item: $0.toURL, kind: .trashIfEmpty, reason: "Made by the filing that was undone")
         }
-        working = Task { [weak self] in
-            guard let self else { return }
-            let result = await self.services.operations.file(placements, actionName: actionName)
+        let count = chosen.isEmpty ? alsoFolders.count : chosen.count
+        let filing = services.filing
+        carryOut([], saying: count == 1 ? "Putting 1 item back…" : "Putting \(count) items back…") { [weak self, operations = services.operations] in
+            let result = await operations.file(placements, actionName: actionName)
             // A filed item put back says the suggestion was not wanted: it is turned down, and the item waits with
             // what stays where it is, saying where it was put back from; the Put Back's Undo takes that back.
-            if let filing = self.services.filing {
+            if let filing {
                 var back: [String: (from: URL, to: [URL])] = [:]
                 for record in chosen {
-                    guard let id = record.proposal, let now = self.nowURL(of: record),
+                    guard let id = record.proposal, let now = nows[record.id],
                           let moved = result.filed.first(where: { $0.from.standardized.path == now.standardized.path }) else { continue }
                     back[id, default: (now.deletingLastPathComponent(), [])].to.append(moved.to)
                 }
@@ -2002,14 +2102,21 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                     await filing.proposals.putBack(id, from: put.from, to: put.to, run: result.run)
                 }
             }
-            var line = result.filed.count == 1 ? "Put back 1 item." : "Put back \(result.filed.count) items."
-            if !result.skipped.isEmpty { line += " \(result.skipped.count) left: \(result.skipped[0].sentence)" }
-            self.bannerLabel.stringValue = line
-            self.noteLabel.stringValue = ""
-            self.lastFiling = result.filed.isEmpty ? nil : (result.run, self.services.operations.undoManager.undoActionName)
-            self.working = nil
-            self.reload()
-            await self.loading?.value
+            guard let self else { return }
+            let left = result.skipped.first.map { "\(result.skipped.count) left: \($0.sentence)" }
+            if result.filed.isEmpty {
+                // Nothing to undo, so no banner: said where the lines without a button are. (The line was put in
+                // the banner whatever its button was for, the record of a run included; with Undo and no step to
+                // take back the banner hides, and a Put Back that could put nothing back said nothing.)
+                self.lastFiling = nil
+                self.showBannerMessage(left ?? "")
+            } else {
+                self.lastFiling = (result.run, operations.undoManager.undoActionName)
+                self.bannerAction = .undo
+                let line = result.filed.count == 1 ? "Put back 1 item." : "Put back \(result.filed.count) items."
+                self.bannerLabel.stringValue = line + (left.map { " " + $0 } ?? "")
+                self.note("")
+            }
         }
     }
 

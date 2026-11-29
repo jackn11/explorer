@@ -106,6 +106,180 @@ extension UITests {
             #expect(kinds == [.move(into: code, name: nil), .join(folder: code.appendingPathComponent("Papers", isDirectory: true))])
         }
 
+        /// A press of File is answered at once: what it decides leaves the page, the next page shows with File ready
+        /// for it, and the banner says what is being done. The files are moved and the records written behind the
+        /// page, each press's after the one before. (The page stayed as it was, its button looking ready, until the
+        /// moves, the records and the reading that follows were all done, and a press made meanwhile was dropped:
+        /// with files that take time to move, or a long history behind them, a press looked as if it did
+        /// nothing.) What could not be filed is back on the page shown when its press is done.
+        @Test func aPressOfFileIsAnsweredAtOnceAndTheNextCanFollowStraightAway() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let letters = scratch.url.appendingPathComponent("Documents/Letters")
+            let notes = scratch.url.appendingPathComponent("Documents/Notes")
+            var made: [Proposal] = []
+            for number in 1...3 {
+                made.append(Proposal(by: "test model", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+            }
+            let held = scratch.makeFile("Downloads/held bill.pdf")
+            #expect(chflags(held.path, UInt32(UF_IMMUTABLE)) == 0)
+            defer { _ = chflags(held.path, 0) }
+            made.append(Proposal(by: "test model", item: held, action: .move, to: bills, reason: "a bill"))
+            for number in 1...20 {
+                made.append(Proposal(by: "test model", item: scratch.makeFile("Downloads/letter \(number).pdf"), action: .move, to: letters, reason: "a letter"))
+            }
+            for number in 1...17 {
+                made.append(Proposal(by: "test model", item: scratch.makeFile("Downloads/note \(number).txt"), action: .move, to: notes, reason: "a note"))
+            }
+            await records.proposals.add(made)
+            await show(page)
+            // The four bills are the page; neither the twenty letters nor the seventeen notes fit beside them.
+            #expect(page.page.count == 4 && page.fileButton.title == "File 4 Items" && page.fileButton.isEnabled)
+
+            page.fileTicked(nil)
+            // At once, with nothing moved yet: the bills are off the page, the letters are the page with File ready
+            // for them, and the banner says what is being done (it has no button for that).
+            #expect(names(in: downloads).count == 41 && names(in: bills).isEmpty)
+            #expect(page.page.count == 20 && page.reviewRows.count == 21)
+            #expect(page.fileButton.title == "File 20 Items" && page.fileButton.isEnabled)
+            #expect(page.bannerLabel.stringValue == "Filing 4 items…" && !page.banner.isHidden && page.bannerUndo.isHidden)
+
+            page.fileTicked(nil)
+            // The same again for the letters, though the bills are not filed yet: the notes are the page, and the
+            // line still says what is being done now.
+            #expect(names(in: downloads).count == 41)
+            #expect(page.page.count == 17 && page.fileButton.title == "File 17 Items" && page.fileButton.isEnabled)
+            #expect(page.bannerLabel.stringValue == "Filing 4 items…" && !page.banner.isHidden)
+
+            await page.working?.value
+            await page.loading?.value
+            // Both were carried out, the first press first, each a step of its own on the undo list.
+            #expect(names(in: bills) == ["bill 1.pdf", "bill 2.pdf", "bill 3.pdf"])
+            #expect(names(in: letters).count == 20)
+            #expect(names(in: downloads).count == 18 && names(in: downloads).contains("held bill.pdf"))
+            let places = page.records.filter { $0.action == .move }.map { $0.toURL.deletingLastPathComponent().lastPathComponent }
+            #expect(places == Array(repeating: "Letters", count: 20) + Array(repeating: "Bills", count: 3))
+            #expect(world.services.operations.undoManager.undoActionName == "File 20 Items")
+            // The banner says what the last press did, with its Undo. The bill that could not be moved is back
+            // on the page shown, beside the notes; nothing is under way.
+            #expect(page.bannerLabel.stringValue.hasPrefix("Filed 20 items.") && page.canUndoLastFiling)
+            #expect(!page.banner.isHidden && !page.bannerUndo.isHidden && page.bannerUndo.isEnabled)
+            #expect(page.noteLabel.stringValue.isEmpty && page.working == nil)
+            #expect(page.proposals.count == 18 && page.proposals.contains { $0.itemURL.lastPathComponent == "held bill.pdf" })
+            #expect(page.page.count == 18 && page.fileButton.isEnabled)
+
+            // Move to Trash is answered at once too.
+            let row = try row(of: page, file: "note 1.txt")
+            page.reviewTable.selectRowIndexes([row], byExtendingSelection: false)
+            page.trashSelected(nil)
+            #expect(page.bannerLabel.stringValue == "Moving 1 item to the Trash…" && !page.banner.isHidden && page.bannerUndo.isHidden)
+            #expect(page.proposals.count == 17 && !page.proposals.contains { $0.itemURL.lastPathComponent == "note 1.txt" })
+            #expect(names(in: downloads).contains("note 1.txt"))
+            await page.working?.value
+            await page.loading?.value
+            #expect(page.bannerLabel.stringValue.hasPrefix("Moved 1 item to the Trash.") && page.noteLabel.stringValue.isEmpty)
+            #expect(names(in: downloads).count == 17 && names(in: world.trash.folder) == ["note 1.txt"])
+        }
+
+        /// What a press took off the page stays off it while its files are moved, whatever is read meanwhile: the
+        /// records say it waits until the press's work is done, and the end of a run, another page's word or a
+        /// look at History reads them. Suggestions that arrive meanwhile show, and can be filed: the page is not
+        /// held up by a filing that takes long. (Nothing arrived on the page while its own work was under way.)
+        @Test func whatAPressTookOffThePageStaysOffItWhileItsFilesAreMoved() async throws {
+            let world = TestWorld()
+            let trash = HeldTrash()
+            defer { trash.letGo() }
+            world.services.operations = FileOperations(trash: trash.trasher(world.trash.trasher))
+            let records = FilingRecords.inMemory()
+            world.services.useFiling(records)
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            try scratch.makeFolder("Documents/Bills")
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            await records.proposals.add([
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/bill 1.pdf"), action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/bill 2.pdf"), action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/old copy.pdf"), action: .trash, reason: "a copy"),
+            ])
+            await show(page)
+            #expect(page.fileButton.title == "File 3 Items")
+            page.fileTicked(nil)
+            // The filing is under way: at the Trash, which holds it.
+            #expect(await eventually { trash.isReached })
+            #expect(await records.proposals.pending().count == 3)
+            page.reload()
+            await page.loading?.value
+            #expect(page.proposals.isEmpty && page.reviewRows.isEmpty && page.bannerLabel.stringValue == "Filing 3 items…")
+            page.setMode(.history)
+            page.setMode(.review)
+            await page.loading?.value
+            #expect(page.proposals.isEmpty)
+
+            // A suggestion arrives meanwhile: it shows, and File takes it.
+            await records.proposals.add([Proposal(by: "test model", item: scratch.makeFile("Downloads/late bill.pdf"), action: .move, to: bills, reason: "a bill")])
+            NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: records.proposals)
+            #expect(await eventually { page.proposals.map { $0.itemURL.lastPathComponent } == ["late bill.pdf"] })
+            #expect(page.fileButton.title == "File 1 Item" && page.fileButton.isEnabled)
+            page.fileTicked(nil)
+            #expect(page.proposals.isEmpty && page.working != nil && page.bannerLabel.stringValue == "Filing 3 items…")
+            #expect(names(in: downloads).contains("late bill.pdf") && names(in: world.trash.folder).isEmpty)
+
+            trash.letGo()
+            await page.working?.value
+            await page.loading?.value
+            #expect(names(in: bills) == ["bill 1.pdf", "bill 2.pdf", "late bill.pdf"])
+            #expect(names(in: downloads).isEmpty && names(in: world.trash.folder) == ["old copy.pdf"])
+            #expect(page.proposals.isEmpty && page.working == nil && page.noteLabel.stringValue.isEmpty)
+            #expect(page.bannerLabel.stringValue.hasPrefix("Filed 1 item."))
+            #expect(await records.proposals.pending().isEmpty)
+        }
+
+        /// Put Back says what it did in the banner, with Undo, whatever the banner's button was for before; and a
+        /// Put Back that could put nothing back says why, in the note. (The line went into the banner as it was:
+        /// after a run it stood beside Show Record, and with Undo and nothing to take back the banner hides, so
+        /// nothing was said at all.)
+        @Test func aPutBackSaysWhatItDidWhateverTheBannerSaidBefore() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            await records.proposals.add([
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/invoice.pdf"), action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/receipt.pdf"), action: .move, to: bills, reason: "a bill"),
+            ])
+            await show(page)
+            page.fileTicked(nil)
+            await page.working?.value
+            page.setMode(.history)
+            await page.loading?.value
+            // (As after a run of the assistant: its line, with the button for its record.)
+            page.showBannerMessage("Asked about 2 files.", action: .showRecord)
+            func select(_ name: String) throws {
+                let record = try #require(page.records.first { $0.action == .move && $0.toURL.lastPathComponent == name })
+                let row = try #require(page.historyRows.firstIndex(of: .record(record.id)))
+                page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
+            }
+            try select("invoice.pdf")
+            page.putBackSelected(nil)
+            // At once: the banner says what is being done.
+            #expect(page.bannerLabel.stringValue == "Putting 1 item back…" && !page.banner.isHidden && page.bannerUndo.isHidden)
+            await page.working?.value
+            #expect(names(in: downloads) == ["invoice.pdf"])
+            #expect(page.bannerLabel.stringValue == "Put back 1 item." && !page.banner.isHidden)
+            #expect(page.bannerUndo.title == "Undo" && !page.bannerUndo.isHidden && page.bannerUndo.isEnabled)
+            #expect(page.noteLabel.stringValue.isEmpty)
+
+            // The other is deleted behind the page's back: nothing is put back, and the note says why.
+            try select("receipt.pdf")
+            try FileManager.default.removeItem(at: bills.appendingPathComponent("receipt.pdf"))
+            page.putBackSelected(nil)
+            await page.working?.value
+            #expect(page.banner.isHidden && page.noteLabel.stringValue == "1 left: “receipt.pdf” is no longer there.")
+        }
+
         /// A suggestion File could not carry out (its file is locked) stays on the page as it was. It does not count
         /// against the page's size: counted, it kept a group that did not fit beside it off the page for good,
         /// until it was declined.
@@ -1779,6 +1953,28 @@ extension UITests {
             await page.suggesting?.value
             #expect(model.asked == 14)
             #expect(page.bannerLabel.stringValue.contains("1300 got no answer") || page.bannerLabel.stringValue.contains("1,300 got no answer"))
+        }
+    }
+}
+
+/// A Trash that takes nothing in until it is let go: a filing that sends something to it stays under way for as
+/// long as a test wants. (Its own lock, off the main thread: the filing's moves are made there.)
+private nonisolated final class HeldTrash: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reached = false
+    private let go = DispatchSemaphore(value: 0)
+
+    var isReached: Bool { lock.withLock { reached } }
+
+    /// Lets the filing go on, and whatever comes to the Trash after it.
+    func letGo() { go.signal() }
+
+    func trasher(_ real: @escaping FileOperations.Trasher) -> FileOperations.Trasher {
+        { url in
+            self.lock.withLock { self.reached = true }
+            self.go.wait()
+            self.go.signal()
+            return try real(url)
         }
     }
 }

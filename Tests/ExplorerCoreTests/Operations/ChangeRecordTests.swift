@@ -26,6 +26,28 @@ import Testing
         var changes: [FileChange] = []
     }
 
+    /// What tells an item from another is read by itself, and is exactly what a reading of the whole item gives:
+    /// its identity and when it was made. For a file, a folder, a link (the link itself) and where nothing is.
+    /// (The whole item was read for it, its kind and its tags among the rest, at about ten times the cost: for
+    /// every item of the history at every reading of the Filing page, and for every item filed.)
+    @Test func whatTellsAnItemFromAnotherIsReadByItselfAndIsTheSame() throws {
+        defer { cleanUp() }
+        let file = folder.appendingPathComponent("notes.txt")
+        try Data("x".utf8).write(to: file)
+        let inner = folder.appendingPathComponent("Inner", isDirectory: true)
+        try FileManager.default.createDirectory(at: inner, withIntermediateDirectories: true)
+        let link = folder.appendingPathComponent("link to notes")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
+        for url in [file, inner, link] {
+            let whole = try FileItemReader.read(url)
+            let lean = try #require(ChangedItem.read(url), "\(url.lastPathComponent)")
+            #expect(lean.identity != nil && lean.identity == whole.identity && lean.created == whole.created, "\(url.lastPathComponent)")
+        }
+        // The link is not the file it points to.
+        #expect(ChangedItem.read(link)?.identity != ChangedItem.read(file)?.identity)
+        #expect(ChangedItem.read(folder.appendingPathComponent("nothing here")) == nil)
+    }
+
     private func makeOperations() -> (FileOperations, Told) {
         let operations = FileOperations(trash: trash.trasher)
         let told = Told()
