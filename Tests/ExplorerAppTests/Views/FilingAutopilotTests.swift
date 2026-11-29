@@ -159,7 +159,7 @@ import Testing
         #expect(await autopilot.check(now: home.start + 40 * minute) == nil)
         #expect(model.asked.isEmpty && keychain.askedAloud == 0)
         #expect(money.note == FilingAutopilot.waitingForTheKey)
-        #expect(money.note == "Automatic suggestions are waiting: press Suggest Places… once to let Explorer read its key.")
+        #expect(money.note == "Automatic suggestions are waiting: press Suggest Places once to let Explorer read its key.")
         // The person pressed Suggest Places and let Explorer in: from then on the key is had quietly, the note
         // goes, and what gathered is asked about.
         keychain.givenQuietly = "sk-test"

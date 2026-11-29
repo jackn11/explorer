@@ -96,6 +96,21 @@ public nonisolated struct FilingSetup: Sendable {
         }
     }
 
+    /// Whether a way of paying is set up, told without reading a secret, so never a dialog: the same tests as
+    /// `service()`, in the same order, with `has` for the key. Set up is not the same as working: the Keychain
+    /// may still refuse a kept key, and credit may be used up.
+    public var isSetUp: Bool {
+        let choice = choice()
+        switch choice.provider {
+        case .ownKey:
+            return FilingService.address(choice.server) != nil && !choice.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                && has(.ownKey)
+        case .credit:
+            guard let offer = offer(), !offer.models.isEmpty else { return false }
+            return has(.creditKey)
+        }
+    }
+
     nonisolated static let providerDefault = "FilingProvider"
     nonisolated static let serverDefault = "FilingServer"
     nonisolated static let modelDefault = "FilingModel"

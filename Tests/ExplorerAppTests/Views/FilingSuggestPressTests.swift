@@ -1,0 +1,198 @@
+import AppKit
+import ExplorerCore
+import ExplorerSystem
+import Testing
+@testable import ExplorerApp
+
+/// Suggest Places pressed: with a way of paying set up it asks at once, with no sheet; the sheet comes first only
+/// while none is, and it is also the options menu's Payment and Model…, which keeps what is chosen and asks
+/// nothing. A scratch home, a stand-in model, records in memory; windows out of sight where a sheet is needed.
+extension UITests {
+    @Suite struct FilingSuggestPressTests {
+        /// Answers "leave it where it is" for every loose item it is asked about, and counts the requests.
+        nonisolated final class LeavingModel: FilingModel, @unchecked Sendable {
+            let name = "gpt-6.2-sol"
+            let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+            // The lock guards `count`.
+            private let lock = NSLock()
+            private var count = 0
+            var asked: Int { lock.lock(); defer { lock.unlock() }; return count }
+            private func countOne() { lock.lock(); count += 1; lock.unlock() }
+
+            func answer(_ request: String, schema: Data) async throws -> FilingReply {
+                countOne()
+                let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
+                let files = asked.filter { !$0.isEmpty && !$0.hasSuffix(":") }.map { ["file": $0, "action": "leave", "to": "", "reason": "Unclear"] }
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+                return FilingReply(text: text, model: name, inputTokens: 2_000, cachedTokens: 0, outputTokens: 200)
+            }
+        }
+
+        private func records(_ home: BrowserScratch, setup: FilingSetup, model: LeavingModel) -> FilingRecords {
+            var records = FilingRecords.inMemory()
+            records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: setup, model: { _ in model })
+            records.asking!.money = .inMemory(limit: 0)
+            return records
+        }
+
+        /// The Filing page in a window out of sight, as a sheet needs one.
+        private func pageInAWindow(_ world: TestWorld, home: BrowserScratch) async throws -> (FilingViewController, NSWindow) {
+            world.windows.parksWindows = true
+            let controller = BrowserWindowController(services: world.services, location: .filing, places: SystemPlaces(home: home.url))
+            let window = try #require(controller.window as? ExplorerWindow)
+            try HiddenWindows.show(window, .offDisplay)
+            let page = try #require(controller.content as? FilingViewController)
+            await page.loading?.value
+            return (page, window)
+        }
+
+        @Test func aPressWithAWayOfPayingSetUpAsksAtOnce() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            world.services.useFiling(records(home, setup: .inMemory(key: "sk-test"), model: model))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.render()
+            // No dots: nothing more is asked before the run.
+            #expect(page.suggestButton.title == "Suggest Places")
+
+            // What the banner said before goes as the run starts.
+            page.showBannerMessage("Filed 2 items.")
+            #expect(!page.banner.isHidden)
+            page.suggestClicked(nil)
+            #expect(!page.progressBar.isHidden && !page.stopButton.isHidden && !page.suggestButton.isEnabled)
+            #expect(page.banner.isHidden && page.messageLabel.stringValue == FilingViewController.Wording.nothingToReview)
+            await page.suggesting?.value
+            #expect(model.asked >= 1)
+            #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
+            #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file"))
+        }
+
+        @Test func theSheetComesFirstOnlyUntilAWayOfPayingIsSetUp() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            let setup = FilingSetup.inMemory(choice: FilingChoice(provider: .ownKey))
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let (page, window) = try await pageInAWindow(world, home: home)
+            // The dots: a sheet comes first.
+            #expect(page.suggestButton.title == "Suggest Places…")
+
+            page.suggestClicked(nil)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(sheet.purpose == .run && sheet.suggestButton.title == "Suggest Places" && model.asked == 0)
+            // A key typed and Suggest Places in the sheet: kept, and the run starts.
+            sheet.keyField.stringValue = "sk-typed"
+            sheet.somethingChanged(nil)
+            sheet.confirm(nil)
+            #expect(window.attachedSheet == nil)
+            await page.suggesting?.value
+            let first = model.asked
+            #expect(first >= 1 && setup.secret(.ownKey) == "sk-typed")
+            #expect(page.suggestButton.title == "Suggest Places")
+
+            // From then on a press asks at once.
+            page.suggestClicked(nil)
+            #expect(window.attachedSheet == nil)
+            await page.suggesting?.value
+            #expect(model.asked > first)
+        }
+
+        @Test func aKeyTheKeychainRefusedBringsTheSheetBack() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            // A key is kept, but the Keychain will not give it.
+            var setup = FilingSetup.inMemory(key: "sk-kept")
+            setup.secret = { _ in nil }
+            setup.quietSecret = { _ in nil }
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let (page, window) = try await pageInAWindow(world, home: home)
+            #expect(page.suggestButton.title == "Suggest Places")
+            page.suggestClicked(nil)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(sheet.purpose == .run && model.asked == 0)
+            sheet.cancel(nil)
+            #expect(window.attachedSheet == nil && page.suggesting == nil && model.asked == 0)
+        }
+
+        @Test func aPressWithNothingLooseSaysSoAndStillLetsTheKeychainAsk() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            let model = LeavingModel()
+            let world = TestWorld()
+            // A key another copy of Explorer kept: the Keychain gives it only after asking the person.
+            let asked = UITests.FilingAskSheetTests.Noted()
+            var setup = FilingSetup.inMemory(key: "sk-kept")
+            let plain = setup.secret
+            setup.secret = { asked.note("read \($0.rawValue)"); return plain($0) }
+            setup.quietSecret = { asked.note("quiet \($0.rawValue)"); return nil }
+            setup.has = { plain($0) != nil }
+            setup.askAgain = { asked.note("again") }
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+
+            page.suggestClicked(nil)
+            // A refusal earlier may be asked about once more, then the key is read with the dialog allowed: the
+            // suggestions Explorer makes by itself can use it from now on.
+            #expect(Array(asked.all.prefix(2)) == ["again", "read Own key"])
+            #expect(page.suggesting == nil && model.asked == 0)
+            #expect(page.bannerLabel.stringValue == "No loose files in Downloads or on the Desktop." && !page.banner.isHidden)
+        }
+
+        @Test func aPressThatWouldCostMoreThanADollarIsConfirmedFirst() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            for number in 0..<1_300 { home.makeFile("Downloads/file \(number).txt") }
+            let model = LeavingModel()
+            let world = TestWorld()
+            world.services.useFiling(records(home, setup: .inMemory(key: "sk-test"), model: model))
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            // Cancel: nothing is sent.
+            world.windows.answers = [.alertSecondButtonReturn]
+            page.suggestClicked(nil)
+            await page.suggesting?.value
+            #expect(world.windows.asked.count == 1 && world.windows.asked[0].messageText.hasPrefix("This takes about "))
+            #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
+        }
+
+        @Test func paymentAndModelInTheOptionsMenuOpensTheSheetAndStartsNothing() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            let setup = FilingSetup.inMemory(key: "sk-test", automatic: true)
+            world.services.useFiling(records(home, setup: setup, model: model))
+            let (page, window) = try await pageInAWindow(world, home: home)
+
+            page.showOptions(page.optionsButton)
+            let menu = try #require(world.windows.poppedMenus.last)
+            let item = try #require(menu.items.first { $0.title == "Payment and Model…" })
+            #expect(menu.items.firstIndex(of: item) == 2 && item.isEnabled)
+            NSApp.sendAction(try #require(item.action), to: item.target, from: item)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(sheet.purpose == .options && sheet.suggestButton.title == "Done" && sheet.suggestButton.isEnabled)
+            // A change kept with Done: the model, and suggesting by itself switched off. Nothing is asked.
+            sheet.ownModelPopup.selectItem(at: 1)
+            sheet.somethingChanged(nil)
+            sheet.automaticBox.state = .off
+            sheet.confirm(nil)
+            #expect(window.attachedSheet == nil)
+            #expect(setup.choice().model == "gpt-6-luna" && !setup.automatic())
+            #expect(page.suggesting == nil && model.asked == 0 && world.services.filing?.asking?.runner.isRunning == false)
+        }
+    }
+}
