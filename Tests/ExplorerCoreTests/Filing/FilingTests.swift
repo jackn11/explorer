@@ -403,9 +403,57 @@ import Testing
         let read = await ProposalStore(file: path).choicesPending()
         #expect(read[added[0].id]?.to == work.standardized.path && read[added[0].id]?.trash == nil)
         #expect(read[added[1].id]?.trash == true && read[added[1].id]?.to == nil)
-        // Once its suggestion is decided or replaced, a choice is gone.
+        // Once its suggestion is decided, a choice is gone; one replaced by a new suggestion for the same item
+        // gives its choice to that one.
         await store.decide([added[0].id], .filed)
-        await store.add([Proposal(by: "model", item: notes, action: .leave, reason: "again")])
-        #expect(await store.choicesPending().isEmpty)
+        let again = await store.add([Proposal(by: "model", item: notes, action: .leave, reason: "again")])
+        let now = await store.choicesPending()
+        #expect(now.count == 1 && now[again[0].id]?.trash == true)
+    }
+
+    @Test func aChosenPlaceGoesOverToTheSuggestionThatReplacesItsOwn() async throws {
+        defer { cleanUp() }
+        let store = ProposalStore(file: folder.appendingPathComponent("Proposals.jsonl"))
+        let report = try file("Downloads/report.pdf")
+        let notes = try file("Downloads/notes.txt")
+        let photo = try file("Downloads/photo.jpg")
+        let draft = try file("Downloads/draft.txt")
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let garden = folder.appendingPathComponent("Garden", isDirectory: true)
+        let first = await store.add([
+            Proposal(by: "model", item: report, action: .move, to: work, reason: "work report"),
+            Proposal(by: "model", item: notes, action: .leave, reason: "can't tell"),
+            Proposal(by: "model", item: photo, action: .leave, reason: "a picture"),
+            Proposal(by: "model", item: draft, action: .leave, reason: "a draft"),
+        ])
+        await store.choose([first[0].id], folder: garden)
+        await store.chooseTrash([first[1].id, first[2].id])
+        await store.choose([first[3].id], folder: work)
+        await store.mark([first[2].id], ticked: false)
+        // The draft is changed since it was suggested about: a new matter.
+        try "rewritten".write(to: draft, atomically: false, encoding: .utf8)
+        try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(60)], ofItemAtPath: draft.path)
+
+        // A later run suggests something for each again; for the notes it now says what the user chose.
+        let again = await store.add([
+            Proposal(by: "model", item: report, action: .move, to: work, reason: "work report"),
+            Proposal(by: "model", item: notes, action: .trash, reason: "an old note"),
+            Proposal(by: "model", item: photo, action: .move, to: work, reason: "a work photo"),
+            Proposal(by: "model", item: draft, action: .leave, reason: "a draft"),
+        ])
+        let choices = await store.choicesPending()
+        // Same item, suggested anew: the choice goes over, and so does its tick (the photo was unticked).
+        #expect(choices[again[0].id]?.to == garden.standardized.path)
+        #expect(choices[again[2].id]?.trash == true)
+        #expect(await store.untickedPending() == [again[2].id])
+        // The model now agrees (the Trash for the notes): no choice is needed, and the suggestion stands, ticked.
+        #expect(choices[again[1].id] == nil && again[1].action == .trash)
+        // The changed draft gets no choice; the old choices went with their proposals.
+        #expect(choices[again[3].id] == nil)
+        #expect(Set(choices.keys) == [again[0].id, again[2].id])
+
+        // A move that now names the folder chosen is agreement too.
+        let agreeing = await store.add([Proposal(by: "model", item: report, action: .move, to: garden, reason: "a garden plan")])
+        #expect(await store.choicesPending()[agreeing[0].id] == nil)
     }
 }
