@@ -1000,6 +1000,34 @@ import Testing
         #expect(survey.everyLooseItem.allSatisfy { !$0.path.hasSuffix("README.md") && !$0.path.hasSuffix("parser.swift") && !$0.path.hasSuffix("main.go") })
     }
 
+    /// A look made before repositories were one item listed a loose repository like any loose folder, and may have
+    /// left suggestions for things inside it. Once the repository is asked about anew, as one item, and answered,
+    /// those are out of date: it is named among the loose folders answered whole.
+    @Test func whatWaitedForThingsInsideALooseRepositoryIsOutOfDateOnceItIsAskedAboutAsOneItem() async throws {
+        let home = try Home()
+        for (path, text) in [("Downloads/moorhen/.git/HEAD", "ref: refs/heads/main\n"), ("Downloads/moorhen/README.md", "moorhen: notes on building it")] {
+            let url = home.home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let repository = home.home.appendingPathComponent("Downloads/moorhen").standardized.path
+        let survey = HomeSurvey.make(home: home.home, only: ["Downloads/moorhen"], reading: .bytes)
+        #expect(survey.loose.map(\.path) == ["Downloads/moorhen"])
+        let model = StandIn([[["file": "Downloads/moorhen", "action": "leave", "to": "", "reason": "a repository"]]])
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: model, deliver: { given.add($0) })
+        #expect(run.askedFolders == [repository])
+        #expect(given.all.flatMap(\.askedFolders) == [repository])
+        // What an earlier look suggested for a file inside it goes when the new answer comes.
+        let store = ProposalStore()
+        var old = Proposal(by: "an earlier look", item: URL(fileURLWithPath: repository + "/README.md"), action: .move,
+                           to: home.home.appendingPathComponent("Home/Bills"), reason: "taken for a paper")
+        old.inside = repository
+        await store.add([old])
+        await store.add(run.proposals, insideAsked: Set(run.askedFolders ?? []))
+        #expect(await store.pending().contains { $0.id == old.id } == false)
+    }
+
     /// Answers every request but the second one that asks about the Bag folder.
     nonisolated final class FailsOnePiece: FilingModel, @unchecked Sendable {
         let name = "some/other-model"

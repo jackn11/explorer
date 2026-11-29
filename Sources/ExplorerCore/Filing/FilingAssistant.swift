@@ -344,7 +344,12 @@ public enum FilingAssistant {
         var lastGiven = Date.distantPast
         // The requests still to come that ask about each loose folder, and each folder's whole path.
         var piecesLeft: [String: Int] = [:]
-        let wholePath = Dictionary(Set(units.compactMap(\.folder)).map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) },
+        // A repository lying loose is asked about as one item. Once that is answered it counts as a loose folder
+        // answered whole: a look made before repositories were one item listed it like any loose folder, and what
+        // that suggested for things inside it must not wait on (filed, it took tracked files out of the repository).
+        let looseRepositories = Set(units.filter { $0.folder == nil }.map { $0.asked[0].path }
+            .filter { HomeSurvey.isRepository(HomeSurvey.url(of: $0, home: survey.home)) })
+        let wholePath = Dictionary(Set(units.compactMap(\.folder)).union(looseRepositories).map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) },
                                    uniquingKeysWith: { first, _ in first })
 
         /// The loose folders every request about which was answered. Only for such a folder does the new answer
@@ -356,7 +361,7 @@ public enum FilingAssistant {
             let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
             return Set(units.compactMap(\.folder)).filter { folder in
                 units.filter { $0.folder == folder }.allSatisfy { unit in unit.asked.allSatisfy { replied.contains($0.path) } }
-            }
+            }.union(looseRepositories.filter(replied.contains))
         }
 
         /// Gives what there is that was not given yet. `everything`: also what is held back for a loose folder
