@@ -176,7 +176,9 @@ import Testing
         let survey = home.survey()
         let text = FilingPrompt.text(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey), proposed: ["Clients/Oak Cafe"])
         #expect(text.hasPrefix(FilingPrompt.bare + "\n\n" + FilingPrompt.rules + "\n\n" + FilingPrompt.format + "\n\nTHE TOP OF THE HOME FOLDER"))
-        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 5)
+        // The lab's four rules, and the one about git repositories.
+        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 6)
+        #expect(FilingPrompt.rules.hasSuffix("\n- Never move a file into a folder marked as a git repository."))
         #expect(text.contains("\nClients/  (no files of its own, 2 folders in it)\n"))
         #expect(text.contains("\nHome/Bills/  (1 file, newest: Water bill 2026-09.pdf)\n"))
         #expect(text.contains("\nClients/Birch Dental/Invoices/  (2 files)\n    Invoice 102 Birch Dental.pdf\n    Invoice 101 Birch Dental.pdf\n"))
@@ -784,5 +786,88 @@ import Testing
         let run = await task.value
         #expect(run.stopped && run.calls.count == 1 && run.calls[0].error == "stopped" && run.fellBackFrom == nil)
         #expect(model.asked.count == 1 && run.filesNotAsked.isEmpty && run.proposals.isEmpty)
+    }
+
+    /// A developer's corner of the home: a repository, one whose ".git" is a file (a worktree), a plain project
+    /// with a repository inside it (a submodule), and a repository four levels down.
+    private func addCode(to home: Home) throws {
+        for (path, text) in [
+            ("Code/tidewatch/.git/HEAD", "ref: refs/heads/main\n"), ("Code/tidewatch/README.md", "tidewatch: how to build it"),
+            ("Code/tidewatch/src/parser/table.swift", "// tidewatch parser"), ("Code/tidewatch/docs/screenshots/settings.png", "Picture: tidewatch settings"),
+            ("Code/merlecast/.git", "gitdir: ../.worktrees/merlecast\n"), ("Code/merlecast/src/main.rs", "// merlecast"),
+            ("Code/quillpad/README.md", "quillpad: notes"), ("Code/quillpad/src/pad.swift", "// quillpad"),
+            ("Code/quillpad/vendor/libquill/.git", "gitdir: ../../.git/modules/libquill\n"), ("Code/quillpad/vendor/libquill/src/quill.c", "// libquill"),
+            ("Work/Heron Labs/tools/deep/wrenbase/.git/HEAD", "ref: refs/heads/main\n"), ("Work/Heron Labs/tools/deep/wrenbase/main.go", "// wrenbase"),
+        ] {
+            let url = home.home.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+    }
+
+    @Test func aGitRepositoryIsMarkedAndNotGoneInto() throws {
+        let home = try Home()
+        try addCode(to: home)
+        let survey = home.survey()
+        #expect(survey.repositories == ["Code/tidewatch", "Code/merlecast", "Code/quillpad/vendor/libquill", "Work/Heron Labs/tools/deep/wrenbase"])
+        // Each is a kept folder with nothing read of it, and no folder inside one is a kept folder.
+        #expect(survey.repositories.allSatisfy { survey.folders[$0] == [] })
+        #expect(survey.order.filter { $0.hasPrefix("Code") } == ["Code", "Code/merlecast", "Code/quillpad", "Code/quillpad/src", "Code/quillpad/vendor",
+                                                                 "Code/quillpad/vendor/libquill", "Code/tidewatch"])
+        #expect(survey.order.last == "Work/Heron Labs/tools/deep/wrenbase")
+        // A project that is no repository is folders like any others.
+        #expect(survey.folders["Code/quillpad"]?.map(\.name) == ["README.md"] && survey.folders["Code/quillpad/src"]?.map(\.name) == ["pad.swift"])
+
+        // The request says of each that it is one, at the top of the home and among the folders that may matter,
+        // and shows nothing of what is in it.
+        let shortlist = FolderShortlist(survey)
+        let text = FilingPrompt.folders(for: [], survey: survey, shortlist: shortlist,
+                                        also: ["Code/tidewatch", "Code/quillpad", "Work/Heron Labs/tools/deep/wrenbase"])
+        #expect(text.hasPrefix("THE TOP OF THE HOME FOLDER, each folder with how many files are in it and its newest one (20 folders in all)\n"))
+        #expect(text.contains("\nCode/  (no files of its own, 3 folders in it)\nCode/merlecast/  (a git repository)\n"
+                              + "Code/quillpad/  (1 file, newest: README.md)\nCode/tidewatch/  (a git repository)\n"))
+        #expect(text.hasSuffix("\nCode/quillpad/  (1 file)\n    README.md\n    folders in it: src, vendor\nCode/tidewatch/  (a git repository)\n"
+                               + "Work/Heron Labs/tools/deep/wrenbase/  (a git repository)"))
+        #expect(!text.contains("parser") && !text.contains("settings.png") && !text.contains("main.go") && !text.contains("quill.c"))
+        // The word search still finds a repository by its name, so a download named for it is shown the mark.
+        let readme = HomeSurvey.File(name: "tidewatch README.md", path: "Downloads/tidewatch README.md", modified: Date(), size: 26, text: "tidewatch: how to build it")
+        let found = FilingPrompt.folders(for: [readme], survey: survey, shortlist: shortlist).components(separatedBy: "FOLDERS THAT MAY MATTER")
+        #expect(found.count == 2 && found[1].contains("\nCode/  (0 files)\n    folders in it: merlecast, quillpad, tidewatch\n"))
+        #expect(found[1].contains("\nCode/tidewatch/  (a git repository)"))
+    }
+
+    @Test func nothingIsFiledIntoAGitRepository() async throws {
+        let home = try Home()
+        try addCode(to: home)
+        let survey = home.survey()
+        let model = StandIn([[
+            // The repository itself; a folder two levels inside one, written in another case; a folder that is not
+            // there yet under one whose ".git" is a file; a repository inside a plain project; one far down.
+            Self.answer("Downloads/empty.txt", "move", "Code/tidewatch", "its project"),
+            Self.answer("Downloads/Invoice 103 Birch Dental.pdf", "move", "code/TIDEWATCH/docs/screenshots", "a picture of it"),
+            Self.answer("Desktop/notes.txt", "move", "Code/merlecast/notes/new", "notes on it"),
+            Self.answer("Downloads/scan0042.pdf", "move", "Code/quillpad/vendor/libquill", "the library"),
+            Self.answer("Downloads/Water bill 2026-09 (1).pdf", "move", "Work/Heron Labs/tools/deep/wrenbase/docs/bills", "deep"),
+            // A plain project's folder is a place like any other.
+            Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Code/quillpad/docs", "a plain project"),
+            // A loose folder is no more welcome in a repository than a file.
+            Self.answer("Downloads/Subfolder", "move", "Code/tidewatch/Subfolder", "the folder too"),
+        ]])
+        let run = await FilingAssistant.run(survey: survey, model: model)
+        #expect(model.asked.count == 1)
+        #expect(run.proposals.map(\.itemURL.lastPathComponent) == ["Water bill 2026-10.pdf"])
+        #expect(run.proposals.first?.to == home.home.appendingPathComponent("Code/quillpad/docs").standardized.path)
+        // Each of the others is set aside with the reason, and stays where it is.
+        #expect(run.setAside.map(\.why) == Array(repeating: "A git repository: nothing is filed into one", count: 6))
+        #expect(run.setAside.map(\.file) == ["Downloads/empty.txt", "Downloads/Invoice 103 Birch Dental.pdf", "Desktop/notes.txt", "Downloads/scan0042.pdf",
+                                             "Downloads/Water bill 2026-09 (1).pdf", "Downloads/Subfolder"])
+        #expect(FilingAssistant.repository(around: "Code/quillpad/vendor/libquill/src/deep", survey: survey) == "Code/quillpad/vendor/libquill")
+        #expect(FilingAssistant.repository(around: "Code/quillpad/vendor", survey: survey) == nil && FilingAssistant.repository(around: "Home/Bills", survey: survey) == nil)
+
+        // A repository the survey never met (made since the home was read) is found on the disk.
+        try FileManager.default.createDirectory(at: home.home.appendingPathComponent("Home/Bills/.git"), withIntermediateDirectories: true)
+        let later = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills/2026", "a bill")]]),
+                                              only: ["Downloads/Water bill 2026-10.pdf"])
+        #expect(later.proposals.isEmpty && later.setAside.map(\.why) == ["A git repository: nothing is filed into one"])
     }
 }

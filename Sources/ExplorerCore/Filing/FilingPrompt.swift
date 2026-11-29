@@ -2,8 +2,23 @@ import Foundation
 
 /// The request the filing assistant sends for one batch of loose files: the filing lab's chosen prompt
 /// ("pattern", with the outline of the top of the home and a word search's shortlist of folders; EXPERIMENTS.md
-/// of `explorer-filing-lab`, sections 5, 8 and 15), word for word. The rules stay these four: a rule added to fix
-/// one kind of miss was tried and dropped. To change how a case is answered, change what the model is shown.
+/// of `explorer-filing-lab`, sections 5, 8, 15 and 16), word for word.
+///
+/// The rules are the lab's four, and one about git repositories. The four stay as they are: a rule added to fix
+/// one kind of miss was tried and dropped, and to change how a case is answered one changes what the model is
+/// shown. The fifth is of another kind. It is not there to mend a score: it says the one thing that is wrong
+/// whatever the files say. A repository is kept by a program that tracks every file in it, so a download moved
+/// into one is a change waiting to be committed; and a repository looks like the right place for exactly such
+/// files, a read-me, a patch or a screenshot of the project, being named for the project and full of files like
+/// them. In the lab every model moved every such download into the repository, in every run, and marking the
+/// folder as a repository did not stop one of them; with the rule none was moved, and on the homes that have no
+/// repository the counts of right answers stayed where they were.
+///
+/// So the rule is said outright, every repository a request shows is marked as one, nothing inside a repository
+/// is shown at all, and the program refuses such a move on its own account (`FilingAssistant`). The rule speaks
+/// of the mark, as the fourth speaks of the mark on a copy: which folders are repositories is the program's to
+/// know (it looks for ".git"), not the model's to guess from a folder that looks like code. Said of "a git
+/// repository" alone, a cheaper model now and then kept a download out of a plain project folder too.
 public enum FilingPrompt {
     public static let bare = "Below is someone's home folder: the folders they already keep files in, and a list of loose files. "
         + "For each loose file, say where it should go."
@@ -13,6 +28,7 @@ public enum FilingPrompt {
         - Follow how the folders are already arranged: where a folder keeps a subfolder for each trip, year, event or project, files of a new one go together in a new subfolder beside those.
         - If you cannot tell where a file belongs, leave it where it is.
         - Send a file to the Trash only when it is marked as identical to a filed file.
+        - Never move a file into a folder marked as a git repository.
         """
     public static let format = "Answer for every loose file. action is move, trash or leave. For move, to is the folder's path as written "
         + "below (for a new folder, the path it should have). For trash and leave, to is empty. Keep reason to a few words."
@@ -84,7 +100,9 @@ public enum FilingPrompt {
             let files = folders[folder] ?? []
             let inside = shortlist.children[folder, default: []].count
             let holds: String
-            if let newest = newest(files, most: 1).first {
+            if survey.repositories.contains(folder) {
+                holds = "a git repository"
+            } else if let newest = newest(files, most: 1).first {
                 holds = "\(files.count) file\(files.count == 1 ? "" : "s"), newest: \(newest.name)"
             } else if inside > 0 {
                 holds = "no files of its own, \(inside) folder\(inside == 1 ? "" : "s") in it"
@@ -96,7 +114,8 @@ public enum FilingPrompt {
         lines += ["", "FOLDERS THAT MAY MATTER FOR THESE FILES (found by a word search; each with its file count, its newest three files "
                   + "and the folders in it)"]
         for folder in shown.sorted(by: FolderShortlist.precedes) {
-            lines.append(line(folder, files: folders[folder] ?? [], inside: shortlist.children[folder, default: []]))
+            lines.append(line(folder, files: folders[folder] ?? [], inside: shortlist.children[folder, default: []],
+                              repository: survey.repositories.contains(folder)))
             let parent = FolderShortlist.parent(folder)
             // Named already: by its parent's "folders in it" line, or by the outline.
             if shown.contains(parent) || folder.filter({ $0 == "/" }).count <= 1 { continue }
@@ -149,7 +168,10 @@ public enum FilingPrompt {
         return lines
     }
 
-    static func line(_ folder: String, files: [HomeSurvey.File], inside: [String]) -> String {
+    /// A folder as the shortlist shows it: how many files it holds, its newest three, and the folders in it. A
+    /// git repository is said to be one, and no more: it is not looked into.
+    static func line(_ folder: String, files: [HomeSurvey.File], inside: [String], repository: Bool = false) -> String {
+        if repository { return "\(folder)/  (a git repository)" }
         var line = "\(folder)/  (\(files.count) file\(files.count == 1 ? "" : "s"))"
         for file in newest(files, most: 3) { line += "\n    " + file.name }
         if !inside.isEmpty {

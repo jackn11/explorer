@@ -171,6 +171,9 @@ public struct FilingDelivery: Sendable, Equatable {
 ///   to the user unticked.
 /// - **Moves only into the home**, not into a loose folder, a hidden one or the system's, and a folder never into
 ///   itself.
+/// - **Never into a git repository**, nor into a folder inside one, there already or yet to be made. A repository
+///   can be anywhere, also where a survey does not look, so besides the ones the survey met the disk is asked on
+///   the way up from the place. Such an answer is set aside and the item stays where it is.
 public enum FilingAssistant {
     /// Items a request asks about at most, and items of one loose folder in one request at most.
     public static let batchSize = 40
@@ -611,6 +614,20 @@ public enum FilingAssistant {
     }
 
     static let notACopy = "Not a copy of anything you keep"
+    static let inARepository = "A git repository: nothing is filed into one"
+
+    /// The git repository a place is, or is inside (a path from the home): one the survey met, or one found on the
+    /// disk on the way up from the place, wherever it is. Nil when there is none.
+    static func repository(around place: String, survey: HomeSurvey) -> String? {
+        let known = Set(survey.repositories.map { $0.lowercased() })
+        var parts = place.split(separator: "/").map(String.init)
+        while !parts.isEmpty {
+            let path = parts.joined(separator: "/")
+            if known.contains(path.lowercased()) || HomeSurvey.isRepository(HomeSurvey.url(of: path, home: survey.home)) { return path }
+            parts.removeLast()
+        }
+        return nil
+    }
 
     /// The answers made proposals, after the program's own checks. In order: the single files, then each loose
     /// folder followed by what in it was answered for on its own.
@@ -675,6 +692,10 @@ public enum FilingAssistant {
             case "move":
                 guard let place = place(item.to, survey: survey, kept: kept) else {
                     setAside.append(.init(file: entry.path, answer: item.said, why: "Not a folder files can be filed in"))
+                    continue
+                }
+                if repository(around: place, survey: survey) != nil {
+                    setAside.append(.init(file: entry.path, answer: item.said, why: inARepository))
                     continue
                 }
                 let alike = Self.lookAlike(of: place, kept: kept, children: children).map { "Looks like the folder “\(FolderShortlist.name($0))” that is already there" }
