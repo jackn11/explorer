@@ -562,6 +562,33 @@ extension UITests {
             #expect(page.fileButton.title == "File 25 Items")
         }
 
+        /// A row given another place stays on the page it is on, with its new group: sent to the Trash, it brings
+        /// the Trash group onto this page with it, suggestions that were waiting for a later page included, so that
+        /// the group is still shown on one page only.
+        @Test func aRowGivenAnotherPlaceStaysOnItsPageWithItsNewGroup() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            var made: [Proposal] = []
+            for number in 1...12 {
+                made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/bill \(number).pdf"), action: .move, to: bills, reason: "a bill"))
+            }
+            for number in 1...9 {
+                made.append(Proposal(by: "test", item: scratch.makeFile("Downloads/copy \(number).pdf"), action: .trash, reason: "an exact copy"))
+            }
+            await records.proposals.add(made)
+            await show(page)
+            // Twelve bills; the nine copies would make 21, so they wait.
+            #expect(pageGroups(page) == ["Bills 12"])
+            #expect(page.footLabel.stringValue.hasPrefix("12 of 12 ticked · 9 more after these"))
+
+            let bill = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "bill 3.pdf" })
+            page.choose([bill.id], .trash)
+            #expect(page.page.contains(bill.id))
+            #expect(pageGroups(page) == ["Bills 11", "Trash 10"])
+            #expect(page.fileButton.title == "File 21 Items" && !page.footLabel.stringValue.contains("more after"))
+            _ = try row(of: page, file: "bill 3.pdf")
+        }
+
         @Test func withoutAKeyNothingIsAsked() async throws {
             let world = TestWorld()
             let scratch = try BrowserScratch()
