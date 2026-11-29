@@ -9,10 +9,12 @@ import Testing
     final class Home {
         let root: URL
         let home: URL
+        /// When everything lying loose was last changed, unless a test says otherwise.
+        let day = Date(timeIntervalSince1970: 1_790_000_000)
         init() throws {
             root = FileManager.default.temporaryDirectory.appendingPathComponent("filing-assistant-\(UUID().uuidString)", isDirectory: true)
             home = root.appendingPathComponent("alex", isDirectory: true)
-            let day = Date(timeIntervalSince1970: 1_790_000_000)
+            let day = day
             func make(_ path: String, _ text: String?, data: Data? = nil, age: Double = 0) throws {
                 let url = home.appendingPathComponent(path)
                 try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -32,8 +34,27 @@ import Testing
             try make("Downloads/scan0042.pdf", nil, data: Data([0, 1, 2, 3]))
             try make("Desktop/notes.txt", "  some\n\n  jottings  ")
             try make("Downloads/Subfolder/inside.txt", "a folder among the loose files")
+            try sameDay()
         }
         deinit { try? FileManager.default.removeItem(at: root) }
+
+        /// Gives everything lying loose, folders too, the one day: nothing is newer than anything else, and a run
+        /// asks in the order by name. (What is made by a test lies there as of now, each a moment newer than the
+        /// one before. A test about the order by date sets its dates after this.)
+        func sameDay() throws {
+            for inbox in ["Downloads", "Desktop"] {
+                let folder = home.appendingPathComponent(inbox, isDirectory: true)
+                guard let walk = FileManager.default.enumerator(at: folder, includingPropertiesForKeys: nil) else { continue }
+                for case let url as URL in walk {
+                    try FileManager.default.setAttributes([.modificationDate: day], ofItemAtPath: url.path)
+                }
+            }
+        }
+
+        /// Says when something lying loose was last changed: so many seconds after the day everything else has.
+        func change(_ path: String, after seconds: TimeInterval) throws {
+            try FileManager.default.setAttributes([.modificationDate: day.addingTimeInterval(seconds)], ofItemAtPath: home.appendingPathComponent(path).path)
+        }
 
         func survey() -> HomeSurvey { HomeSurvey.make(home: home, reading: .bytes) }
     }
@@ -289,6 +310,7 @@ import Testing
                              (".hidden", "x")] {
             try Data(text.utf8).write(to: trip.appendingPathComponent(name))
         }
+        try home.sameDay()
     }
 
     @Test func aLooseFolderIsListedWithEverythingInIt() throws {
@@ -526,6 +548,7 @@ import Testing
         let bag = home.home.appendingPathComponent("Downloads/Bag")
         try FileManager.default.createDirectory(at: bag, withIntermediateDirectories: true)
         for number in 1...44 { try Data("page \(number)".utf8).write(to: bag.appendingPathComponent("Page \(number).pdf")) }
+        try home.sameDay()
         let survey = home.survey()
         let large = StandIn([], name: "gpt-6.2-sol")
         _ = await FilingAssistant.run(survey: survey, model: large)
@@ -684,6 +707,50 @@ import Testing
         let run = await FilingAssistant.run(survey: survey, model: StandIn([]), only: Set(singles), batchSize: 3,
                                             suggestedBefore: whole(singles.filter { !newFiles.contains($0) }))
         #expect(run.calls[0].files == singles.filter(newFiles.contains) + [singles.first { !newFiles.contains($0) }!])
+    }
+
+    /// The most recently changed is asked about first, so that it is what shows first: a single file by when it
+    /// was last changed, a loose folder by the newest of the folder itself and what is in it. What was never
+    /// suggested before still comes ahead of what was. (The order was by name, the loose folders last.)
+    @Test func theMostRecentlyChangedIsAskedAboutFirst() async throws {
+        let home = try Home()
+        try addTrip(to: home)
+        // Everything of one day so far. Changed since, the newest first: a scan, a picture in the trip's folder,
+        // the notes on the Desktop.
+        try home.change("Downloads/scan0042.pdf", after: 300)
+        try home.change("Downloads/Lisbon trip/Day 2/Tram.jpg", after: 200)
+        try home.change("Desktop/notes.txt", after: 100)
+        let survey = home.survey()
+        let units = FilingAssistant.units(of: survey, only: nil, pieceSize: 2)
+        let byName = units.map { $0.folder ?? $0.asked[0].path }
+        let rest = byName.filter { !["Downloads/scan0042.pdf", "Downloads/Lisbon trip", "Desktop/notes.txt"].contains($0) }
+        let ordered = FilingAssistant.newestFirst(units)
+        // The trip's pieces together and in their order, where the newest thing in the folder puts them; then
+        // what is of the one day, in the order it had.
+        let trip = units.filter { $0.folder == "Downloads/Lisbon trip" }
+        #expect(trip.count == 2)
+        #expect(ordered.map { $0.folder ?? $0.asked[0].path } == ["Downloads/scan0042.pdf", "Downloads/Lisbon trip", "Downloads/Lisbon trip", "Desktop/notes.txt"] + rest)
+        #expect(ordered.filter { $0.folder == "Downloads/Lisbon trip" }.map { $0.asked.map(\.path) } == trip.map { $0.asked.map(\.path) })
+        // Nothing newer than anything else: the order stays.
+        let plain = try Home()
+        let same = FilingAssistant.units(of: plain.survey(), only: nil, pieceSize: 40)
+        #expect(FilingAssistant.newestFirst(same).map { $0.folder ?? $0.asked[0].path } == same.map { $0.folder ?? $0.asked[0].path })
+
+        // A run asks in that order: what its requests ask about, each loose file and loose folder once, in the
+        // order it first comes.
+        func asked(_ run: FilingRun) -> [String] {
+            var once: [String] = []
+            // (Without what lies inside a loose folder: that goes with its folder.)
+            for path in run.calls.flatMap(\.files) where path.split(separator: "/").count == 2 && !once.contains(path) { once.append(path) }
+            return once
+        }
+        let first = await FilingAssistant.run(survey: survey, model: StandIn([]), batchSize: 3)
+        #expect(asked(first) == ["Downloads/scan0042.pdf", "Downloads/Lisbon trip", "Desktop/notes.txt"] + rest)
+        // What was suggested before comes after everything that was not, the newest first on either side.
+        func whole(_ paths: [String]) -> Set<String> { Set(paths.map { home.home.appendingPathComponent($0).standardized.path }) }
+        let before = ["Downloads/scan0042.pdf", "Downloads/Lisbon trip", "Downloads/empty.txt"]
+        let second = await FilingAssistant.run(survey: survey, model: StandIn([]), batchSize: 3, suggestedBefore: whole(before))
+        #expect(asked(second) == ["Desktop/notes.txt"] + rest.filter { $0 != "Downloads/empty.txt" } + before)
     }
 
     @Test func aChosenPlaceGoesOverToWhatARunSuggestsForTheSameItem() async throws {
@@ -887,6 +954,7 @@ import Testing
         let bag = home.home.appendingPathComponent("Downloads/Bag")
         try FileManager.default.createDirectory(at: bag, withIntermediateDirectories: true)
         for number in 1...90 { try Data("page \(number)".utf8).write(to: bag.appendingPathComponent("Page \(number).pdf")) }
+        try home.sameDay()
         return home
     }
 

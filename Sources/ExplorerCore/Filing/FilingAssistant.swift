@@ -283,6 +283,28 @@ public enum FilingAssistant {
         return units
     }
 
+    /// The units with the most recently changed first, so that what the user has had in hand last is asked about
+    /// first and shows first: a single file by when it was last changed, a loose folder by the newest of the
+    /// folder itself and what is in it (a folder unpacked today from an old archive is new; so is an old folder
+    /// with a file changed today). A folder's pieces stay together and in their order; of the same moment, the
+    /// order is kept (by name).
+    static func newestFirst(_ units: [Unit]) -> [Unit] {
+        var order: [String] = []
+        var parts: [String: [Unit]] = [:]
+        var newest: [String: Date] = [:]
+        for unit in units {
+            let key = unit.folder.map { "folder " + $0 } ?? "file " + unit.asked[0].path
+            if parts[key] == nil { order.append(key) }
+            parts[key, default: []].append(unit)
+            newest[key] = max(newest[key] ?? .distantPast, unit.asked.map(\.modified).max() ?? .distantPast)
+        }
+        let ranked = order.enumerated().sorted { a, b in
+            let (x, y) = (newest[a.element] ?? .distantPast, newest[b.element] ?? .distantPast)
+            return x != y ? x > y : a.offset < b.offset
+        }
+        return ranked.flatMap { parts[$0.element] ?? [] }
+    }
+
     /// The units with what was never suggested before first, so that the first request asks about the items the
     /// user has not seen yet, and asks about them first. `suggestedBefore`: whole paths of the loose files and
     /// loose folders that had a proposal before this run. A loose folder goes by the folder itself, and its pieces
@@ -335,7 +357,8 @@ public enum FilingAssistant {
     /// most; what suits the model when nil.
     ///
     /// `suggestedBefore`: whole paths of the loose files and loose folders that had a proposal before this run;
-    /// everything else is asked about first (`newFirst`).
+    /// everything else is asked about first (`newFirst`). Within that, the most recently changed is asked about
+    /// first (`newestFirst`): the page fills in the order the suggestions come.
     ///
     /// `deliver` is given what the run has for the user as it comes: after every request, and while a request is
     /// being answered where the model writes its answer from the start (no oftener than every `deliverEvery`
@@ -356,7 +379,8 @@ public enum FilingAssistant {
         // How many items a request holds: the model's size, until a large request fails.
         var size = batchSize ?? requestSize(for: model.name)
         var fellBackFrom: Int?
-        let units = newFirst(units(of: survey, only: only, pieceSize: pieceSize ?? size), suggestedBefore: suggestedBefore, home: survey.home)
+        // What was never suggested before first, and of those (and of the rest) the most recently changed first.
+        let units = newFirst(newestFirst(units(of: survey, only: only, pieceSize: pieceSize ?? size)), suggestedBefore: suggestedBefore, home: survey.home)
         let folderAnswers = units.contains { $0.folder != nil }
         // Read while it is written only where that shows anything, and where someone is shown it.
         let asItComes = deliver != nil && takesLargeRequests(model.name)
