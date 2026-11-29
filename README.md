@@ -97,10 +97,10 @@ The model, the index and the transcripts are kept in `~/Library/Application Supp
 
 Filing is in the sidebar. **Suggest Places** asks a language model where the loose files and folders in
 Downloads and on your Desktop belong among the folders you already have. Its suggestions wait under
-**To Review**, grouped by folder: untick what you disagree with, give a group another folder or send it to
-the Trash, then file the rest in one step. Nothing moves before that. A suggestion you unticked is not made
-again, and nothing is ever suggested into a git repository. **History** lists every change, and Put Back
-returns any of them to where it was.
+**To Review**, grouped by folder and about twenty at a time: untick what you disagree with, give a group
+another folder, send a file to the Trash with the button at the end of its row, then file the rest in one
+step. Nothing moves before that. A suggestion you unticked is not made again, and nothing is ever suggested
+into a git repository. **History** lists every change, and Put Back returns any of them to where it was.
 
 Asking a model costs a little each time. The first time, you choose one of two ways to pay:
 
