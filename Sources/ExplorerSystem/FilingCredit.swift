@@ -187,7 +187,7 @@ public struct CreditFiling: FilingModel {
     public enum Failure: Error, CustomStringConvertible, Equatable {
         case usedUp
 
-        public var description: String { "Your credit is used up; add more with Suggest Places…" }
+        public var description: String { "Your credit is used up; add more with ⋯ > Payment and Model…" }
     }
 
     let asking: any FilingModel

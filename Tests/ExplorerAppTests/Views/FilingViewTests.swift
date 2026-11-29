@@ -718,8 +718,9 @@ extension UITests {
             #expect(!page.optionsButton.isHidden)
             page.showOptions(page.optionsButton)
             let menu = try #require(world.windows.poppedMenus.last)
-            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["This month: nothing spent", "Suggest Automatically for New Files",
-                                                                              "Limit for Automatic Suggestions", "Show Filing Runs"])
+            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["This month: nothing spent", "Payment and Model…",
+                                                                              "Suggest Automatically for New Files", "Limit for Automatic Suggestions",
+                                                                              "Show Filing Runs"])
             let limits = try #require(menu.items.compactMap(\.submenu).first)
             #expect(limits.items.map(\.title) == ["$2 a Month", "$5 a Month", "$10 a Month", "$20 a Month", "$50 a Month", "No Limit"])
             #expect(limits.items.map(\.state) == [.off, .off, .on, .off, .off, .off])

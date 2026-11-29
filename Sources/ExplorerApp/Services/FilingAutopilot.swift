@@ -214,7 +214,7 @@ import Foundation
     }
 
     /// What the Filing page says while the key is kept and the Keychain will not give it without asking.
-    static let waitingForTheKey = "Automatic suggestions are waiting: press Suggest Places… once to let Explorer read its key."
+    static let waitingForTheKey = "Automatic suggestions are waiting: press Suggest Places once to let Explorer read its key."
 
     /// Something for the Filing page to say (nil: nothing), shown at once where a page is open.
     private func say(_ note: String?) {

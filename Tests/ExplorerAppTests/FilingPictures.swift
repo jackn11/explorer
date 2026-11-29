@@ -91,9 +91,9 @@ extension UITests {
             let page = try #require(controller.content as? FilingViewController)
             await page.loading?.value
 
-            func take(_ name: String) async throws {
+            func take(_ name: String, settling: Double = 2) async throws {
                 window.drawAsFocusedWindow()
-                await HiddenWindows.settle(2)
+                await HiddenWindows.settle(settling)
                 func overlay(_ view: NSView) {
                     (view as? NSScrollView)?.scrollerStyle = .overlay
                     view.subviews.forEach(overlay)
@@ -200,6 +200,11 @@ extension UITests {
                 sheet.providerControl.selectedSegment = 0
                 sheet.somethingChanged(nil)
             }
+            // Payment and Model… in the options menu: the same sheet for someone set up, which keeps what is chosen.
+            let onCredit = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_picture", creditKey: "sk-picture", offer: offer)
+            try await picture("filing-4-sheet-options-credit", FilingAskSheet(setup: onCredit, credit: desk(paid), looseCount: 0, purpose: .options))
+            let ownKey = FilingSetup.inMemory(key: "sk-picture", choice: FilingChoice(provider: .ownKey), offer: offer)
+            try await picture("filing-4-sheet-options-own-key", FilingAskSheet(setup: ownKey, credit: desk(nil), looseCount: 0, purpose: .options))
 
             // New loose files and folders, then the page while it asks, and after: a folder that goes whole to a
             // new place with one file in it that belongs elsewhere, a folder whose contents join a kept one, an
@@ -213,10 +218,24 @@ extension UITests {
                 try fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
                 try text.write(to: url, atomically: true, encoding: .utf8)
             }
-            page.startSuggesting()
-            await HiddenWindows.settle(1)
-            try await take("filing-5-asking")
+            // Suggest Places pressed with a key set up: no sheet, the run starts at once. Its first seconds, in a
+            // window of 1000 points and in a narrow one; the stand-in takes twelve seconds here, so that the run is
+            // still under way in every picture of it.
+            model.delay = .seconds(12)
+            window.setContentSize(NSSize(width: 1000, height: 670))
+            // Pressed where the button is, on To Review; the banner of the filing above is still up until then.
+            page.setMode(.review)
+            page.render()
+            try await take("filing-5-before-the-press", settling: 0.5)
+            page.suggestClicked(nil)
+            try await take("filing-5a-asking-at-once", settling: 0.3)
+            try await take("filing-5b-asking-two-seconds-in", settling: 1)
+            window.setContentSize(NSSize(width: 590, height: 670))
+            try await take("filing-5c-asking-narrow", settling: 1)
+            window.setContentSize(NSSize(width: 1100, height: 670))
+            try await take("filing-5-asking", settling: 1)
             await page.suggesting?.value
+            model.delay = .seconds(2)
             try await take("filing-6-suggested")
 
             // Filed: the folders went too, and the banner says what was done.
@@ -230,6 +249,8 @@ extension UITests {
     /// it is asked about stays where it is, and what is inside a folder goes with the folder.
     nonisolated final class PictureModel: FilingModel, @unchecked Sendable {
         let name = "gpt-6.2-sol"
+        /// How long it takes to answer.
+        var delay: Duration = .seconds(2)
         let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
         static let known: [String: (action: String, to: String, reason: String)] = [
             "Downloads/Electricity bill October.pdf": ("move", "Documents/Bills", "A household bill, like the others"),
@@ -242,7 +263,7 @@ extension UITests {
         ]
 
         func answer(_ request: String, schema: Data) async throws -> FilingReply {
-            try await Task.sleep(for: .seconds(2))
+            try await Task.sleep(for: delay)
             let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
             let files = asked.compactMap { path -> [String: String]? in
                 if let known = Self.known[path] { return ["file": path, "action": known.action, "to": known.to, "reason": known.reason] }

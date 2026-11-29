@@ -2,15 +2,17 @@ import AppKit
 import ExplorerCore
 import ExplorerSystem
 
-/// Suggest Places: the filing assistant asked from the Filing page. A sheet (`FilingAskSheet`) says what is sent
-/// and to whom, and takes how the asking is paid for; the run reads the home off the main thread and asks about the loose
-/// files 40 at a time, with its progress and Stop on the page; its suggestions join To Review, and the run is
-/// kept whole (what was sent and what came back), which the banner's Show Record opens.
+/// Suggest Places: the filing assistant asked from the Filing page. Pressed with a way of paying set up, it asks at
+/// once; only while none is (the first time, or when the Keychain refused the key) a sheet (`FilingAskSheet`) comes
+/// first, saying what is sent and to whom and taking how the asking is paid for. The same sheet is the options
+/// menu's Payment and Model…, for changing that later. The run reads the home off the main thread and asks about the
+/// loose files a batch at a time, with its progress and Stop on the page; its suggestions join To Review, and the
+/// run is kept whole (what was sent and what came back), which the banner's Show Record opens.
 ///
 /// The run is the app's (`FilingRunner`), not the page's: this page starts it, shows it while it is under way
 /// (also one that another page started) and says what it brought. Nothing of the run depends on the page lasting.
 extension FilingViewController {
-    @objc func suggestClicked(_ sender: Any?) { askFirst(about: []) }
+    @objc func suggestClicked(_ sender: Any?) { suggestPlaces(about: []) }
 
     /// Files dropped on the page: where each belongs is asked at once (after the sheet, when nothing is set up yet).
     func suggest(for dropped: [URL]) {
@@ -23,21 +25,43 @@ extension FilingViewController {
             showBannerMessage("Only files and folders can be dropped here.")
             return
         }
-        guard let asking = services.filing?.asking, !asking.runner.isRunning else { return }
-        // The person asked for this: a key they refused the Keychain's dialog for may be asked about once more.
-        asking.setup.askAgain()
-        if asking.setup.service() == nil {
-            askFirst(about: files)
-        } else {
-            startSuggesting(about: files)
-        }
+        suggestPlaces(about: files)
     }
 
-    /// The sheet, then a run: about `files` when some were dropped, else about the loose files.
-    func askFirst(about files: [URL]) {
-        guard let asking = services.filing?.asking, !asking.runner.isRunning, let window = view.window else { return }
-        // What is loose: the files, and the folders too (each asked about with what is in it).
-        let loose = files.isEmpty ? FilingAutopilot.looseItems(home: asking.home) : []
+    /// What a press of Suggest Places and a drop on the page both do: ask about `files` (dropped) or, with none,
+    /// about the loose files, at once where a way of paying is set up. The sheet comes first only where it is not.
+    func suggestPlaces(about files: [URL]) {
+        guard let asking = services.filing?.asking, !asking.runner.isRunning else { return }
+        // The person asked for this, so the Keychain may ask them now: a key they refused its dialog for is asked
+        // about once more, and a key an earlier copy of Explorer kept is read here (the suggestions Explorer makes
+        // by itself never read it that way). Done before anything else, so that a press with nothing loose is
+        // still enough for them.
+        asking.setup.askAgain()
+        guard asking.setup.service() != nil else {
+            showSheet(.run, about: files)
+            return
+        }
+        if files.isEmpty, FilingAutopilot.looseItems(home: asking.home).isEmpty {
+            showBannerMessage("No loose files in Downloads or on the Desktop.")
+            return
+        }
+        startSuggesting(about: files)
+    }
+
+    /// The options menu's Payment and Model…: the sheet, to change how suggestions are paid for and which model
+    /// makes them. It keeps what is chosen and asks nothing.
+    @objc func showPaymentAndModel(_ sender: Any?) {
+        showSheet(.options, about: [])
+    }
+
+    /// The sheet: before a run (then a run about `files` when some were dropped, else about the loose files), or
+    /// for its options.
+    func showSheet(_ purpose: FilingAskSheet.Purpose, about files: [URL]) {
+        guard let asking = services.filing?.asking, let window = view.window, window.attachedSheet == nil else { return }
+        if purpose == .run, asking.runner.isRunning { return }
+        // What is loose: the files, and the folders too (each asked about with what is in it). Opened for its
+        // options, the sheet is about no files.
+        let loose = files.isEmpty && purpose == .run ? FilingAutopilot.looseItems(home: asking.home) : []
         let folders = loose.filter { Self.isFolder(HomeSurvey.url(of: $0.path, home: asking.home)) }.count
         let count = files.isEmpty ? loose.count : files.count
         var subject: String? = files.isEmpty ? nil : (files.count == 1 ? "1 dropped item." : "\(files.count) dropped items.")
@@ -47,7 +71,7 @@ extension FilingViewController {
                 + "\(folders) loose folder\(folders == 1 ? "" : "s") in Downloads and on the Desktop."
         }
         let workspace = services.workspace
-        let sheet = FilingAskSheet(setup: asking.setup, credit: asking.credit, looseCount: count, subject: subject,
+        let sheet = FilingAskSheet(setup: asking.setup, credit: asking.credit, looseCount: count, subject: subject, purpose: purpose,
                                    openPage: { workspace.open([$0], withApplicationAt: nil) })
         sheet.onDone = { [weak self, weak window, weak sheet] answer in
             if let sheetWindow = sheet?.view.window, let window { window.endSheet(sheetWindow) }
@@ -56,7 +80,9 @@ extension FilingViewController {
                 self.showBannerMessage("The key could not be kept in your Keychain.")
                 return
             }
-            self.startSuggesting(about: files)
+            // What is set up decides the button's title.
+            self.render()
+            if purpose == .run { self.startSuggesting(about: files) }
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
         // Swift owns it: AppKit must not release it a second time when it closes.
@@ -80,7 +106,8 @@ extension FilingViewController {
             showBannerMessage("Explorer is already asking about new files; their suggestions will show here.")
             return
         }
-        bannerLabel.stringValue = ""
+        // What the banner said before (the last filing and its Undo, the last run) goes with it.
+        showBannerMessage("")
         runChanged()
     }
 
@@ -164,6 +191,9 @@ extension FilingViewController {
         header.isEnabled = false
         menu.addItem(header)
         menu.addItem(.separator())
+        let payment = NSMenuItem(title: FilingAskSheet.optionsItem, action: #selector(showPaymentAndModel(_:)), keyEquivalent: "")
+        payment.target = self
+        menu.addItem(payment)
         let automatic = NSMenuItem(title: "Suggest Automatically for New Files", action: #selector(toggleAutomatic(_:)), keyEquivalent: "")
         automatic.target = self
         automatic.state = asking.setup.automatic() ? .on : .off

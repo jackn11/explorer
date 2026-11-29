@@ -75,8 +75,9 @@ extension UITests {
             }
         }
 
-        private func makeSheet(_ setup: FilingSetup, credit: Credit? = nil, looseCount: Int = 3, opened: @escaping (URL) -> Void = { _ in }) async -> FilingAskSheet {
-            let sheet = FilingAskSheet(setup: setup, credit: credit?.desk, looseCount: looseCount, pollEvery: .milliseconds(20),
+        private func makeSheet(_ setup: FilingSetup, credit: Credit? = nil, looseCount: Int = 3, purpose: FilingAskSheet.Purpose = .run,
+                               opened: @escaping (URL) -> Void = { _ in }) async -> FilingAskSheet {
+            let sheet = FilingAskSheet(setup: setup, credit: credit?.desk, looseCount: looseCount, purpose: purpose, pollEvery: .milliseconds(20),
                                        notifications: NotificationCenter(), openPage: opened)
             sheet.loadViewIfNeeded()
             await sheet.creditWork?.value
@@ -630,6 +631,63 @@ extension UITests {
                                                      price: FilingPrice(input: 3.0, cached: 0.10 * 1.5, output: 15.0), onCredit: true)])
             // 20,000 tokens in and 2,000 out at one and a half times the listed price: 6 + 3 cents.
             #expect(page.bannerLabel.stringValue.contains("openai/gpt-6.2-sol") && page.bannerLabel.stringValue.contains("$0.09"))
+        }
+
+        // MARK: Opened for its options
+
+        @Test func openedForItsOptionsTheSheetKeepsAChoiceWithNothingLoose() async throws {
+            let sheet = await makeSheet(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey)), looseCount: 0, purpose: .options)
+            #expect(sheet.suggestButton.title == "Done" && sheet.suggestButton.isEnabled && !sheet.canSuggest)
+            // Its title, and who sees what is sent; nothing about loose files, since nothing is asked.
+            let words = sheet.view.subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
+            #expect(words.contains("Payment and Model") && words.contains("OpenAI sees your folder names and each file’s first words."))
+            #expect(!words.contains { $0.localizedCaseInsensitiveContains("loose") })
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.ownModelPopup.selectItem(at: 1)
+            sheet.somethingChanged(nil)
+            sheet.confirm(nil)
+            #expect(answer == FilingAskSheet.Answer(choice: FilingChoice(provider: .ownKey, server: "https://api.openai.com/v1", model: "gpt-6-luna"),
+                                                    key: nil, automatic: false))
+            // With nothing that could pay chosen, Done waits; Cancel is the way out.
+            let none = await makeSheet(.inMemory(choice: FilingChoice(provider: .ownKey)), looseCount: 0, purpose: .options)
+            #expect(!none.suggestButton.isEnabled)
+            var cancelled: FilingAskSheet.Answer? = FilingAskSheet.Answer(choice: FilingChoice(), key: nil, automatic: true)
+            none.onDone = { cancelled = $0 }
+            none.cancel(nil)
+            #expect(cancelled == nil)
+        }
+
+        @Test func openedForItsOptionsTheSheetStaysOnTheKeyThatIsSetUpWhileCreditIsOnOffer() async throws {
+            let credit = Credit()
+            let setup = FilingSetup.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey), offer: Self.offer)
+            let sheet = await makeSheet(setup, credit: credit, looseCount: 0, purpose: .options)
+            #expect(sheet.creditState == .known && sheet.provider == .ownKey && sheet.suggestButton.isEnabled)
+            // Later looks move nothing either.
+            await sheet.loadCredit()
+            #expect(sheet.provider == .ownKey && sheet.providerControl.selectedSegment == 1)
+        }
+
+        @Test func openedForItsOptionsWithCreditUsedUpMoreCanBeBoughtWithNothingLoose() async throws {
+            let credit = Credit()
+            credit.account = Credit.holding(left: 0, bought: 500)
+            var opened: [URL] = []
+            let setup = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit",
+                                             offer: Self.offer)
+            let sheet = await makeSheet(setup, credit: credit, looseCount: 0, purpose: .options) { opened.append($0) }
+            #expect(sheet.provider == .credit && sheet.creditValue.stringValue == "$0 left" && !sheet.suggestButton.isEnabled)
+            let five = try #require(sheet.creditButtons.arrangedSubviews.compactMap { $0 as? NSButton }.first)
+            #expect(five.title == "Add $5" && five.isEnabled)
+            sheet.addCredit(five)
+            await sheet.buying?.value
+            #expect(credit.bought == [500] && opened.map(\.absoluteString) == ["https://pay.example/c/500"])
+            credit.account = Credit.holding(left: 500, bought: 1000)
+            await sheet.looking?.value
+            #expect(sheet.creditValue.stringValue == "$5 left" && sheet.suggestButton.isEnabled)
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.confirm(nil)
+            #expect(answer?.choice.provider == .credit)
         }
 
         nonisolated final class Asked: @unchecked Sendable {

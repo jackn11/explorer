@@ -14,7 +14,26 @@ import ExplorerSystem
 /// otherwise a key of one's own. Once the credit service has answered, the sheet follows it, unless the user has
 /// changed something in the sheet by then: to credit where credit is wanted and on offer, to a key of one's own
 /// where the service sells nothing yet or cannot be reached and no credit was bought before.
+///
+/// Opened before a run only while no way of paying is set up; once one is, Suggest Places asks at once, and the
+/// sheet is opened from the Filing page's options menu instead (`Purpose.options`), where its default button
+/// keeps what is chosen and starts nothing.
 final class FilingAskSheet: NSViewController {
+    /// What the sheet is opened for.
+    nonisolated enum Purpose: Equatable {
+        /// Before a run: its default button starts the run.
+        case run
+        /// From the options menu: its default button keeps what is chosen; nothing is asked, and nothing needs
+        /// to be loose.
+        case options
+    }
+
+    /// The options menu's item that opens the sheet, and the sheet's title then.
+    static let optionsItem = "Payment and Model…"
+    static let optionsTitle = "Payment and Model"
+    /// The default button's title when the sheet is opened for its options.
+    static let optionsDone = "Done"
+
     nonisolated struct Answer: Equatable {
         var choice: FilingChoice
         /// A key typed now, for the user's own server; nil to keep the one in the Keychain.
@@ -90,6 +109,7 @@ final class FilingAskSheet: NSViewController {
     let hasOwnKey: Bool
     let hasCreditKey: Bool
     let looseCount: Int
+    let purpose: Purpose
     let automatic: Bool
     /// What the run is about, when not the loose files ("1 dropped item.").
     let subject: String?
@@ -130,6 +150,7 @@ final class FilingAskSheet: NSViewController {
     let automaticBox = NSButton(checkboxWithTitle: "Suggest automatically for new files", target: nil, action: nil)
     let sentLabel = NSTextField(labelWithString: "")
     let statusLabel = NSTextField(labelWithString: "")
+    /// The default button: Suggest Places before a run, Done when the sheet is opened for its options.
     let suggestButton = NSButton(title: "Suggest Places", target: nil, action: nil)
     let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private var grid = NSGridView()
@@ -145,8 +166,9 @@ final class FilingAskSheet: NSViewController {
 
     static let anotherModel = "Another model…"
 
-    init(setup: FilingSetup, credit: FilingCreditDesk?, looseCount: Int, subject: String? = nil, pollEvery: Duration = .seconds(3),
-         notifications: NotificationCenter = .default, openPage: @escaping (URL) -> Void = { _ in }) {
+    init(setup: FilingSetup, credit: FilingCreditDesk?, looseCount: Int, subject: String? = nil, purpose: Purpose = .run,
+         pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default, openPage: @escaping (URL) -> Void = { _ in }) {
+        self.purpose = purpose
         self.credit = credit
         self.notifications = notifications
         self.openPage = openPage
@@ -228,8 +250,11 @@ final class FilingAskSheet: NSViewController {
     }
 
     /// Whether a run can start with what the sheet holds now.
-    var canSuggest: Bool {
-        guard looseCount > 0 else { return false }
+    var canSuggest: Bool { looseCount > 0 && canPay }
+
+    /// Whether the way of paying chosen in the sheet now could pay for a run: what the default button needs when
+    /// the sheet is opened for its options, where nothing has to be loose.
+    var canPay: Bool {
         switch provider {
         case .credit:
             if let account { return account.key != nil && account.leftCents > 0 && !account.disabled }
@@ -274,10 +299,12 @@ final class FilingAskSheet: NSViewController {
 
     override func loadView() {
         let root = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 320))
-        let title = NSTextField(labelWithString: "Suggest places for your loose files")
+        let title = NSTextField(labelWithString: purpose == .options ? Self.optionsTitle : "Suggest places for your loose files")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
+        // What a run would be about; opened for its options, the sheet is about no files.
         let body = NSTextField(wrappingLabelWithString: subject
             ?? "\(looseCount == 1 ? "1 loose file" : "\(looseCount) loose files") in Downloads and on the Desktop.")
+        if purpose == .options { suggestButton.title = Self.optionsDone }
         sentLabel.toolTip = "Every request and answer is kept in Filing Runs."
         for label in [sentLabel, statusLabel] {
             label.textColor = .secondaryLabelColor
@@ -345,27 +372,33 @@ final class FilingAskSheet: NSViewController {
         cancelButton.keyEquivalent = "\u{1b}"
         cancelButton.target = self
         cancelButton.action = #selector(cancel(_:))
-        for view in [title, body, sentLabel, grid, statusLabel, suggestButton, cancelButton] as [NSView] {
+        let showsBody = purpose == .run
+        for view in [title, body, sentLabel, grid, statusLabel, suggestButton, cancelButton] as [NSView] where view !== body || showsBody {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
+        if showsBody {
+            NSLayoutConstraint.activate([
+                body.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
+                body.leadingAnchor.constraint(equalTo: title.leadingAnchor),
+                body.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
+            ])
+        }
+        let right = root.trailingAnchor
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            body.topAnchor.constraint(equalTo: title.bottomAnchor, constant: 10),
-            body.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            body.trailingAnchor.constraint(equalTo: root.trailingAnchor, constant: -20),
-            sentLabel.topAnchor.constraint(equalTo: body.bottomAnchor, constant: 8),
+            sentLabel.topAnchor.constraint(equalTo: showsBody ? body.bottomAnchor : title.bottomAnchor, constant: showsBody ? 8 : 10),
             sentLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            sentLabel.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            sentLabel.trailingAnchor.constraint(equalTo: right, constant: -20),
             grid.topAnchor.constraint(equalTo: sentLabel.bottomAnchor, constant: 16),
             grid.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            grid.trailingAnchor.constraint(lessThanOrEqualTo: body.trailingAnchor),
+            grid.trailingAnchor.constraint(lessThanOrEqualTo: right, constant: -20),
             statusLabel.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 10),
             statusLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            statusLabel.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            statusLabel.trailingAnchor.constraint(equalTo: right, constant: -20),
             suggestButton.topAnchor.constraint(equalTo: statusLabel.bottomAnchor, constant: 12),
-            suggestButton.trailingAnchor.constraint(equalTo: body.trailingAnchor),
+            suggestButton.trailingAnchor.constraint(equalTo: right, constant: -20),
             suggestButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             cancelButton.centerYAnchor.constraint(equalTo: suggestButton.centerYAnchor),
             cancelButton.trailingAnchor.constraint(equalTo: suggestButton.leadingAnchor, constant: -10),
@@ -456,7 +489,7 @@ final class FilingAskSheet: NSViewController {
         for case let button as NSButton in creditButtons.arrangedSubviews { button.isEnabled = buying == nil }
         sentLabel.stringValue = sentText
         statusLabel.stringValue = paying == .credit ? status : ""
-        suggestButton.isEnabled = canSuggest
+        suggestButton.isEnabled = purpose == .run ? canSuggest : canPay
     }
 
     // MARK: Credit
@@ -490,8 +523,9 @@ final class FilingAskSheet: NSViewController {
 
     /// The key that is set up, when it is kept and the Keychain gives it only after asking the person, is asked
     /// for now, once, while they are here: allowed, it is this copy's own from then on (`FilingSecrets`), and
-    /// the suggestions Explorer starts by itself can use it again. So pressing Suggest Places… is enough, with
-    /// no loose file to ask about either. Where the key can be had quietly, or none is kept, nothing is asked.
+    /// the suggestions Explorer starts by itself can use it again. So opening the sheet is enough, with no loose
+    /// file to ask about either (as is a press of Suggest Places where it asks at once). Where the key can be had
+    /// quietly, or none is kept, nothing is asked.
     func askForWaitingKey() {
         guard !keyAskedFor else { return }
         keyAskedFor = true

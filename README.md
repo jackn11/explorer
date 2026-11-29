@@ -95,12 +95,12 @@ The model, the index and the transcripts are kept in `~/Library/Application Supp
 
 ### Filing
 
-Filing is in the sidebar. **Suggest Places…** asks a language model where the loose files and folders in
+Filing is in the sidebar. **Suggest Places** asks a language model where the loose files and folders in
 Downloads and on your Desktop belong among the folders you already have. Its suggestions wait under
 **To Review**, grouped by folder: untick what you disagree with, then file the rest in one step. Nothing
 moves before that. **History** lists every change, and Put Back returns any of them to where it was.
 
-Asking a model costs a little each time, and there are two ways to pay:
+Asking a model costs a little each time. The first time, you choose one of two ways to pay:
 
 - **Explorer Credit:** buy $5, $10 or $20 in the app, by card. Requests use it at 1.5 times what the
   model's provider charges.
@@ -109,7 +109,8 @@ Asking a model costs a little each time, and there are two ways to pay:
   those two have been tried.
 
 Once it is set up, Explorer also suggests places for new files by itself, about ten minutes after they
-arrive, and stops at $10 a month. The round button beside Suggest Places… turns that off or changes the limit.
+arrive, and stops at $10 a month. The round button beside Suggest Places changes how you pay, turns that
+off or changes the limit.
 
 [Privacy details](#privacy-details) lists what is sent to the model.
 
@@ -138,7 +139,7 @@ Explorer sends nothing about your files anywhere unless you set up Filing. Where
   date, where it was downloaded from and its first 300 characters (read on your Mac, including text in
   PDFs and pictures). With your own key this goes to the service you chose; with credit, to OpenRouter and
   whoever runs the model. It keeps a copy of each request on your Mac for 30 days.
-- **Explorer Credit:** the Suggest Places… sheet asks Explorer's credit site what it sells and, once you
+- **Explorer Credit:** when you choose how to pay, Explorer asks its credit site what it sells and, once you
   have bought, how much credit is left. Card payments are handled by Stripe. The site keeps a record of
   payments and of the key it gives your copy of Explorer; it never sees your files.
 

@@ -29,6 +29,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         static let noHistory = "No changes yet."
         static let nothingFound = "Nothing matches."
         static let declineNote = "Unticked suggestions are not made again."
+        static let suggest = "Suggest Places"
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -293,7 +294,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         optionsButton.isBordered = false
         optionsButton.target = self
         optionsButton.action = #selector(showOptions(_:))
-        optionsButton.toolTip = "What suggestions have cost this month, and the limit for automatic ones"
+        optionsButton.toolTip = "How suggestions are paid for, what they have cost this month, and the limit for automatic ones"
         optionsButton.setAccessibilityLabel("Suggest Places options")
         progressBar.style = .bar
         progressBar.controlSize = .small
@@ -669,6 +670,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         setInRow(optionsButton, canAsk && mode == .review)
         let running = runner?.isRunning == true
         suggestButton.isEnabled = !running
+        // The dots say that a sheet comes first, as it does until a way of paying is set up (told without a
+        // Keychain read).
+        if let setup = services.filing?.asking?.setup {
+            let title = setup.isSetUp ? Self.Wording.suggest : Self.Wording.suggest + "…"
+            if suggestButton.title != title { suggestButton.title = title }
+        }
         progressBar.isHidden = !running
         stopButton.isHidden = !running
         progressRoom?.isActive = running
@@ -712,7 +719,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         } else if !searchField.stringValue.isEmpty {
             messageLabel.stringValue = Wording.nothingFound
         } else {
-            messageLabel.stringValue = mode == .review ? (canAsk ? Wording.nothingToReviewAsk : Wording.nothingToReview) : Wording.noHistory
+            // While it is asking already, the page does not point at Suggest Places.
+            messageLabel.stringValue = mode == .review ? (canAsk && !running ? Wording.nothingToReviewAsk : Wording.nothingToReview) : Wording.noHistory
         }
         renderBanner()
         renderFoot()
