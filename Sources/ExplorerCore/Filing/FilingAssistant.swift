@@ -61,6 +61,26 @@ public protocol FilingFailureForGood: Error {
     var isForGood: Bool { get }
 }
 
+/// An error from asking after which the request was paid for all the same: the server answered, and what it
+/// answered could not be used (cut off at the model's own limit, no list of files in it). `used`: what the server
+/// said the request used.
+public protocol FilingFailurePaid: Error {
+    var used: FilingUsed? { get }
+}
+
+/// What a request used, as the server counted it.
+public struct FilingUsed: Codable, Sendable, Equatable {
+    public var inputTokens: Int
+    public var cachedTokens: Int
+    public var outputTokens: Int
+
+    public init(inputTokens: Int, cachedTokens: Int, outputTokens: Int) {
+        self.inputTokens = inputTokens
+        self.cachedTokens = cachedTokens
+        self.outputTokens = outputTokens
+    }
+}
+
 /// One request of a run, kept whole so that anyone can read what was sent and what came back.
 public struct FilingCall: Codable, Sendable, Equatable {
     public var files: [String]
@@ -75,6 +95,9 @@ public struct FilingCall: Codable, Sendable, Equatable {
     /// or a piece of one, by an answer for it or for something in it (one answer for a folder goes for everything
     /// in it), except the last one anything was answered for, where the answer broke off.
     public var answeredOfPartial: [String]? = nil
+
+    /// For a request the server answered with something that could not be used: what it used, which was paid for.
+    public var used: FilingUsed? = nil
 
     /// The files this request answered for: all of them when it was replied to, and what the part that came
     /// answered for when it was not.
@@ -460,6 +483,8 @@ public enum FilingAssistant {
                 // What had come of an answer that never became a reply is kept with the record: its whole
                 // answers count.
                 if reader.count > 0 { call.partial = reader.text }
+                // An answer that came and could not be used was paid for: what it used is kept.
+                call.used = (error as? any FilingFailurePaid)?.used
             }
             call.seconds = Date().timeIntervalSince(clock)
             calls.append(call)
@@ -528,6 +553,19 @@ public enum FilingAssistant {
                         remainders.insert(index + 1)
                         askedAgain = true
                     }
+                } else if !stopped, wanted == nil, call.reply == nil, call.partial != nil, !lastFailureIsForGood, !left.isEmpty,
+                          call.files.count > Self.batchSize {
+                    // What was asked about again broke off as well: this server cuts its answers short, and a request
+                    // has to be small enough for its whole answer. What is still unanswered, and everything after
+                    // it, is asked about in requests of the usual size, which the run then keeps to. (It was left
+                    // unasked: two requests, each answered for as much as fits one answer, and no third.)
+                    if fellBackFrom == nil { fellBackFrom = call.files.count }
+                    size = Self.batchSize
+                    counted = batch.indices.filter { !left.contains($0) }.map { batch[$0] }
+                    let rest = left.sorted().map { batch[$0] } + Array(queue[(index + 1)...].joined())
+                    queue = Array(queue[...index]) + batches(of: smaller(rest), batchSize: size)
+                    remainders = remainders.filter { $0 <= index }
+                    askedAgain = true
                 }
                 requests += 1
                 index += 1
@@ -600,9 +638,15 @@ public enum FilingAssistant {
             // the answer cut off) was paid for all the same: all that was sent, and what had been written. What
             // it used never came, so it is told from the lengths. (Left out, a stopped run cost "$0" and the
             // month's limit never saw it.)
-            let estimated = calls.filter { $0.reply == nil }.reduce(0.0) { sum, call in
+            let estimated = calls.filter { $0.reply == nil && $0.used == nil }.reduce(0.0) { sum, call in
                 guard let partial = call.partial else { return sum }
                 return sum + (Double(Self.tokens(in: call.request)) * price.input + Double(Self.tokens(in: partial)) * price.output) / 1_000_000
+            }
+            // A request the server did answer, with something that could not be used (cut off at the model's
+            // limit): paid for like any other, and the server said what it used. (It cost "$0" in the record.)
+            cost += calls.filter { $0.reply == nil }.compactMap(\.used).reduce(0.0) { sum, used in
+                let fresh = Double(used.inputTokens - used.cachedTokens)
+                return sum + (fresh * price.input + Double(used.cachedTokens) * price.cached + Double(used.outputTokens) * price.output) / 1_000_000
             }
             if estimated > 0 {
                 cost += estimated

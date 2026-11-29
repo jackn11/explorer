@@ -84,7 +84,7 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         // The requests that were paid for: the answered ones, and those that ended with no reply after part of
         // their answer had come (stopped, the connection lost). A run of only such requests was not written
         // down at all, and the month's limit never saw it.
-        let paid = run.calls.filter { $0.reply != nil || $0.partial != nil }
+        let paid = run.calls.filter { $0.reply != nil || $0.partial != nil || $0.used != nil }
         let requests = paid.count
         guard requests > 0 else { return }
         // What was asked about is what those requests asked about. A run that was stopped, or whose later

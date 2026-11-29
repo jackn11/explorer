@@ -1047,6 +1047,80 @@ import Testing
         #expect(await store.pending().contains { $0.id == old.id } == false)
     }
 
+    /// Answers with something that cannot be used, as a server does that cut the answer off: an error that says
+    /// what the request used.
+    nonisolated final class CutOff: FilingModel, @unchecked Sendable {
+        struct Unusable: FilingFailurePaid, CustomStringConvertible {
+            let used: FilingUsed?
+            var description: String { "The answer could not be read: it was cut off" }
+        }
+        let name = "some/short-model"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            throw Unusable(used: FilingUsed(inputTokens: 3_000, cachedTokens: 1_000, outputTokens: 500))
+        }
+    }
+
+    /// A request the server answered with something that could not be used was paid for: the run's cost counts
+    /// what the server said it used, exactly, not as an estimate. (It cost nothing in the record, and the month's
+    /// limit never saw it.)
+    @Test func aRequestAnsweredWithSomethingUnusableIsCountedAtWhatItUsed() async throws {
+        let home = try Home()
+        let run = await FilingAssistant.run(survey: home.survey(), model: CutOff(), deliver: { _ in })
+        #expect(run.failedCalls == run.calls.count && run.calls.allSatisfy { $0.reply == nil && $0.partial == nil && $0.used != nil })
+        let each = (2_000 * 2.0 + 1_000 * 0.1 + 500 * 10.0) / 1_000_000
+        #expect(abs((run.cost ?? 0) - each * Double(run.calls.count)) < 0.0000001 && run.estimatedPart == nil)
+    }
+
+    /// A server that cuts every answer off after `most` items: a request for more ends in an error with that many
+    /// answered, one for no more is answered whole.
+    nonisolated final class ShortAnswers: FilingModel, @unchecked Sendable {
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let most: Int
+        private let lock = NSLock()
+        private var requests: [[String]] = []
+        init(most: Int) { self.most = most }
+        var asked: [[String]] { lock.withLock { requests } }
+
+        private func note(_ request: String) -> [String] {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            lock.withLock { requests.append(names) }
+            return names
+        }
+        private func reply(_ names: [String]) -> FilingReply {
+            FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply { reply(note(request)) }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let names = note(request)
+            return AsyncThrowingStream { continuation in
+                if names.count > self.most {
+                    let written = StandIn.text(of: names.prefix(self.most).map { FilingAssistantTests.answer($0, "leave") })
+                    continuation.yield(.text(String(written.dropLast(2))))
+                    continuation.finish(throwing: URLError(.networkConnectionLost))
+                } else {
+                    continuation.yield(.reply(self.reply(names)))
+                    continuation.finish()
+                }
+            }
+        }
+    }
+
+    /// Where the answers are cut off by their length, asking once more about what was left unanswered is cut off
+    /// as well. The rest is then asked about in requests of the usual size, each small enough for its answer, and
+    /// nothing is left unasked. (There was no third request: what two answers did not hold was never asked about.)
+    @Test func whereAnswersAreCutShortTheRestIsAskedAboutInSmallRequests() async throws {
+        let home = try crowded()
+        let model = ShortAnswers(most: 60)
+        let run = await FilingAssistant.run(survey: home.survey(), model: model, deliver: { _ in })
+        // All 179 at once: 60 answered. The 119 left: 60 more (26 files, and the answer breaks off inside the folder
+        // of 90). Then the two folders in requests of the usual size.
+        #expect(model.asked.map(\.count) == [179, 119, 41, 41, 13], "\(model.asked.map(\.count))")
+        #expect(run.fellBackFrom == 119 && run.failedCalls == 2 && !run.stopped)
+        #expect(run.filesNotAsked.isEmpty && run.unanswered == [] && run.proposals.count == 88)
+    }
+
     /// Answers every request but the second one that asks about the Bag folder.
     nonisolated final class FailsOnePiece: FilingModel, @unchecked Sendable {
         let name = "some/other-model"

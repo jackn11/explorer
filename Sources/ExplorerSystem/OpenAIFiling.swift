@@ -33,22 +33,30 @@ public struct OpenAIFiling: FilingModel {
         }
     }
 
-    public enum Failure: Error, CustomStringConvertible, FilingFailureForGood {
+    public enum Failure: Error, CustomStringConvertible, FilingFailureForGood, FilingFailurePaid {
         case refused(status: Int, detail: String)
         case unreadable(String)
+        /// OpenAI answered, and the answer could not be used (no text in it, as when it was cut off): paid for
+        /// all the same, with what OpenAI said it used.
+        case unusable(String, used: FilingUsed?)
 
         /// The key refused, or the account's quota used up: asking for less does not help.
         public var isForGood: Bool {
             switch self {
             case .refused(let status, let detail): status == 401 || status == 403 || detail.contains("insufficient_quota")
-            case .unreadable: false
+            case .unreadable, .unusable: false
             }
+        }
+
+        public var used: FilingUsed? {
+            if case .unusable(_, let used) = self { return used }
+            return nil
         }
 
         public var description: String {
             switch self {
             case .refused(let status, let detail): "OpenAI answered \(status): \(detail)"
-            case .unreadable(let detail): "OpenAI's answer could not be read: \(detail)"
+            case .unreadable(let detail), .unusable(let detail, _): "OpenAI's answer could not be read: \(detail)"
             }
         }
     }
@@ -209,14 +217,16 @@ public struct OpenAIFiling: FilingModel {
         for block in whole["output"] as? [[String: Any]] ?? [] where block["type"] as? String == "message" {
             for part in block["content"] as? [[String: Any]] ?? [] { text += part["text"] as? String ?? "" }
         }
+        let usage = whole["usage"] as? [String: Any]
+        let input = usage?["input_tokens"] as? Int ?? 0
+        let cached = (usage?["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0
+        let output = usage?["output_tokens"] as? Int ?? 0
         guard !text.isEmpty else {
-            throw Failure.unreadable("no text (status \(whole["status"] as? String ?? "unknown"))")
+            // An answer with no text in it (cut off before any, say) was paid for all the same.
+            throw Failure.unusable("no text (status \(whole["status"] as? String ?? "unknown"))",
+                                   used: usage == nil ? nil : FilingUsed(inputTokens: input, cachedTokens: cached, outputTokens: output))
         }
-        let usage = whole["usage"] as? [String: Any] ?? [:]
-        return FilingReply(text: text, model: whole["model"] as? String ?? "",
-                           inputTokens: usage["input_tokens"] as? Int ?? 0,
-                           cachedTokens: (usage["input_tokens_details"] as? [String: Any])?["cached_tokens"] as? Int ?? 0,
-                           outputTokens: usage["output_tokens"] as? Int ?? 0)
+        return FilingReply(text: text, model: whole["model"] as? String ?? "", inputTokens: input, cachedTokens: cached, outputTokens: output)
     }
 }
 
