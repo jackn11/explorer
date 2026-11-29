@@ -14,6 +14,23 @@ final class SidebarOutlineView: NSOutlineView {
     /// Called when a drag leaves the sidebar, is dropped or ends.
     var onDragLeft: (() -> Void)?
 
+    /// Called at every move of a drag over the sidebar, with what a drop there would do. The system's list has
+    /// settled on a place by then: for one position of the pointer it tries several (a gap between rows, then
+    /// the row itself) and asks about each in turn.
+    var onDragHeld: ((NSDragOperation, any NSDraggingInfo) -> Void)?
+
+    override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingEntered(sender)
+        onDragHeld?(operation, sender)
+        return operation
+    }
+
+    override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
+        let operation = super.draggingUpdated(sender)
+        onDragHeld?(operation, sender)
+        return operation
+    }
+
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
         super.draggingExited(sender)
         onDragLeft?()

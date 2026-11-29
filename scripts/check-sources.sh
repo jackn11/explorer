@@ -46,4 +46,15 @@ for file in $(grep -rlE 'func menu\(for event: NSEvent\)' Sources/ExplorerApp --
     status=1
   fi
 done
+# A drag destination's optional calls (the end of a drag, periodic updates, a change of the dragged items) are
+# not methods of every system view: NSView, NSTableView and NSOutlineView have no draggingEnded:, and Swift lets
+# a subclass pass the call on all the same. Passed on to a class that has none, it raises an exception inside
+# the system's own end of the drag, and the system then takes a drag to be in progress for as long as the app
+# runs. So such a call is passed on only on a line that first asks whether there is anything to pass it on to.
+unasked=$(grep -rnE 'super\.(draggingEnded|wantsPeriodicDraggingUpdates|updateDraggingItems)\b' Sources --include='*.swift' | grep -vE ':[0-9]+:\s*(//|if )' || true)
+if [ -n "$unasked" ]; then
+  echo "check-sources: an optional drag call is passed on to the system class without asking whether it has one (instancesRespond(to:)):"
+  echo "$unasked" | sed 's/^/  /'
+  status=1
+fi
 exit $status

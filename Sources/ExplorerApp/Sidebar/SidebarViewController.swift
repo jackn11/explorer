@@ -119,6 +119,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             return row
         }
         outlineView.onDragLeft = { [weak self] in self?.dragLeft() }
+        outlineView.onDragHeld = { [weak self] operation, info in self?.showDropPointer(for: operation, info: info) }
         outlineView.spring.open = { [weak self] row in
             guard let self, let row = row as? Int else { return }
             self.rowClicked(row, modifiers: [])
@@ -519,9 +520,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
 
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                             proposedChildIndex index: Int) -> NSDragOperation {
-        let operation = dropOperation(info, item: item, childIndex: index)
-        showDropPointer(for: operation, info: info)
-        return operation
+        dropOperation(info, item: item, childIndex: index)
     }
 
     /// What a drop there would do.
@@ -563,6 +562,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
     /// Files held over a place of the sidebar that cannot take them get Finder's no-entry pointer (a circle
     /// with a line through it); where they can go, the pointer is the drag's usual one again. A favourite
     /// being moved among the favourites keeps the usual pointer.
+    ///
+    /// `operation` is what the list settled on for where the pointer is, once at each move of the drag. (It
+    /// was every answer to the list's questions: near the edge of a row that takes the files the list asks about
+    /// the gap beside the row first, which takes nothing, and then about the row. The no-entry pointer went up
+    /// for the first answer and came down for the second, at every move of the pointer.)
     private func showDropPointer(for operation: NSDragOperation, info: any NSDraggingInfo) {
         guard let pointer = services.dragPointer else { return }
         let refused = operation.isEmpty && draggedFavorite(info) == nil && !FileDrops.urls(in: info).isEmpty

@@ -33,6 +33,17 @@ extension UITests {
                 (0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarNode)?.item?.title == title }
             }
 
+            /// Holds a drag over a row, `height` of the way down it, and tells the list as the system tells it
+            /// at every move of a drag. What a drop there would do, as the list settled it.
+            func hold(_ drag: FakeDraggingInfo, over title: String, at height: CGFloat = 0.5) throws -> NSDragOperation {
+                let row = try #require(row(title))
+                // (The list answers only for what it shows.)
+                outline.scrollRowToVisible(row)
+                let rect = outline.rect(ofRow: row)
+                drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.minY + rect.height * height), to: nil)
+                return outline.draggingUpdated(drag)
+            }
+
             func node(_ title: String) -> SidebarNode? {
                 row(title).flatMap { outline.item(atRow: $0) as? SidebarNode }
             }
@@ -555,9 +566,9 @@ extension UITests {
             ]), world: world)
             rig.sidebar.drops.modifiers = { [] }
             let drag = FakeDraggingInfo(files: [file], sequence: 1)
+            // The drag is held over the middle of a row, and the list is told as the system tells it.
             func hold(over title: String, _ drag: FakeDraggingInfo = drag) throws -> NSDragOperation {
-                let node = try #require(rig.node(title))
-                return rig.sidebar.outlineView(rig.outline, validateDrop: drag, proposedItem: node, proposedChildIndex: NSOutlineViewDropOnItemIndex)
+                try rig.hold(drag, over: title)
             }
             #expect(try hold(over: "Open") == .move)
             #expect(pointers.isEmpty)
@@ -580,14 +591,46 @@ extension UITests {
             #expect(try hold(over: "Locked", copying) == [])
             #expect(try hold(over: "Open", copying) == .copy)
             #expect(pointers.last == NSCursor.dragCopy)
-            // A favourite moved where it already is: refused, with no pointer of the sidebar's.
+            // A favourite moved where it already is, or held over a row: refused, with no pointer of the sidebar's.
             let before = pointers.count
             let moving = FakeDraggingInfo(files: [], sequence: 3)
             moving.draggingPasteboard.declareTypes([SidebarFavorites.dragType], owner: nil)
             moving.draggingPasteboard.setString("9", forType: SidebarFavorites.dragType)
             let heading = try #require((0..<rig.outline.numberOfRows).compactMap { rig.outline.item(atRow: $0) as? SidebarNode }.first { $0.id == "section:favorites" })
             #expect(rig.sidebar.outlineView(rig.outline, validateDrop: moving, proposedItem: heading, proposedChildIndex: 2) == [])
-            #expect(pointers.count == before)
+            #expect(try hold(over: "Locked", moving) == [])
+            #expect(try hold(over: "Recents", moving) == [])
+            #expect(pointers.count == before && !rig.sidebar.showsNoEntryPointer)
+        }
+
+        /// For one position of the pointer the system's list asks about more than one place: near the upper or
+        /// lower edge of a row about the gap beside the row first, which takes nothing outside the favourites,
+        /// and then about the row. The pointer goes by what the list settles on, once at each move: over a row
+        /// that takes the files the no-entry pointer does not go up at any height. (It went up for the gap and
+        /// came down again for the row, at every move of the pointer over the outer parts of such a row.)
+        @Test func theNoEntryPointerDoesNotGoUpAtTheEdgeOfARowThatTakesTheFiles() async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try ScratchFolder()
+            let file = scratch.url.appendingPathComponent("notes.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            var pointers: [NSCursor] = []
+            world.services.dragPointer = { pointers.append($0) }
+            let rig = try makeRig(world: world)
+            rig.sidebar.drops.modifiers = { [] }
+            let drag = FakeDraggingInfo(files: [file], sequence: 1)
+            let heights: [CGFloat] = [0.05, 0.2, 0.5, 0.8, 0.95]
+            // The Trash and a tag take the files; the gaps beside them take nothing.
+            for (title, operation) in [("Trash", NSDragOperation.move), ("Red", .generic)] {
+                for height in heights { #expect(try rig.hold(drag, over: title, at: height) == operation, "\(title) at \(height)") }
+            }
+            #expect(pointers.isEmpty && !rig.sidebar.showsNoEntryPointer)
+            // A row that takes nothing: the no-entry pointer at every height, put up once at each move.
+            for height in heights { #expect(try rig.hold(drag, over: "Startup", at: height) == [], "Startup at \(height)") }
+            #expect(pointers == Array(repeating: NSCursor.operationNotAllowed, count: heights.count) && rig.sidebar.showsNoEntryPointer)
+            // Back over the outer part of a row that takes them: the drag's own pointer, once, and it stays.
+            for height in heights { #expect(try rig.hold(drag, over: "Trash", at: height) == .move) }
+            #expect(pointers.count == heights.count + 1 && pointers.last == NSCursor.arrow && !rig.sidebar.showsNoEntryPointer)
         }
 
         // MARK: Changing the favourites (Finder's own list; a stand-in here)
