@@ -119,7 +119,7 @@ final class SidebarEjectButton: NSButton {
 /// the system's sidebar icon size; the button is placed here.
 final class SidebarCellView: NSTableCellView {
     let iconView = NSImageView()
-    let titleField = NSTextField(labelWithString: "")
+    let titleField = SidebarTitleField(labelWithString: "")
     let ejectButton = SidebarEjectButton()
 
     /// Whether the row is drawn dimmed: a favourite that cannot be reached now.
@@ -169,16 +169,49 @@ final class SidebarCellView: NSTableCellView {
 
     override func layout() {
         super.layout()
-        guard !ejectButton.isHidden else { return }
+        guard !ejectButton.isHidden else {
+            titleField.trailingLimit = nil
+            return
+        }
         let side = Self.buttonSide
         ejectButton.frame = NSRect(x: bounds.maxX - side - 2, y: ((bounds.height - side) / 2).rounded(), width: side, height: side)
         // The title ends before the button.
-        var title = titleField.frame
-        let limit = ejectButton.frame.minX - Self.buttonGap
-        if title.maxX > limit {
-            title.size.width = max(0, limit - title.minX)
-            titleField.frame = title
+        titleField.trailingLimit = ejectButton.frame.minX - Self.buttonGap
+    }
+}
+
+/// The title of a sidebar row. AppKit places it (it is the cell view's `textField`), and not always while
+/// the row lays itself out: macOS 26 sets its frame again afterwards, which undid a width shortened in
+/// `layout`. So the title itself keeps to a limit on its right, whenever and by whomever its frame is set,
+/// and remembers the width it was asked to have, to take it again when the limit goes.
+final class SidebarTitleField: NSTextField {
+    /// Where the title ends at the latest, in its superview's coordinates: the left edge of the row's
+    /// eject button, less a gap. Nil: no limit.
+    var trailingLimit: CGFloat? {
+        didSet {
+            guard trailingLimit != oldValue else { return }
+            super.setFrameSize(limited(NSSize(width: askedWidth ?? frame.width, height: frame.height)))
         }
+    }
+    /// The width the title was last asked to have, before the limit.
+    private var askedWidth: CGFloat?
+
+    override func setFrameSize(_ newSize: NSSize) {
+        askedWidth = newSize.width
+        super.setFrameSize(limited(newSize))
+    }
+
+    override func setFrameOrigin(_ newOrigin: NSPoint) {
+        super.setFrameOrigin(newOrigin)
+        // The limit counts from where the title now starts.
+        guard let askedWidth else { return }
+        let size = limited(NSSize(width: askedWidth, height: frame.height))
+        if size.width != frame.width { super.setFrameSize(size) }
+    }
+
+    private func limited(_ size: NSSize) -> NSSize {
+        guard let trailingLimit else { return size }
+        return NSSize(width: max(0, min(size.width, trailingLimit - frame.minX)), height: size.height)
     }
 }
 

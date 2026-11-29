@@ -228,6 +228,55 @@ extension UITests {
             #expect(cell.iconView.frame.maxX <= cell.titleField.frame.minX)
         }
 
+        /// The title of a row keeps clear of a limit on its right whenever its frame is set, also after
+        /// the row has laid itself out (macOS 26 places a row's title once more afterwards), and takes the
+        /// width it was asked to have again when the limit goes.
+        @Test func aRowsTitleKeepsToItsLimitWhoeverPlacesItAndWhen() {
+            let title = SidebarTitleField(labelWithString: "A disk with a long name")
+            let asked = NSRect(x: 40, y: 5, width: 148, height: 18)
+            title.frame = asked
+            #expect(title.frame == asked)
+            title.trailingLimit = 164
+            #expect(title.frame.minX == 40 && title.frame.maxX == 164)
+            // Placed again, as wide as before: it stays inside.
+            title.frame = asked
+            #expect(title.frame.maxX == 164)
+            title.setFrameSize(NSSize(width: 300, height: 18))
+            #expect(title.frame.maxX == 164)
+            // Moved: the limit counts from where it starts now.
+            title.setFrameOrigin(NSPoint(x: 60, y: 5))
+            #expect(title.frame.minX == 60 && title.frame.maxX == 164)
+            title.setFrameOrigin(NSPoint(x: 200, y: 5))
+            #expect(title.frame.width == 0)
+            // A limit further right than it reaches changes nothing; no limit gives back what was asked.
+            title.frame = asked
+            title.trailingLimit = 400
+            #expect(title.frame == asked)
+            title.trailingLimit = nil
+            title.setFrameSize(NSSize(width: 300, height: 18))
+            #expect(title.frame.width == 300)
+        }
+
+        /// A row view that showed a disk with an eject button and is used again for a row without one
+        /// gives its title the whole width back.
+        @Test func aRowWithoutAnEjectButtonGivesItsTitleTheWidthBack() {
+            let cell = SidebarCellView(identifier: NSUserInterfaceItemIdentifier("row"))
+            cell.frame = NSRect(x: 0, y: 0, width: 188, height: 28)
+            cell.show(title: "A disk with a long name", image: nil, isDimmed: false, canEject: true)
+            cell.titleField.frame = NSRect(x: 40, y: 5, width: 148, height: 18)
+            cell.layoutSubtreeIfNeeded()
+            #expect(!cell.ejectButton.isHidden)
+            #expect(cell.titleField.frame.maxX <= cell.ejectButton.frame.minX)
+            // AppKit placing the title again does not put it under the button.
+            cell.titleField.frame = NSRect(x: 40, y: 5, width: 148, height: 18)
+            #expect(cell.titleField.frame.maxX <= cell.ejectButton.frame.minX)
+            cell.show(title: "Documents", image: nil, isDimmed: false, canEject: false)
+            cell.layoutSubtreeIfNeeded()
+            #expect(cell.ejectButton.isHidden)
+            cell.titleField.frame = NSRect(x: 40, y: 5, width: 148, height: 18)
+            #expect(cell.titleField.frame.width == 148)
+        }
+
         @Test func aFavouriteThatCannotBeReachedIsDimmedAndOnlyMakesTheErrorSound() async throws {
             defer { HiddenWindows.closeAll() }
             let rig = try makeRig()
