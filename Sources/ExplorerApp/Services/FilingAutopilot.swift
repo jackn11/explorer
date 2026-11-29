@@ -7,7 +7,7 @@ import Foundation
 /// files and folders it has not asked about before. Their suggestions wait in To Review, and nothing moves until
 /// the user files them. Without a key or credit, or with the box unticked, nothing is ever sent.
 ///
-/// What keeps this from costing more than it should (one request is 7 to 9 cents with the larger model):
+/// What keeps this from costing more than it should (one request is 3 to 10 cents with the larger model):
 /// - **New items are gathered.** They are asked about together once nothing new has shown up for ten minutes,
 ///   or once the first of them has waited half an hour. An item still being written (changed in the last two
 ///   minutes, or with a download's ending) waits.

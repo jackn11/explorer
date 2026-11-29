@@ -49,14 +49,14 @@ import Testing
     @Test func whatARequestCostsIsLearntFromTheRunsHere() async throws {
         let money = FilingMoney.inMemory()
         // Before any run: what the lab measured.
-        #expect(money.perRequest(model: "gpt-6.2-sol") == 0.08 && money.perRequest(model: "gpt-6-luna") == 0.005)
-        #expect(money.perRequest(model: "some/other-model") == 0.08)
+        #expect(money.perRequest(model: "gpt-6.2-sol") == 0.07 && money.perRequest(model: "gpt-6-luna") == 0.005)
+        #expect(money.perRequest(model: "some/other-model") == 0.07)
         money.record(try await run(Priced("gpt-6.2-sol", dollarsARequest: 0.03)), automatic: false)
         money.record(try await run(Priced("gpt-6.2-sol", dollarsARequest: 0.05)), automatic: false)
         #expect(abs(money.perRequest(model: "gpt-6.2-sol") - 0.04) < 0.0001)
         // A model with no listed price is counted at the usual price, and teaches nothing.
         money.record(try await run(Priced("local-model", dollarsARequest: nil)), automatic: true)
-        #expect(abs(money.spent(automaticOnly: true) - 0.08) < 0.0001 && money.perRequest(model: "local-model") == 0.08)
+        #expect(abs(money.spent(automaticOnly: true) - 0.07) < 0.0001 && money.perRequest(model: "local-model") == 0.07)
     }
 
     @Test func theLimitIsKeptAndSaidInDollars() {

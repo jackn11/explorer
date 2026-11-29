@@ -5,8 +5,8 @@ import Foundation
 /// suggestions it starts by itself. One line a run in "Filing Spend.jsonl" beside the record of changes, appended
 /// and never rewritten; kept in memory only for tests.
 ///
-/// Why there is a limit: one request costs 7 to 9 cents with the larger model (it carries the outline of the
-/// home), and Explorer asks by itself when new files land in Downloads.
+/// Why there is a limit: one request costs 3 to 10 cents with the larger model, more in a larger home (it carries
+/// the outline of the home), and Explorer asks by itself when new files land in Downloads.
 public nonisolated final class FilingMoney: @unchecked Sendable {
     public struct Entry: Codable, Sendable, Equatable {
         public var time: Date
@@ -117,11 +117,13 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         return requests > 0 ? recent.reduce(0) { $0 + $1.cost } / Double(requests) : Self.usual(for: model)
     }
 
-    /// What a request cost in the lab on homes of 677 to 10,006 folders, at what OpenAI charges for fresh input
-    /// (a cache write): 7 to 9 cents with gpt-6.2-sol, about half a cent with gpt-6-luna. A model nothing is known
+    /// What a request costs before any has been made here: the lab's figure for its middle homes, at the listed
+    /// price with nothing read back from the model's cache (a run's requests are never read back). With
+    /// gpt-6.2-sol a request of 40 loose files was about 3 cents in homes of 130 to 200 folders, 7 in homes of 700
+    /// to 2,000 and 10 in homes of 2,000 to 10,000; with gpt-6-luna a twentieth of that. A model nothing is known
     /// of is taken for the dearer.
     static func usual(for model: String) -> Double {
-        model.lowercased().contains("luna") ? 0.005 : 0.08
+        model.lowercased().contains("luna") ? 0.005 : 0.07
     }
 
     /// Dollars as the page says them: "$1.24", "$10" for whole dollars, "under 1¢".

@@ -202,6 +202,15 @@ extension UITests {
 
             page.startSuggesting()
             #expect(!page.progressBar.isHidden && !page.stopButton.isHidden && !page.suggestButton.isEnabled)
+            // While it asks, the line under the switch, the progress bar and Stop are side by side inside the page,
+            // in a wide page and in a narrow one (the line gives way, not the bar or Stop).
+            for width in [900.0, 380.0] {
+                page.view.frame = NSRect(x: 0, y: 0, width: width, height: 500)
+                page.view.layoutSubtreeIfNeeded()
+                #expect(page.infoLabel.frame.width > 0 && page.progressBar.frame.minX >= page.infoLabel.frame.maxX)
+                #expect(page.progressBar.frame.width == 140 && page.stopButton.frame.minX >= page.progressBar.frame.maxX)
+                #expect(page.stopButton.frame.maxX <= width - 16)
+            }
             await page.suggesting?.value
             #expect(model.asked == 1)
             #expect(page.proposals.count == 2)
@@ -261,9 +270,22 @@ extension UITests {
             #expect(page.fileButton.superview === page.bottomBar && page.actionRow.views.contains(page.showButton))
             #expect(page.suggestButton.isHidden && page.optionsButton.isHidden)
             #expect(page.infoLabel.stringValue.hasPrefix("1 change · Put Back works"))
+            let spy = ContentSpy()
+            page.delegate = spy
             page.historyTable.selectRowIndexes([1], byExtendingSelection: false)
             #expect(page.infoLabel.stringValue == "1 change · 1 selected")
             #expect(page.showButton.isEnabled && page.putBackButton.isEnabled && page.undoFilingButton.isEnabled)
+            // What is selected is the shown tab's: going back to To Review, the window is told the selection
+            // changed (to nothing), so its path bar stops naming the change selected in History.
+            #expect(page.selectedItems.map(\.name) == ["a.pdf"])
+            let told = spy.selectionChanges
+            page.setMode(.review)
+            #expect(page.selectedItems.isEmpty && spy.selectionChanges == told + 1)
+            page.setMode(.review)
+            #expect(spy.selectionChanges == told + 1)
+            page.setMode(.history)
+            #expect(page.selectedItems.map(\.name) == ["a.pdf"] && spy.selectionChanges == told + 2)
+            page.render()
             // With a suggestion waiting, To Review has the bar for filing it, and none of History's buttons.
             let other = scratch.makeFile("Downloads/b.pdf")
             await records.proposals.add([Proposal(by: "test model", item: other, action: .move, to: scratch.url.appendingPathComponent("Documents/Bills"), reason: "a bill")])
@@ -333,7 +355,35 @@ extension UITests {
             page.setMode(.review)
             page.render()
             #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
-            #expect(row(of: page, width: page.modeControl.frame.maxX + 12 + page.suggestButton.frame.width + 16 + 10) == ["Suggest Places"])
+            let justSuggest = page.modeControl.frame.maxX + 12 + page.suggestButton.frame.width + 16 + 10
+            #expect(row(of: page, width: justSuggest) == ["Suggest Places"])
+
+            // What one tab let go of for want of room never comes back on the other tab. History, too narrow for
+            // Show; then To Review, which has room to spare beside its own buttons.
+            page.setMode(.history)
+            page.render()
+            #expect(row(of: page, width: needed - 20) == ["Put Back", "Undo Whole Filing"])
+            page.setMode(.review)
+            page.render()
+            let reviewRow = row(of: page, width: needed - 20)
+            #expect(Array(reviewRow.prefix(2)) == ["Suggest Places", "options"])
+            #expect(Set(reviewRow).isSubset(of: ["Suggest Places", "options", "Filter"]))
+            #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
+            // And the other way: To Review too narrow for its options, then History in a wide page.
+            #expect(row(of: page, width: justSuggest) == ["Suggest Places"])
+            page.setMode(.history)
+            page.render()
+            #expect(row(of: page, width: justSuggest) == ["Put Back"])
+            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            // A page with nothing at all in the row comes back whole.
+            #expect(row(of: page, width: 200) == [])
+            page.setMode(.review)
+            page.render()
+            #expect(row(of: page, width: 200) == [])
+            #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
+            page.setMode(.history)
+            page.render()
+            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
         }
 
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {
@@ -464,7 +514,7 @@ extension UITests {
             let world = TestWorld()
             let scratch = try BrowserScratch()
             try scratch.makeFolder("Downloads")
-            // 1,300 loose files: 33 requests, about $2.64 at what a request usually costs.
+            // 1,300 loose files: 33 requests, about $2.31 at what a request usually costs.
             for number in 0..<1_300 { scratch.makeFile("Downloads/file \(number).txt") }
             let model = PageModel([])
             world.services.useFiling(asking(scratch, model: model, key: "sk-test"))
@@ -474,7 +524,7 @@ extension UITests {
             world.windows.answers = [.alertSecondButtonReturn]
             page.startSuggesting()
             await page.suggesting?.value
-            #expect(world.windows.asked.last?.messageText == "This takes about 33 requests: roughly $2.64")
+            #expect(world.windows.asked.last?.messageText == "This takes about 33 requests: roughly $2.31")
             #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
             // Go ahead: it asks (and, getting no answers, asks once more).
             world.windows.answers = [.alertFirstButtonReturn]

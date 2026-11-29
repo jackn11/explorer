@@ -45,6 +45,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// that is hidden takes no room, and so that a page too narrow for the row drops the filter and then the buttons
     /// (each is in the right-click menu too) rather than drawing them over the switch.
     let actionRow = NSStackView()
+    /// How strongly each of the row's views stays when the page narrows (the weakest goes first), and whether each
+    /// belongs to what the page shows now.
+    private var rowStays: [ObjectIdentifier: NSStackView.VisibilityPriority] = [:]
+    private var rowHolds: [ObjectIdentifier: Bool] = [:]
     let searchField = NSSearchField()
     let infoLabel = NSTextField(labelWithString: "")
     let banner = NSView()
@@ -308,6 +312,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         actionRow.setClippingResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
         for (view, stays) in [(suggestButton, 890), (putBackButton, 880), (optionsButton, 870), (undoFilingButton, 860), (showButton, 850),
                               (searchField, 800)] as [(NSView, Float)] {
+            rowStays[ObjectIdentifier(view)] = NSStackView.VisibilityPriority(stays)
             actionRow.setVisibilityPriority(NSStackView.VisibilityPriority(stays), for: view)
         }
         for button in [showButton, putBackButton, undoFilingButton, suggestButton, optionsButton] {
@@ -601,8 +606,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
         // The line under the switch: what the assistant is doing while it runs.
         let canAsk = services.filing?.asking != nil
-        suggestButton.isHidden = !canAsk || mode != .review
-        optionsButton.isHidden = !canAsk || mode != .review
+        setInRow(suggestButton, canAsk && mode == .review)
+        setInRow(optionsButton, canAsk && mode == .review)
         suggestButton.isEnabled = suggesting == nil
         progressBar.isHidden = suggesting == nil
         stopButton.isHidden = suggesting == nil
@@ -696,7 +701,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
         // History's buttons are in the top row, where To Review has Suggest Places; with no change on record there
         // is nothing for them to do.
-        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { view.isHidden = review || records.isEmpty }
+        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { setInRow(view, !review && !records.isEmpty) }
         if review {
             let chosen = tickedProposals()
             let newFolders = Set(chosen.compactMap { proposal -> String? in
@@ -725,6 +730,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             undoFilingButton.isEnabled = selected.count >= 1 && Set(selected.map(\.run)).count == 1 && working == nil
                 && records.contains { $0.run == selected[0].run && $0.cause == nil && canPutBack($0) }
         }
+    }
+
+    /// Says whether one of the top row's views belongs to what the page shows now: its tab, with something for it
+    /// to act on. Hiding the view is not enough. The row hides a view it has no room for in the same way, so a view
+    /// hidden for both reasons would come back, on the wrong tab, as soon as there was room; the row's own word for
+    /// "not now" is the priority, and it never brings back a view whose priority says so.
+    private func setInRow(_ view: NSView, _ belongs: Bool) {
+        let id = ObjectIdentifier(view)
+        guard rowHolds[id] != belongs else { return }
+        rowHolds[id] = belongs
+        actionRow.setVisibilityPriority(belongs ? rowStays[id] ?? .mustHold : .notVisible, for: view)
+        view.isHidden = !belongs
     }
 
     /// History's line under the switch: how many changes there are, and how many are selected (or what Put Back
@@ -1059,8 +1076,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
 
     func setMode(_ new: Mode) {
+        let changed = mode != new
         mode = new
-        if isViewLoaded { modeControl.selectedSegment = new.rawValue }
+        guard isViewLoaded else { return }
+        modeControl.selectedSegment = new.rawValue
+        // What is selected is the shown tab's: the window's path bar, preview and Quick Look follow it.
+        if changed { delegate?.contentSelectionDidChange(self) }
     }
 
     @objc private func searchChanged(_ sender: Any?) {
