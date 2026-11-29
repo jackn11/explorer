@@ -21,6 +21,7 @@ extension UITests {
             private let lock = NSLock()
             private var held: FilingCreditClient.Account?
             private var failing = false
+            private var shut = false
             private var purchases: [Int] = []
             private var lookCount = 0
 
@@ -32,7 +33,13 @@ extension UITests {
                 get { lock.lock(); defer { lock.unlock() }; return failing }
                 set { lock.lock(); failing = newValue; lock.unlock() }
             }
+            /// The credit service answers, and says it sells nothing yet.
+            var closed: Bool {
+                get { lock.lock(); defer { lock.unlock() }; return shut }
+                set { lock.lock(); shut = newValue; lock.unlock() }
+            }
             var bought: [Int] { lock.lock(); defer { lock.unlock() }; return purchases }
+            nonisolated static let notOpen = FilingCreditClient.Failure.refused(status: 503, code: "not_open", message: "Explorer Credit is not open yet.")
             var looks: Int { lock.lock(); defer { lock.unlock() }; return lookCount }
 
             private func note(_ cents: Int?) {
@@ -45,11 +52,13 @@ extension UITests {
                 FilingCreditDesk(
                     offer: { [self] in
                         if fails { throw URLError(.notConnectedToInternet) }
+                        if closed { throw Self.notOpen }
                         return UITests.FilingAskSheetTests.offer
                     },
                     account: { [self] in
                         note(nil)
                         if fails { throw URLError(.notConnectedToInternet) }
+                        if closed { throw Self.notOpen }
                         return account
                     },
                     buy: { [self] cents in
@@ -286,9 +295,66 @@ extension UITests {
             // What was offered last time is still shown.
             #expect(known.creditModelPopup.numberOfItems == 2 && known.creditButtons.arrangedSubviews.count == 3)
 
+            // Someone who never bought credit is shown the way that works: a key of their own.
             let new = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(new.providerControl.selectedSegment == 1 && shown(new) == [.provider, .server, .key, .ownModel, .automatic])
             #expect(new.creditValue.stringValue == "Not available right now" && !new.suggestButton.isEnabled)
             #expect(new.creditButtons.arrangedSubviews.isEmpty)
+            new.keyField.stringValue = "sk-new"
+            new.somethingChanged(nil)
+            #expect(new.suggestButton.isEnabled)
+        }
+
+        @Test func whereCreditIsNotOpenYetTheSheetOpensOnAKeyOfOnesOwn() async throws {
+            let credit = Credit()
+            credit.closed = true
+            let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(sheet.creditState == .notOpen)
+            #expect(sheet.providerControl.selectedSegment == 1 && shown(sheet) == [.provider, .server, .key, .ownModel, .automatic])
+            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
+            // Credit is still there to look at, and says why it cannot be used.
+            sheet.providerControl.selectedSegment = 0
+            sheet.somethingChanged(nil)
+            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+            #expect(sheet.creditValue.stringValue == "Not available yet" && sheet.creditButtons.arrangedSubviews.isEmpty)
+            #expect(!sheet.suggestButton.isEnabled)
+
+            // The day it opens, the same sheet shows credit first, and from then on at once (what is on offer is kept).
+            credit.closed = false
+            let setup = FilingSetup.inMemory(choice: FilingChoice())
+            let opened = FilingAskSheet(setup: setup, credit: credit.desk, looseCount: 3, notifications: NotificationCenter())
+            opened.loadViewIfNeeded()
+            #expect(opened.providerControl.selectedSegment == 1 && opened.creditValue.stringValue == "Checking…")
+            await opened.creditWork?.value
+            #expect(opened.providerControl.selectedSegment == 0 && opened.creditValue.stringValue == "None yet")
+            setup.saveOffer(Self.offer)
+            let later = FilingAskSheet(setup: setup, credit: credit.desk, looseCount: 3, notifications: NotificationCenter())
+            later.loadViewIfNeeded()
+            #expect(later.providerControl.selectedSegment == 0)
+            await later.creditWork?.value
+        }
+
+        @Test func aSheetThePersonHasTouchedKeepsItsWayOfPaying() async throws {
+            // A key typed before the credit service has answered: its answer does not take the field away.
+            let credit = Credit()
+            let early = FilingAskSheet(setup: .inMemory(choice: FilingChoice()), credit: credit.desk, looseCount: 3, notifications: NotificationCenter())
+            early.loadViewIfNeeded()
+            #expect(early.providerControl.selectedSegment == 1)
+            early.keyField.stringValue = "sk-typed-early"
+            early.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: early.keyField))
+            await early.creditWork?.value
+            #expect(early.creditState == .known && early.providerControl.selectedSegment == 1 && early.suggestButton.isEnabled)
+
+            // Someone set up with a key of their own stays there though credit is on offer.
+            let own = await makeSheet(.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey)), credit: credit)
+            #expect(own.providerControl.selectedSegment == 1 && own.suggestButton.isEnabled)
+
+            // A connection lost while a first payment is awaited does not take the buyer off the credit they are buying.
+            let buying = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
+            #expect(buying.providerControl.selectedSegment == 0)
+            credit.fails = true
+            await buying.loadCredit()
+            #expect(buying.creditState == .unreachable && buying.providerControl.selectedSegment == 0)
         }
 
         @Test func aPurchaseThatCannotStartSaysWhy() async throws {

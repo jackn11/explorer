@@ -182,6 +182,15 @@ extension UITests {
                 sheet.somethingChanged(nil)
             }
             try await picture("filing-4-sheet-no-credit-service", FilingAskSheet(setup: newcomer, credit: nil, looseCount: 5))
+            // While the credit service sells nothing yet: what a newcomer is shown first, and credit when they look.
+            let closed = FilingCreditDesk(
+                offer: { throw FilingCreditClient.Failure.refused(status: 503, code: "not_open", message: "Explorer Credit is not open yet.") },
+                account: { nil }, buy: { _ in URL(string: "https://pay.example/c/1")! })
+            try await picture("filing-4-sheet-credit-not-open-first", FilingAskSheet(setup: newcomer, credit: closed, looseCount: 5))
+            try await picture("filing-4-sheet-credit-not-open", FilingAskSheet(setup: newcomer, credit: closed, looseCount: 5)) { sheet in
+                sheet.providerControl.selectedSegment = 0
+                sheet.somethingChanged(nil)
+            }
 
             // New loose files and folders, then the page while it asks, and after: a folder that goes whole to a
             // new place with one file in it that belongs elsewhere, a folder whose contents join a kept one, an

@@ -9,6 +9,11 @@ import ExplorerSystem
 /// Key**: a key of the user's own for OpenAI, for OpenRouter, or for any other server that speaks OpenAI's API
 /// (its address and the model's name there are then typed). Where the app has no credit service the sheet
 /// offers the second way only.
+///
+/// Which way shows first: credit where it can be used (bought before, or on offer the last time this Mac asked),
+/// otherwise a key of one's own. Once the credit service has answered, the sheet follows it, unless the user has
+/// changed something in the sheet by then: to credit where credit is wanted and on offer, to a key of one's own
+/// where the service sells nothing yet or cannot be reached and no credit was bought before.
 final class FilingAskSheet: NSViewController {
     nonisolated struct Answer: Equatable {
         var choice: FilingChoice
@@ -62,7 +67,11 @@ final class FilingAskSheet: NSViewController {
     }
 
     /// What is known of the user's credit.
-    nonisolated enum CreditState: Equatable { case checking, known, unreachable }
+    nonisolated enum CreditState: Equatable {
+        case checking, known, unreachable
+        /// The credit service answers, and says it sells nothing yet.
+        case notOpen
+    }
 
     /// The grid's rows; which show depends on the way of paying.
     nonisolated enum Row: Int, CaseIterable { case provider, credit, creditModel, server, address, key, ownModel, ownModelName, automatic }
@@ -88,6 +97,11 @@ final class FilingAskSheet: NSViewController {
     private(set) var offer: FilingCreditClient.Offer?
     private(set) var account: FilingCreditClient.Account?
     private(set) var creditState = CreditState.checking
+    /// The way of paying that is set up is credit (or nothing is set up yet, and credit comes first).
+    let wantsCredit: Bool
+    /// The user has changed something in this sheet, or the sheet has followed the credit service's first answer:
+    /// from then on the sheet leaves the way of paying alone.
+    private(set) var providerSettled = false
     /// One line under the grid about buying credit: what to do next, or what went wrong.
     private(set) var status = ""
     /// The first look at the credit, a purchase being started, and the looks for its payment.
@@ -136,7 +150,10 @@ final class FilingAskSheet: NSViewController {
         self.subject = subject
         self.looseCount = looseCount
         var choice = setup.choice()
-        if credit == nil { choice.provider = .ownKey }
+        wantsCredit = credit != nil && choice.provider == .credit
+        // Credit shows first only where it is known to be usable.
+        let usableBefore = setup.secret(.creditKey) != nil || setup.offer() != nil
+        if credit == nil || (choice.provider == .credit && !usableBefore) { choice.provider = .ownKey }
         initial = choice
         hasOwnKey = setup.secret(.ownKey) != nil
         hasCreditKey = setup.secret(.creditKey) != nil
@@ -219,6 +236,7 @@ final class FilingAskSheet: NSViewController {
         switch creditState {
         case .checking: return "Checking…"
         case .unreachable: return hasCreditKey ? "Could not be checked" : "Not available right now"
+        case .notOpen: return "Not available yet"
         case .known:
             guard let account else { return "None yet" }
             if account.disabled { return "On hold" }
@@ -443,15 +461,30 @@ final class FilingAskSheet: NSViewController {
                 offer = try await credit.offer()
             }
             creditState = .known
+        } catch let failure as FilingCreditClient.Failure {
+            if case .refused(_, let code, _) = failure, code == "not_open" { creditState = .notOpen } else { creditState = .unreachable }
         } catch {
             creditState = .unreachable
         }
+        followCredit()
         if let before = awaitingMoreThan, let account, account.boughtCents > before, !account.pending {
             awaitingMoreThan = nil
             status = "Credit added."
         }
         showOffer()
         render()
+    }
+
+    /// After the credit service's first answer the sheet shows the way of paying that can be used, unless the user
+    /// has changed something already. Later answers (a look while a payment is awaited, a lost connection) move nothing.
+    func followCredit() {
+        guard !providerSettled, creditState != .checking else { return }
+        providerSettled = true
+        switch creditState {
+        case .known: if wantsCredit { providerControl.selectedSegment = 0 }
+        case .notOpen, .unreachable: if !hasCreditKey { providerControl.selectedSegment = 1 }
+        case .checking: break
+        }
     }
 
     /// Starts a purchase: the page to pay on opens in the browser, and the sheet looks for the payment.
@@ -499,9 +532,13 @@ final class FilingAskSheet: NSViewController {
 
     // MARK: Actions
 
-    @objc func somethingChanged(_ sender: Any?) { render() }
+    @objc func somethingChanged(_ sender: Any?) {
+        providerSettled = true
+        render()
+    }
 
     @objc func serverChanged(_ sender: Any?) {
+        providerSettled = true
         // The same model on the newly chosen server, when it is one of the measured ones; otherwise its first.
         let bare = modelText.split(separator: "/").last.map(String.init) ?? ""
         let same = server.models.first { $0 == bare || $0.hasSuffix("/" + bare) }
@@ -532,5 +569,8 @@ final class FilingAskSheet: NSViewController {
 }
 
 extension FilingAskSheet: NSTextFieldDelegate {
-    func controlTextDidChange(_ notification: Notification) { render() }
+    func controlTextDidChange(_ notification: Notification) {
+        providerSettled = true
+        render()
+    }
 }
