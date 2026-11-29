@@ -38,6 +38,9 @@ public nonisolated struct FilingAsking: Sendable {
     public var model: @Sendable (FilingService) -> any FilingModel
     /// Taken while a run is under way, so the page and the background never ask at once.
     public let gate = FilingGate()
+    /// The run a person started from a Filing page, which is the app's and not the page's: it is kept, written
+    /// down and done with whether or not that page is still there.
+    public let runner = FilingRunner()
     /// What the asking has cost and the month's limit for what Explorer asks by itself (kept in memory unless set).
     public var money = FilingMoney.inMemory()
 

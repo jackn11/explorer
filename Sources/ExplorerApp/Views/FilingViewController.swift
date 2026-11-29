@@ -105,11 +105,21 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     var bannerAction = BannerAction.undo
     /// The record of the last run of the assistant from this page.
     var lastRunFile: URL?
-    /// The run of the assistant under way, what it is doing, and the work it runs off the main thread.
+    /// The run of the assistant a person started. It is the app's, not this page's (`FilingRunner`): a page is
+    /// made anew each time it is shown, and a run goes on, and is kept, without the page that started it.
+    var runner: FilingRunner? { services.filing?.asking?.runner }
+    /// This page following a run under way: ends when the run has ended and the page shows what it brought.
     var suggesting: Task<Void, Never>?
-    var suggestingWork: Task<FilingRun?, Never>?
-    var suggestingLine = ""
+    /// What the run under way is doing, in one line.
+    var suggestingLine: String { runner?.progress?.line ?? "" }
     private var proposalsObserver: NSObjectProtocol?
+    private var runObserver: NSObjectProtocol?
+
+    isolated deinit {
+        for observer in [proposalsObserver, runObserver] {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
+    }
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
     private(set) var working: Task<Void, Never>?
@@ -159,7 +169,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let root = FilingDropView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
         // Files dropped anywhere on the page are asked about at once.
         root.onDrop = { [weak self] urls in
-            guard let self, self.services.filing?.asking != nil, self.suggesting == nil else { return false }
+            guard let self, self.services.filing?.asking != nil, self.runner?.isRunning != true else { return false }
             self.suggest(for: urls)
             return true
         }
@@ -422,7 +432,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 }
             }
         }
+        if runObserver == nil, let runner {
+            // A run under way shows here whichever page started it, and so does its end.
+            runObserver = NotificationCenter.default.addObserver(forName: FilingRunner.changed, object: runner, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.runChanged() }
+            }
+        }
         self.location = .filing
+        runChanged()
         reload()
         delegate?.contentSummaryDidChange(self)
     }
@@ -607,11 +624,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let canAsk = services.filing?.asking != nil
         setInRow(suggestButton, canAsk && mode == .review)
         setInRow(optionsButton, canAsk && mode == .review)
-        suggestButton.isEnabled = suggesting == nil
-        progressBar.isHidden = suggesting == nil
-        stopButton.isHidden = suggesting == nil
-        progressRoom?.isActive = suggesting != nil
-        if suggesting != nil {
+        let running = runner?.isRunning == true
+        suggestButton.isEnabled = !running
+        progressBar.isHidden = !running
+        stopButton.isHidden = !running
+        progressRoom?.isActive = running
+        if running {
             infoLabel.stringValue = suggestingLine
         } else {
         switch mode {
@@ -804,7 +822,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     public func tableViewSelectionDidChange(_ notification: Notification) {
         renderFoot()
         // History's line under the switch says how many changes are selected.
-        if mode == .history, suggesting == nil {
+        if mode == .history, runner?.isRunning != true {
             infoLabel.stringValue = historyInfo
             infoLabel.toolTip = historyInfo.isEmpty ? nil : historyInfo
         }

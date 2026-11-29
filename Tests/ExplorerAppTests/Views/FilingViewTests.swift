@@ -248,6 +248,147 @@ extension UITests {
             #expect(page.bannerLabel.stringValue == "Suggest Places needs credit or a key first." && !page.banner.isHidden)
         }
 
+        /// Answers only once it is let go, so that a test can do things while a run is under way.
+        nonisolated final class WaitingModel: FilingModel, @unchecked Sendable {
+            let name = "gpt-6.2-sol"
+            let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+            let files: [[String: String]]
+            // The lock guards the three below.
+            private let lock = NSLock()
+            private var held: [CheckedContinuation<Void, Never>] = []
+            private var open = false
+            private var count = 0
+            init(_ files: [[String: String]]) { self.files = files }
+
+            var asked: Int {
+                lock.lock(); defer { lock.unlock() }
+                return count
+            }
+
+            func letGo() {
+                lock.lock()
+                open = true
+                let waiting = held
+                held = []
+                lock.unlock()
+                waiting.forEach { $0.resume() }
+            }
+
+            func answer(_ request: String, schema: Data) async throws -> FilingReply {
+                await withCheckedContinuation { continuation in
+                    lock.lock()
+                    count += 1
+                    let go = open
+                    if !go { held.append(continuation) }
+                    lock.unlock()
+                    if go { continuation.resume() }
+                }
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+                return FilingReply(text: text, model: name, inputTokens: 20_000, cachedTokens: 0, outputTokens: 2_000)
+            }
+        }
+
+        /// A home with one loose bill, the model that waits, and where the runs are kept.
+        private func waitingRun() throws -> (TestWorld, BrowserScratch, WaitingModel, FilingRecords, URL) {
+            let world = TestWorld()
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            try scratch.makeFolder("Documents/Bills")
+            scratch.makeFile("Documents/Bills/Gas bill.pdf", contents: "Gas bill for October")
+            scratch.makeFile("Downloads/Water bill.pdf", contents: "Water bill for November")
+            let model = WaitingModel([["file": "Downloads/Water bill.pdf", "action": "move", "to": "Documents/Bills", "reason": "A household bill"]])
+            let runs = scratch.url.appendingPathComponent("Library/Runs")
+            var records = FilingRecords.inMemory()
+            records.asking = FilingAsking(home: scratch.url, reading: .bytes, runs: FilingRunStore(folder: runs), setup: .inMemory(key: "sk-test"),
+                                          model: { _ in model })
+            world.services.useFiling(records)
+            return (world, scratch, model, records, runs)
+        }
+
+        @Test func aRunIsKeptAndTheGateGivenBackThoughThePageThatStartedItIsGone() async throws {
+            // The scratch home lasts as long as it is held: it is named here so that it outlives the run.
+            let (world, scratch, model, records, runs) = try waitingRun()
+            defer { withExtendedLifetime(scratch) {} }
+            let asking = try #require(records.asking)
+
+            // A run is started on a page. While the model is still answering, the page goes: another place is shown
+            // in its window, and the Filing page is made anew when it is shown again.
+            var first: FilingViewController? = FilingViewController(services: world.services)
+            first?.loadViewIfNeeded()
+            await first?.loading?.value
+            first?.show(.filing, selecting: [])
+            await first?.loading?.value
+            first?.startSuggesting()
+            #expect(asking.runner.isRunning && asking.gate.isTaken)
+            #expect(await HiddenWindows.waitUntil { model.asked == 1 })
+            weak let gone = first
+            first = nil
+            #expect(await HiddenWindows.waitUntil { gone == nil })
+
+            // The model answers with no page there: the run is kept all the same. Its suggestion waits, its record
+            // is written, what it cost is counted, and the gate is given back.
+            model.letGo()
+            await asking.runner.finishing?.value
+            #expect(await records.proposals.pending().count == 1)
+            #expect(names(in: runs).count == 1)
+            #expect(asking.money.spent() > 0)
+            #expect(!asking.runner.isRunning && !asking.gate.isTaken)
+
+            // The page shown next has the suggestion and says what the run did, once.
+            let second = FilingViewController(services: world.services)
+            second.loadViewIfNeeded()
+            await show(second)
+            #expect(second.proposals.count == 1 && second.suggesting == nil)
+            #expect(second.bannerLabel.stringValue.hasPrefix("Suggested places for 1 of 1 file. gpt-6.2-sol"))
+            #expect(second.bannerAction == .showRecord && !second.banner.isHidden)
+            #expect(FileManager.default.fileExists(atPath: try #require(second.lastRunFile).path))
+            #expect(second.suggestButton.isEnabled && second.progressBar.isHidden)
+            let third = FilingViewController(services: world.services)
+            third.loadViewIfNeeded()
+            await show(third)
+            #expect(third.proposals.count == 1 && third.bannerLabel.stringValue.isEmpty)
+
+            // And the next run starts: nothing was left held.
+            second.startSuggesting()
+            #expect(asking.runner.isRunning)
+            await second.suggesting?.value
+            #expect(model.asked == 2 && !asking.gate.isTaken)
+        }
+
+        @Test func aPageShownWhileARunIsUnderWayShowsItAndCanStopIt() async throws {
+            let (world, scratch, model, records, _) = try waitingRun()
+            defer { withExtendedLifetime(scratch) {} }
+            let asking = try #require(records.asking)
+            var first: FilingViewController? = FilingViewController(services: world.services)
+            first?.loadViewIfNeeded()
+            first?.show(.filing, selecting: [])
+            await first?.loading?.value
+            first?.startSuggesting()
+            #expect(await HiddenWindows.waitUntil { model.asked == 1 })
+            first = nil
+
+            // A page made while the run is under way shows it as its own would: the line, the bar, Stop, and no
+            // second run.
+            let second = FilingViewController(services: world.services)
+            second.loadViewIfNeeded()
+            await show(second)
+            #expect(second.suggesting != nil)
+            #expect(!second.progressBar.isHidden && !second.stopButton.isHidden && !second.suggestButton.isEnabled)
+            #expect(second.infoLabel.stringValue == asking.runner.progress?.line && !second.infoLabel.stringValue.isEmpty)
+            second.startSuggesting()
+            #expect(model.asked == 1)
+
+            // Stop from this page stops the run the other page started.
+            second.stopSuggesting(nil)
+            #expect(asking.runner.progress?.line == "Stopping…")
+            #expect(await HiddenWindows.waitUntil { second.infoLabel.stringValue == "Stopping…" })
+            model.letGo()
+            await second.suggesting?.value
+            #expect(second.suggesting == nil && !asking.runner.isRunning && !asking.gate.isTaken)
+            #expect(second.progressBar.isHidden && second.stopButton.isHidden && second.suggestButton.isEnabled)
+            #expect(!second.bannerLabel.stringValue.isEmpty && !second.banner.isHidden)
+        }
+
         @Test func thePageOpensOnToReviewEvenWithNothingToReviewAndChangesInHistory() async throws {
             let (world, page, scratch, records) = try setUp()
             // A change is on record and nothing waits to be reviewed.
