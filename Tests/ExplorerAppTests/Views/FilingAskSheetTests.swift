@@ -312,10 +312,10 @@ extension UITests {
             #expect(sheet.creditState == .notOpen)
             #expect(sheet.providerControl.selectedSegment == 1 && shown(sheet) == [.provider, .server, .key, .ownModel, .automatic])
             #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
-            // Credit is still there to look at, and says why it cannot be used.
+            // Credit is still there to look at, and says why it cannot be used; with no models known, none are offered.
             sheet.providerControl.selectedSegment = 0
             sheet.somethingChanged(nil)
-            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+            #expect(shown(sheet) == [.provider, .credit, .automatic])
             #expect(sheet.creditValue.stringValue == "Not available yet" && sheet.creditButtons.arrangedSubviews.isEmpty)
             #expect(!sheet.suggestButton.isEnabled)
 

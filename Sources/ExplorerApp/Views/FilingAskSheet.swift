@@ -429,7 +429,8 @@ final class FilingAskSheet: NSViewController {
         let paying = provider
         let shown: Set<Row>
         switch paying {
-        case .credit: shown = [.provider, .credit, .creditModel, .automatic]
+        // The model's row only once there are models to choose from.
+        case .credit: shown = offer == nil ? [.provider, .credit, .automatic] : [.provider, .credit, .creditModel, .automatic]
         case .ownKey:
             var rows: Set<Row> = [.provider, .server, .key, .automatic]
             if server == .other { rows.insert(.address) } else { rows.insert(.ownModel) }
