@@ -1,6 +1,6 @@
 # How Explorer is built
 
-Explorer is a Swift package (Swift 6 language mode, macOS 27) with one dependency:
+Explorer is a Swift package (Swift 6 language mode, for macOS 26 and later) with one dependency:
 [Sparkle](https://sparkle-project.org), which installs updates and is used only by
 `Sources/ExplorerApp/Services/Updates.swift`. `scripts/build-app.sh` turns its executable into an app bundle;
 everything else is plain `swift build` and `swift test`.

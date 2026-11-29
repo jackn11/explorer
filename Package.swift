@@ -18,7 +18,7 @@ import PackageDescription
 // is a run-time trap in Swift 6).
 let package = Package(
     name: "Explorer",
-    platforms: [.macOS(.v27)],
+    platforms: [.macOS(.v26)],
     dependencies: [
         .package(url: "https://github.com/sparkle-project/Sparkle", exact: "2.10.1"),
     ],

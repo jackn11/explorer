@@ -43,7 +43,22 @@ echo "imports: $(echo "$IMPORTS" | wc -l | tr -d ' ') symbols, none undeclared"
 step "assemble $NAME.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN" "$APP/Contents/MacOS/$NAME"
+# The package build writes the app's minimum system into the binary a second time, as the SDK it was linked
+# with (a build by Xcode writes the SDK's own version there). macOS reads that number where a change is
+# meant only for apps built with a newer SDK: an app that says it was linked with an older one is treated
+# as an older app. So the binary is told the SDK it really was built with. Its minimum system stays the
+# package's, which has to be the one Info.plist names.
+SDK_VERSION=$(xcrun --show-sdk-version)
+MINIMUM=$(xcrun vtool -show-build "$BIN" | awk '$1 == "minos" { print $2; exit }')
+PLIST_MINIMUM=$(/usr/libexec/PlistBuddy -c "Print :LSMinimumSystemVersion" Resources/Info.plist)
+if [[ -z "$MINIMUM" || "$MINIMUM" != "$PLIST_MINIMUM" ]]; then
+  echo "The binary's minimum system (${MINIMUM:-none}; Package.swift) and Info.plist's ($PLIST_MINIMUM) differ."
+  exit 1
+fi
+xcrun vtool -set-build-version macos "$MINIMUM" "$SDK_VERSION" -replace -output "$APP/Contents/MacOS/$NAME" "$BIN"
+STAMP=$(xcrun vtool -show-build "$APP/Contents/MacOS/$NAME" | awk '$1 == "minos" || $1 == "sdk" { printf "%s %s ", $1, $2 }')
+[[ "$STAMP" == "minos $MINIMUM sdk $SDK_VERSION " ]] || { echo "The binary does not say minos $MINIMUM, sdk $SDK_VERSION: $STAMP"; exit 1; }
+echo "runs on macOS $MINIMUM and later; built with the macOS $SDK_VERSION SDK"
 cp Resources/Info.plist "$APP/Contents/Info.plist"
 BUILD_NUMBER=${EXPLORER_BUILD:-$(git rev-list --count HEAD 2>/dev/null || echo 0)}
 /usr/libexec/PlistBuddy -c "Set :CFBundleVersion $BUILD_NUMBER" "$APP/Contents/Info.plist"

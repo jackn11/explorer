@@ -445,7 +445,11 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         group.label = "View"
         group.paletteLabel = "View"
         group.toolTip = "Show items as icons, in a list, in columns, or in a gallery"
-        group.role = .valueSelection
+        // The group picks one value (a view), it is not a row of tabs. macOS 27 can be told so; macOS 26 has
+        // no such property and draws a group one way only.
+        if #available(macOS 27.0, *) {
+            group.role = .valueSelection
+        }
         let actions = [
             #selector(BrowserWindowController.viewAsIcons(_:)), #selector(BrowserWindowController.viewAsList(_:)),
             #selector(BrowserWindowController.viewAsColumns(_:)), #selector(BrowserWindowController.viewAsGallery(_:)),
