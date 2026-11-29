@@ -8,7 +8,12 @@
 #   EXPLORER_SIGN_IDENTITY="Developer ID Application: <name> (<team>)" \
 #   EXPLORER_NOTARY_PROFILE=<profile made with `xcrun notarytool store-credentials`> scripts/make-release.sh
 # Without them the app is signed ad hoc: on another Mac it opens only after System Settings > Privacy &
-# Security > Open Anyway, and README.md says so.
+# Security > Open Anyway, and README.md says so. An ad-hoc signature is also new with every build, so every
+# update makes macOS ask for the app's permissions again. Without a Developer ID, sign every release with
+# one certificate of your own to keep them (it does not take the Open Anyway step away):
+#   scripts/make-signing-certificate.sh        once; it says what to keep safe
+#   EXPLORER_SIGN_IDENTITY="Explorer Releases" \
+#   EXPLORER_SIGN_KEYCHAIN=~/.config/explorer-release/signing.keychain-db scripts/make-release.sh
 #
 # Copies of Explorer find a release through dist/appcast.xml (Sparkle's list of releases, named by SUFeedURL
 # in Info.plist), which is signed with the private half of SUPublicEDKey: a file holding that key, base64,
@@ -28,7 +33,8 @@ trap 'rm -rf "$STAGE"' EXIT
 ditto "$APP" "$STAGE/Explorer.app"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Explorer $VERSION" -srcfolder "$STAGE" -fs APFS -format UDZO -ov "$DMG" > /dev/null
-if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+# The disk image is signed too when Apple is to notarize it (Apple's timestamp comes with a Developer ID).
+if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" && -n "${EXPLORER_NOTARY_PROFILE:-}" ]]; then
   codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --timestamp "$DMG"
 fi
 if [[ -n "${EXPLORER_NOTARY_PROFILE:-}" ]]; then

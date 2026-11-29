@@ -151,7 +151,9 @@ scripts/build-app.sh --install      # builds, signs and puts Explorer in ~/Appli
 ```
 
 `scripts/build-app.sh` alone leaves the app in `build/Explorer.app`. `scripts/make-release.sh` makes the
-.dmg and .zip in `dist/`; it says at its top how to sign them with a Developer ID and have them notarized.
+.dmg and .zip in `dist/`; it says at its top how to sign them with a Developer ID and have them notarized,
+or with a certificate of your own (`scripts/make-signing-certificate.sh`), so that macOS keeps the
+permissions people gave Explorer when they update.
 
 ### Tests and tools
 

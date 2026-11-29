@@ -5,12 +5,18 @@
 #   scripts/build-app.sh             build and sign build/Explorer.app
 #   scripts/build-app.sh --install   the same, then install it in ~/Applications
 #
-# Signing: with EXPLORER_SIGN_IDENTITY set to one of your code-signing identities ("Developer ID
-# Application: …" to hand the app to others, "Apple Development: …" for your own Macs), the app is signed
-# with it and the hardened runtime; otherwise it is signed "ad hoc", which runs on the Mac that built it.
-# macOS ties the permissions you give Explorer (Full Disk Access, controlling Finder) to the app's identifier
-# and signature: an ad-hoc signature changes with every build, so those permissions may have to be given
-# again after an update. A stable identity keeps them.
+# Signing: with EXPLORER_SIGN_IDENTITY set to one of your code-signing identities, the app is signed with
+# it; otherwise it is signed "ad hoc", which runs on the Mac that built it.
+#   "Developer ID Application: …" to hand the app to others (scripts/make-release.sh has Apple notarize it),
+#   "Apple Development: …" for your own Macs: both are signed with the hardened runtime.
+#   A certificate you made yourself (scripts/make-signing-certificate.sh): a plain signature. The hardened
+#   runtime only loads frameworks signed by Apple or by the same team, and such a certificate has no team,
+#   so with it the app could not load the frameworks inside it. EXPLORER_SIGN_KEYCHAIN names the keychain
+#   file that script made; it is unlocked with the password in the file beside it.
+# macOS ties the permissions you give Explorer (Full Disk Access, controlling Finder, the folders it asks
+# for) to the app's identifier and to who signed it. An ad-hoc signature names nobody: it is the fingerprint
+# of that one build, so every update is a stranger to macOS and every permission has to be given again. Any
+# of the identities above stays the same from build to build, and the permissions stay with it.
 set -euo pipefail
 cd "$(dirname "$0")/.."
 INSTALL=0
@@ -80,10 +86,28 @@ step "strip debug paths"
 strip -S "$APP/Contents/MacOS/$NAME"
 
 step "sign"
+# Whether the identity belongs to a team (a Developer ID or an Apple Development certificate does, a
+# certificate made by scripts/make-signing-certificate.sh does not): a small file is signed with it and
+# asked. Only an identity with a team gets the hardened runtime and Apple's timestamp.
+SIGN_WITH_RUNTIME=0
+if [[ -n "${EXPLORER_SIGN_KEYCHAIN:-}" ]]; then
+  # A keychain is unlocked for the session that asks: here, where the signing happens.
+  security unlock-keychain -p "$(cat "${EXPLORER_SIGN_KEYCHAIN%.keychain-db}.password")" "$EXPLORER_SIGN_KEYCHAIN"
+fi
+if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+  PROBE=$(mktemp)
+  cp /usr/bin/true "$PROBE"
+  codesign --force --sign "$EXPLORER_SIGN_IDENTITY" "$PROBE"
+  TEAM=$(codesign -dv "$PROBE" 2>&1 | sed -n 's/^TeamIdentifier=//p')
+  rm -f "$PROBE"
+  [[ -n "$TEAM" && "$TEAM" != "not set" ]] && SIGN_WITH_RUNTIME=1
+fi
 # Sparkle's parts first, from the inside out, each with the app's identity (Sparkle's own instructions).
 sign() {
-  if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+  if [[ $SIGN_WITH_RUNTIME == 1 ]]; then
     codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --options runtime --timestamp "$@"
+  elif [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+    codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --timestamp=none "$@"
   else
     codesign --force --sign - "$@"
   fi
@@ -94,13 +118,15 @@ sign --preserve-metadata=entitlements "$PARTS/XPCServices/Downloader.xpc"
 sign "$PARTS/Autoupdate"
 sign "$PARTS/Updater.app"
 sign "$APP/Contents/Frameworks/Sparkle.framework"
-if [[ -n "${EXPLORER_SIGN_IDENTITY:-}" ]]; then
+if [[ $SIGN_WITH_RUNTIME == 1 ]]; then
   codesign --force --sign "$EXPLORER_SIGN_IDENTITY" --options runtime --timestamp \
     --entitlements Resources/Explorer.entitlements "$APP"
 else
-  codesign --force --sign - "$APP"
+  sign "$APP"
 fi
 codesign --verify --strict "$APP"
+# What macOS will know the app by (and keep its permissions under).
+codesign -d -r- "$APP" 2>&1 | sed -n 's/^designated => /signed as: /p'
 echo "built: $APP ($(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/Contents/Info.plist"), build $BUILD_NUMBER)"
 [[ $INSTALL == 1 ]] || exit 0
 
