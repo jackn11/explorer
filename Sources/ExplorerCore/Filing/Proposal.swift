@@ -187,20 +187,59 @@ public actor ProposalStore {
         var added: [Proposal] = []
         var replaced: [String] = []
         for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true { replaced.append(waiting.id) }
+        // A place the user chose for the item (`chosen`) is the user's word about the item, not about one
+        // suggestion: it goes over to the proposal that replaces the one it was made for.
+        var carried: [(from: String, to: Proposal, choice: Chosen)] = []
+        var looked: Set<String> = []
         for var proposal in new {
             if proposal.action != .leave, wasTurnedDown(proposal) {
                 if proposal.inside != nil { continue }
                 proposal = Self.left(proposal)
             }
-            for waiting in pendingNow() where waiting.item == proposal.item && !replaced.contains(waiting.id) {
-                replaced.append(waiting.id)
+            for waiting in pendingNow() where waiting.item == proposal.item {
+                if !replaced.contains(waiting.id) { replaced.append(waiting.id) }
+                if looked.insert(waiting.id).inserted, let choice = chosen[waiting.id], Self.isSameItem(waiting, proposal) {
+                    carried.append((waiting.id, proposal, choice))
+                }
             }
             added.append(proposal)
         }
         write(added.map { Line(proposal: $0) })
         keep(added)
+        carry(carried)
         if !replaced.isEmpty { decide(replaced, .outOfDate) }
         return added
+    }
+
+    /// Writes each choice again for the proposal that replaced the one it was made for, with its tick as it was;
+    /// where the new proposal itself says what was chosen, no choice is needed and the suggestion stands.
+    private func carry(_ carried: [(from: String, to: Proposal, choice: Chosen)]) {
+        let time = Date()
+        var lines: [Line] = []
+        for (from, proposal, choice) in carried where !Self.says(proposal, choice) {
+            let again = Chosen(id: proposal.id, to: choice.to, trash: choice.trash, time: time)
+            let tick = Tick(id: proposal.id, ticked: !unticked.contains(from), time: time)
+            lines += [Line(choice: again), Line(tick: tick)]
+            chosen[proposal.id] = again
+            apply(tick)
+        }
+        write(lines)
+    }
+
+    /// True when the new proposal is for the very item the old one was, unchanged since: the same file, and for a
+    /// file the same date of its last change (a folder's date changes with what is put in it or taken out).
+    static func isSameItem(_ old: Proposal, _ new: Proposal) -> Bool {
+        guard let identity = old.identity, identity == new.identity else { return false }
+        let isFolder = (try? new.itemURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])).map { $0.isDirectory == true && $0.isPackage != true } ?? false
+        if !isFolder, let before = old.modified, let now = new.modified, abs(now.timeIntervalSince(before)) > 1 { return false }
+        return true
+    }
+
+    /// True when a proposal suggests what the user chose: the Trash, or a move into the folder chosen.
+    static func says(_ proposal: Proposal, _ choice: Chosen) -> Bool {
+        if choice.trash == true { return proposal.action == .trash }
+        guard proposal.action == .move, proposal.contents != true, let to = proposal.to, let chosen = choice.to else { return false }
+        return to.lowercased() == chosen.lowercased()
     }
 
     /// Takes what a run gives while it is under way (`FilingAssistant.run`'s `deliver`): its new proposals, each

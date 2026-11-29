@@ -877,7 +877,7 @@ extension UITests {
         }
 
         /// A place the user chose (a folder, or the Trash) holds when the page is made again, as it is each time
-        /// it is shown; it goes with its suggestion when that is replaced; filing writes it down as before.
+        /// it is shown, and when a new suggestion for the item replaces its own; filing writes it down as before.
         @Test func aChosenPlaceHoldsOnTheNextPageAndGoesWithItsSuggestion() async throws {
             let (world, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")
@@ -937,18 +937,19 @@ extension UITests {
             next.setTicked([photoID], false)
             await next.marking?.value
 
-            // A new suggestion for the scan takes the place of the one the choice was for: the choice goes with it.
+            // A new suggestion for the scan takes the place of the one the choice was for: the choice is the user's
+            // word about the scan, so it goes over to the new one, ticked as it was.
             await records.proposals.add([Proposal(by: "test model", item: scan, action: .move, to: garden, reason: "a garden plan")])
             next = await newPage()
             let newScanID = try id("scan.pdf", on: next)
-            #expect(newScanID != scanID && next.choices[newScanID] == nil)
-            #expect(next.choices.count == 3)
+            #expect(newScanID != scanID && place(next.choices[newScanID]) == bills.standardized.path)
+            #expect(next.choices.count == 4)
             #expect(Set(next.tickedProposals().map(\.itemURL.lastPathComponent)) == ["scan.pdf", "Setup.dmg", "seeds.pdf"])
 
             // Filing writes down what was chosen, as before: the Trash, and a folder other than the suggested one.
             next.fileTicked(nil)
             await next.working?.value
-            #expect(names(in: world.trash.folder) == ["Setup.dmg"] && names(in: garden) == ["seeds.pdf", "scan.pdf"])
+            #expect(names(in: world.trash.folder) == ["Setup.dmg"] && names(in: garden) == ["seeds.pdf"] && names(in: bills) == ["scan.pdf"])
             let decided = await records.proposals.all()
             #expect(decided.first { $0.proposal.id == diskID }?.decided?.trash == true)
             #expect(decided.first { $0.proposal.id == seedsID }?.decided?.to == garden.standardized.path)

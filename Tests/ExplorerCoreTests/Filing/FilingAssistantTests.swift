@@ -656,6 +656,35 @@ import Testing
         #expect(run.calls[0].files == singles.filter(newFiles.contains) + [singles.first { !newFiles.contains($0) }!])
     }
 
+    @Test func aChosenPlaceGoesOverToWhatARunSuggestsForTheSameItem() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let only: Set<String> = ["Downloads/empty.txt", "Downloads/Water bill 2026-10.pdf"]
+        let empty = home.home.appendingPathComponent("Downloads/empty.txt")
+        let bill = home.home.appendingPathComponent("Downloads/Water bill 2026-10.pdf")
+        let bills = home.home.appendingPathComponent("Home/Bills", isDirectory: true)
+        let store = ProposalStore()
+        // From an earlier run: the user sent the empty file to the Trash and gave the bill the bills folder.
+        let earlier = await store.add([Proposal(by: "m", item: empty, action: .leave, reason: ""),
+                                       Proposal(by: "m", item: bill, action: .leave, reason: "")])
+        await store.chooseTrash([earlier[0].id])
+        await store.choose([earlier[1].id], folder: bills)
+        // The run, its answers taken as they come: another place for the empty file, the bills folder for the bill.
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/empty.txt", "move", "Home/Bills"),
+                                                                              Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills")]]),
+                                            only: only, deliver: { [given, store] in given.add($0); await store.take($0) })
+        #expect(!given.all.isEmpty && run.proposals.count == 2)
+        let waiting = await store.pending()
+        let choices = await store.choicesPending()
+        let newEmpty = try #require(waiting.first { $0.item == empty.standardized.path })
+        let newBill = try #require(waiting.first { $0.item == bill.standardized.path })
+        // The empty file stays in the Trash group; the bill's suggestion now is what the user chose: no choice.
+        #expect(choices[newEmpty.id]?.trash == true)
+        #expect(choices[newBill.id] == nil && newBill.action == .move && newBill.to == bills.standardized.path)
+        #expect(await store.untickedPending().isEmpty)
+    }
+
     @Test func aLooseFoldersAnswersAreGivenOnceEveryRequestAboutItIsAnswered() async throws {
         let home = try Home()
         try addTrip(to: home)
