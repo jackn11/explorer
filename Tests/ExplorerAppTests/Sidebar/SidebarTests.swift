@@ -75,6 +75,26 @@ extension UITests {
 
         // MARK: Drops
 
+        /// The end of a drag is told to every view the drag passed over, the sidebar's list among them. The
+        /// system's list class has no method for that, so there is nothing to pass it on to: passed on all the
+        /// same, it raised an exception inside the system's own end of the drag, after which no window showed
+        /// its resize arrows again until Explorer was opened anew. (With that mistake back, the exception ends
+        /// this whole test run.)
+        @Test func theEndOfADragIsPassedOnOnlyWhereTheSystemsListTakesIt() throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let outline = rig.sidebar.outlineView
+            #expect(SidebarOutlineView.systemListEndsDrags == NSOutlineView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:))))
+            let told = outline.onDragLeft
+            var ends = 0
+            outline.onDragLeft = {
+                told?()
+                ends += 1
+            }
+            outline.draggingEnded(FakeDraggingInfo(files: [], sequence: 1))
+            #expect(ends == 1)
+        }
+
         /// Files dropped on a favourite folder's row go into it, moved on the same disk; on the Trash's row
         /// they go to the Trash; between rows nothing (no favourite is added from Explorer).
         @Test func filesDroppedOnAFolderRowGoIntoItAndOnTheTrashToTheTrash() async throws {
