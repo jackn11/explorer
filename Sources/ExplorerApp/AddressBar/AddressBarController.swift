@@ -483,13 +483,17 @@ public final class AddressBarView: NSView {
         // starts exactly there on the left, and on the right reaches as far as the field itself does, so
         // that the insertion point after the last character is never cut.
         let sideRoom = field.alignmentRectInsets.right
+        // Just below required, so that `clearOfTheCorner` can hold the field short of it.
+        let fieldEnd = fieldClip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.trailingInset + sideRoom)
+        fieldEnd.priority = NSLayoutConstraint.Priority(NSLayoutConstraint.Priority.required.rawValue - 1)
         NSLayoutConstraint.activate([
             iconLeading,
             iconView.centerYAnchor.constraint(equalTo: centerYAnchor),
             iconView.widthAnchor.constraint(equalToConstant: 16),
             iconView.heightAnchor.constraint(equalToConstant: 16),
             fieldClip.leadingAnchor.constraint(equalTo: iconView.trailingAnchor, constant: Self.iconGap),
-            fieldClip.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.trailingInset + sideRoom),
+            fieldEnd,
+            fieldClip.trailingAnchor.constraint(lessThanOrEqualTo: trailingAnchor, constant: -Self.trailingInset + sideRoom),
             fieldClip.topAnchor.constraint(equalTo: topAnchor),
             fieldClip.bottomAnchor.constraint(equalTo: bottomAnchor),
             field.leadingAnchor.constraint(equalTo: fieldClip.leadingAnchor),
@@ -519,13 +523,25 @@ public final class AddressBarView: NSView {
         return NSSize(width: NSView.noIntrinsicMetric, height: drawsCapsule ? Self.ownHeight : Self.toolbarHeight)
     }
 
+    /// Along the foot of the window the bar runs into the window's lower right corner, which belongs to the
+    /// window: macOS resizes the window from there. A text field brings a pointer of its own (the I-beam,
+    /// and the field editor's while the path is being edited), and where it reaches into that corner the
+    /// pointer does not change to the window's resize arrows. So there the field ends where the system's
+    /// corner-adapted safe area ends (`NSView.LayoutRegion`), which is the window's corner radius from its
+    /// edge; where the bar ends short of a corner (a preview pane beside it, a full-screen window) that
+    /// leaves the field as it is.
+    private lazy var clearOfTheCorner: NSLayoutConstraint = fieldClip.trailingAnchor.constraint(
+        lessThanOrEqualTo: layoutGuide(for: .safeArea(cornerAdaptation: .horizontal)).trailingAnchor)
+
     /// True while the bar stands along the foot of the window (`AddressBarAccessoryController`) instead of
-    /// in the toolbar: no capsule, the smaller text, and the list of suggestions opens above it.
+    /// in the toolbar: no capsule, the smaller text, the list of suggestions opens above it, and the text
+    /// keeps out of the window's corner (`clearOfTheCorner`).
     public var isInBottomBar = false {
         didSet {
             guard isInBottomBar != oldValue else { return }
             field.font = .systemFont(ofSize: isInBottomBar ? Self.bottomTextSize : NSFont.systemFontSize)
             field.staysOutOfTheKeyLoop = isInBottomBar
+            clearOfTheCorner.isActive = isInBottomBar
             needsDisplay = true
             invalidateIntrinsicContentSize()
         }
