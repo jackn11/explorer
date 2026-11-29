@@ -23,13 +23,19 @@ Everything you use in Finder works the same way. What's different:
 - **Send to Open Dialog.** When another app asks for a file, select it in Explorer and press Command-Enter.
 - **Return opens, F2 renames**, as in Windows. Settings can switch Return back to renaming, as in Finder.
 
+<br>
+
 <p align="center">Ask a question, find the file that answers it.</p>
 
 <p align="center"><img src="docs/images/5-semantic-search.png" width="70%" alt="Semantic Search answering a question about a trip"></p>
 
+<br>
+
 <p align="center">Explorer suggests a folder for each loose file. You approve.</p>
 
 <p align="center"><img src="docs/images/6-filing.png" width="70%" alt="Filing: suggested folders for the files in Downloads, waiting for review"></p>
+
+<br>
 
 <p align="center">Uploading a file? Select it in Explorer and press Command-Enter.</p>
 
