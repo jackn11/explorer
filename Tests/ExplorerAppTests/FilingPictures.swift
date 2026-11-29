@@ -254,3 +254,90 @@ extension UITests {
         }
     }
 }
+
+extension UITests.FilingPictures {
+    /// Pictures of giving suggestions a place of one's own: a page with only files left where they are (no bar
+    /// at the foot), closed and opened; that group given a folder, with Change Folder… and the trash button on
+    /// the folder's heading; sent to the Trash instead; at the README's width, at a wider one (more of each name)
+    /// and at a narrow one.
+    @Test(.enabled(if: HiddenWindows.picturesPossible && UITests.FilingPictures.requested))
+    func picturesOfGivingSuggestionsAPlace() async throws {
+        let fm = FileManager.default
+        let root = UITests.ReadmePictures.root
+        guard !fm.fileExists(atPath: root.path) else {
+            Issue.record("\(root.path) is there already; it is left alone")
+            return
+        }
+        defer {
+            HiddenWindows.closeAll()
+            try? fm.removeItem(at: root)
+        }
+        try DemoFiles.make(at: root)
+        let documents = root.appendingPathComponent("Documents", isDirectory: true)
+        let downloads = root.appendingPathComponent("Downloads", isDirectory: true)
+        let names = ["Font Pack Installer.dmg", "Explorer Setup.dmg", "Screenshot of the garden at the end of the summer, taken from the kitchen.png"]
+        for name in names { try "made up".write(to: downloads.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+
+        let sidebar = FixtureSidebarContent(UITests.ReadmePictures.sidebar(), allTags: UITests.ReadmePictures.tags)
+        var settings = BrowserSettings()
+        settings.sidebarWidth = 220
+        settings.showsPreviewPane = false
+        let world = TestWorld(settings: settings)
+        let volumes = VolumeMonitor()
+        volumes.start()
+        let tagColors = FinderTagColors(content: sidebar)
+        world.services.sources = LiveSources(volumes: volumes, tagColors: tagColors)
+        world.services.icons = SystemIcons()
+        world.services.places = SidebarPlaces(content: sidebar, home: root)
+        world.services.tagColors = tagColors
+        world.services.components = LiveComponents(sidebarContent: sidebar, volumes: volumes, home: root)
+        let trashFolder = world.trash.folder
+        let records = FilingRecords(changes: ChangeLog(), proposals: ProposalStore(), trashFolders: { [trashFolder] })
+        world.services.useFiling(records)
+        await records.proposals.add([
+            Proposal(by: "Assistant", item: downloads.appendingPathComponent(names[0]), action: .leave, reason: "An installer; unclear if it was used"),
+            Proposal(by: "Assistant", item: downloads.appendingPathComponent(names[1]), action: .leave, reason: "An installer; unclear if it was used"),
+            Proposal(by: "Assistant", item: downloads.appendingPathComponent(names[2]), action: .leave, reason: "Nothing like it is kept"),
+        ])
+
+        let controller = BrowserWindowController(services: world.services, location: .filing, places: SystemPlaces(home: root))
+        let window = try #require(controller.window as? ExplorerWindow)
+        window.appearance = NSAppearance(named: .aqua)
+        window.setContentSize(NSSize(width: 1000, height: 670))
+        try HiddenWindows.show(window, .belowDesktop)
+        window.drawAsFocusedWindow()
+        let page = try #require(controller.content as? FilingViewController)
+        await page.loading?.value
+
+        func take(_ name: String) async throws {
+            window.drawAsFocusedWindow()
+            await HiddenWindows.settle(2)
+            func overlay(_ view: NSView) {
+                (view as? NSScrollView)?.scrollerStyle = .overlay
+                view.subviews.forEach(overlay)
+            }
+            if let frame = window.contentView?.superview { overlay(frame) }
+            await HiddenWindows.settle(0.5)
+            try HiddenWindows.checkNothingVisible()
+            try HiddenWindows.saveSnapshot(window, named: name)
+        }
+
+        // Only files to leave where they are: closed, then opened; no bar at the foot.
+        try await take("filing-8-only-left-closed")
+        page.setShowsLeft(true)
+        try await take("filing-8b-only-left-open")
+        // The group given a folder, as Change Folder… does: ticked, with the bar back.
+        let ids = page.proposals.map(\.id)
+        page.choose(ids, .folder(documents.appendingPathComponent("Installers", isDirectory: true)))
+        try await take("filing-9-given-a-folder")
+        // Wider: more of each name; narrow: the heading's buttons and the columns give way.
+        window.setContentSize(NSSize(width: 1400, height: 670))
+        try await take("filing-9b-given-a-folder-wide")
+        window.setContentSize(NSSize(width: 700, height: 670))
+        try await take("filing-9c-given-a-folder-narrow")
+        window.setContentSize(NSSize(width: 1000, height: 670))
+        // Sent to the Trash instead, as the trash button does.
+        page.choose(ids, .trash)
+        try await take("filing-9d-sent-to-trash")
+    }
+}
