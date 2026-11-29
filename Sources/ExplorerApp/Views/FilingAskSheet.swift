@@ -16,8 +16,9 @@ import ExplorerSystem
 /// where the service sells nothing yet or cannot be reached and no credit was bought before.
 ///
 /// Opened before a run only while no way of paying is set up; once one is, Suggest Places asks at once, and the
-/// sheet is opened from the Filing page's options menu instead (`Purpose.options`), where its default button
-/// keeps what is chosen and starts nothing.
+/// sheet is opened by the round button beside it instead (`Purpose.options`), where its default button keeps what
+/// is chosen and starts nothing. Both ways it holds whether suggestions are also made automatically and the month's
+/// limit for those; opened for its options it also says what this month has cost and can show the record of runs.
 final class FilingAskSheet: NSViewController {
     /// What the sheet is opened for.
     nonisolated enum Purpose: Equatable {
@@ -28,8 +29,7 @@ final class FilingAskSheet: NSViewController {
         case options
     }
 
-    /// The options menu's item that opens the sheet, and the sheet's title then.
-    static let optionsItem = "Payment and Model…"
+    /// The sheet's title when it is opened for its options.
     static let optionsTitle = "Payment and Model"
     /// The default button's title when the sheet is opened for its options.
     static let optionsDone = "Done"
@@ -40,8 +40,11 @@ final class FilingAskSheet: NSViewController {
         var key: String?
         /// New loose files are asked about without pressing Suggest Places.
         var automatic: Bool
+        /// Dollars a month for those (0: no limit); nil when left as it was. The page keeps it with the spend.
+        var limit: Double? = nil
 
-        /// Keeps the answer. False when the Keychain refused the key (nothing else is changed then).
+        /// Keeps the answer, all but the limit. False when the Keychain refused the key (nothing else is changed
+        /// then).
         func save(to setup: FilingSetup) -> Bool {
             if let key, !key.isEmpty, !setup.saveSecret(.ownKey, key) { return false }
             setup.saveChoice(choice)
@@ -93,7 +96,24 @@ final class FilingAskSheet: NSViewController {
     }
 
     /// The grid's rows; which show depends on the way of paying.
-    nonisolated enum Row: Int, CaseIterable { case provider, credit, creditModel, server, address, key, ownModel, ownModelName, automatic }
+    nonisolated enum Row: Int, CaseIterable {
+        case provider, credit, server, address, key, creditModel, ownModel, ownModelName, automatic, limit, spent
+    }
+
+    /// The grid's sections, each under a thin line: how it is paid for, the model, suggesting automatically and its
+    /// limit, and what this month has cost (opened for its options).
+    static let sections: [[Row]] = [[.provider, .credit, .server, .address, .key], [.creditModel, .ownModel, .ownModelName],
+                                    [.automatic, .limit], [.spent]]
+
+    /// The sheet's width.
+    static let width: CGFloat = 540
+
+    /// What suggestions have cost this month, for the sheet opened for its options.
+    nonisolated struct Spent: Equatable {
+        var total: Double
+        /// What the suggestions Explorer made by itself cost of that.
+        var byItself: Double
+    }
 
     /// How long the sheet looks for a payment after the page to pay on was opened: this many looks.
     static let mostLooks = 400
@@ -111,6 +131,12 @@ final class FilingAskSheet: NSViewController {
     let looseCount: Int
     let purpose: Purpose
     let automatic: Bool
+    /// The month's limit for the suggestions Explorer makes by itself, as it was when the sheet opened.
+    let limit: Double
+    /// What this month has cost; nil before a run (nothing to say yet).
+    let spent: Spent?
+    /// Shows the record of runs; nil where there is none to show.
+    let showRuns: (() -> Void)?
     /// What the run is about, when not the loose files ("1 dropped item.").
     let subject: String?
 
@@ -148,12 +174,19 @@ final class FilingAskSheet: NSViewController {
     /// "Model:" beside the typed name, where no list of models stands above it (another server).
     let ownModelCaption = NSTextField(labelWithString: "Model:")
     let automaticBox = NSButton(checkboxWithTitle: "Suggest automatically for new files", target: nil, action: nil)
-    let sentLabel = NSTextField(labelWithString: "")
+    let limitPopup = NSPopUpButton()
+    let spentLabel = NSTextField(labelWithString: "")
+    let runsButton = NSButton(title: "Show Filing Runs", target: nil, action: nil)
     let statusLabel = NSTextField(labelWithString: "")
     /// The default button: Suggest Places before a run, Done when the sheet is opened for its options.
     let suggestButton = NSButton(title: "Suggest Places", target: nil, action: nil)
     let cancelButton = NSButton(title: "Cancel", target: nil, action: nil)
     private var grid = NSGridView()
+    /// Holds the line about buying credit at no height while it says nothing, so no gap stands above the buttons.
+    private var statusCollapsed: NSLayoutConstraint?
+    /// Where each row is in the grid, and the line above each section after the first.
+    private var rowIndex: [Row: Int] = [:]
+    private var lineIndex: [Int: Int] = [:]
 
     /// What the measured models are called in the list, with what is known of each.
     static func label(forModel name: String) -> String {
@@ -169,9 +202,12 @@ final class FilingAskSheet: NSViewController {
     /// `asksAgain` false: the page asked the Keychain for the key just now, as it opened the sheet, and was refused;
     /// the refusal stands, so the sheet does not bring the same dialog back.
     init(setup: FilingSetup, credit: FilingCreditDesk?, looseCount: Int, subject: String? = nil, purpose: Purpose = .run,
-         asksAgain: Bool = true, pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default,
-         openPage: @escaping (URL) -> Void = { _ in }) {
+         asksAgain: Bool = true, limit: Double = FilingMoney.defaultLimit, spent: Spent? = nil, showRuns: (() -> Void)? = nil,
+         pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default, openPage: @escaping (URL) -> Void = { _ in }) {
         self.purpose = purpose
+        self.limit = limit
+        self.spent = purpose == .options ? spent : nil
+        self.showRuns = purpose == .options ? showRuns : nil
         self.credit = credit
         self.notifications = notifications
         self.openPage = openPage
@@ -222,7 +258,10 @@ final class FilingAskSheet: NSViewController {
     }
 
     /// Whether a row of the grid shows now.
-    func isShown(_ row: Row) -> Bool { !grid.row(at: row.rawValue).isHidden }
+    func isShown(_ row: Row) -> Bool { rowIndex[row].map { !grid.row(at: $0).isHidden } ?? false }
+
+    /// Whether the line above section `section` shows.
+    func isLineShown(above section: Int) -> Bool { lineIndex[section].map { !grid.row(at: $0).isHidden } ?? false }
 
     // MARK: What is chosen
 
@@ -256,8 +295,18 @@ final class FilingAskSheet: NSViewController {
     /// Whether a run can start with what the sheet holds now.
     var canSuggest: Bool { looseCount > 0 && canPay }
 
-    /// Whether the way of paying chosen in the sheet now could pay for a run: what the default button needs when
-    /// the sheet is opened for its options, where nothing has to be loose.
+    /// Whether what the sheet holds now can be kept, which Done needs when the sheet is opened for its options:
+    /// credit always (used up or on hold, it is still the way chosen, and the box and the limit must stay
+    /// changeable), a key of one's own once its server and model are named (with no key kept or typed, the next
+    /// Suggest Places brings the sheet again).
+    var canKeep: Bool {
+        switch provider {
+        case .credit: return true
+        case .ownKey: return FilingService.address(serverText) != nil && !modelText.isEmpty
+        }
+    }
+
+    /// Whether the way of paying chosen in the sheet now could pay for a run.
     var canPay: Bool {
         switch provider {
         case .credit:
@@ -282,40 +331,20 @@ final class FilingAskSheet: NSViewController {
         }
     }
 
-    /// Who sees what is sent, in one line.
-    var sentText: String {
-        let what = " your folder names and each file’s first words."
-        let through: URL?
-        switch provider {
-        case .credit: through = offer?.server ?? FilingService.openRouter
-        case .ownKey: through = FilingService.address(serverText)
-        }
-        switch through?.host()?.lowercased() {
-        case "api.openai.com"?: return "OpenAI sees" + what
-        // A router hands the request on to a company that runs the model, which is not always the one that made it.
-        case "openrouter.ai"?: return "OpenRouter and whoever runs the model see" + what
-        case let host?: return host + " sees" + what
-        case nil: return "The server you name sees" + what
-        }
-    }
-
     // MARK: The view
 
     override func loadView() {
-        let root = NSView(frame: NSRect(x: 0, y: 0, width: 540, height: 320))
+        let root = NSView(frame: NSRect(x: 0, y: 0, width: Self.width, height: 320))
         let title = NSTextField(labelWithString: purpose == .options ? Self.optionsTitle : "Suggest places for your loose files")
         title.font = .systemFont(ofSize: 15, weight: .semibold)
         // What a run would be about; opened for its options, the sheet is about no files.
         let body = NSTextField(wrappingLabelWithString: subject
             ?? "\(looseCount == 1 ? "1 loose file" : "\(looseCount) loose files") in Downloads and on the Desktop.")
         if purpose == .options { suggestButton.title = Self.optionsDone }
-        sentLabel.toolTip = "Every request and answer is kept in Filing Runs."
-        for label in [sentLabel, statusLabel] {
-            label.textColor = .secondaryLabelColor
-            label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            label.lineBreakMode = .byTruncatingTail
-            label.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
-        }
+        statusLabel.textColor = .secondaryLabelColor
+        statusLabel.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        statusLabel.lineBreakMode = .byTruncatingTail
+        statusLabel.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
         providerControl.selectedSegment = initial.provider == .credit ? 0 : 1
         providerControl.target = self
@@ -348,27 +377,78 @@ final class FilingAskSheet: NSViewController {
             field.widthAnchor.constraint(equalToConstant: 360).isActive = true
         }
         automaticBox.state = automatic ? .on : .off
+        automaticBox.target = self
+        automaticBox.action = #selector(automaticChanged(_:))
+        for amount in FilingMoney.limits {
+            limitPopup.addItem(withTitle: Self.limitTitle(amount))
+            limitPopup.lastItem?.representedObject = amount
+        }
+        limitPopup.selectItem(at: FilingMoney.limits.firstIndex(of: limit) ?? FilingMoney.limits.firstIndex(of: FilingMoney.defaultLimit) ?? 0)
+        limitPopup.setAccessibilityLabel("Limit for Automatic Suggestions")
+        spentLabel.stringValue = spent.map(Self.spentText) ?? ""
+        let spentRow = NSStackView(views: [spentLabel, runsButton])
+        spentRow.orientation = .horizontal
+        spentRow.spacing = 12
+        runsButton.bezelStyle = .push
+        runsButton.controlSize = .small
+        runsButton.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        runsButton.target = self
+        runsButton.action = #selector(runsClicked(_:))
+        runsButton.isHidden = showRuns == nil
 
+        var captions: [NSTextField] = [ownModelCaption]
         func caption(_ text: String) -> NSTextField {
             let label = NSTextField(labelWithString: text)
             label.alignment = .right
+            captions.append(label)
             return label
         }
-        grid = NSGridView(views: [
-            [caption("Pay with:"), providerControl],
-            [caption("Credit:"), creditRow],
-            [caption("Model:"), creditModelPopup],
-            [caption("Server:"), serverPopup],
-            [caption("Address:"), addressField],
-            [caption("Key:"), keyField],
-            [caption("Model:"), ownModelPopup],
-            [ownModelCaption, ownModelField],
-            [NSGridCell.emptyContentView, automaticBox],
-        ])
+        let cells: [Row: [NSView]] = [
+            .provider: [caption("Pay with:"), providerControl],
+            .credit: [caption("Credit:"), creditRow],
+            .server: [caption("Server:"), serverPopup],
+            .address: [caption("Address:"), addressField],
+            .key: [caption("Key:"), keyField],
+            .creditModel: [caption("Model:"), creditModelPopup],
+            .ownModel: [caption("Model:"), ownModelPopup],
+            .ownModelName: [ownModelCaption, ownModelField],
+            .automatic: [NSGridCell.emptyContentView, automaticBox],
+            .limit: [caption("Limit:"), limitPopup],
+            .spent: [caption("This month:"), spentRow],
+        ]
+        // The sections in order, a thin line above each after the first.
+        var rows: [[NSView]] = []
+        for (number, section) in Self.sections.enumerated() {
+            if number > 0 {
+                let line = NSBox()
+                line.boxType = .separator
+                lineIndex[number] = rows.count
+                rows.append([line, NSGridCell.emptyContentView])
+            }
+            for row in section {
+                rowIndex[row] = rows.count
+                rows.append(cells[row] ?? [])
+            }
+        }
+        grid = NSGridView(views: rows)
         grid.rowSpacing = 10
         grid.columnSpacing = 8
         grid.column(at: 0).xPlacement = .trailing
         grid.rowAlignment = .firstBaseline
+        // Both columns have a set width, the captions' and the rest of the sheet's, so that each line spans the
+        // sheet and every section's captions line up.
+        let captionWidth = ceil(captions.map(\.intrinsicContentSize.width).max() ?? 0)
+        grid.column(at: 0).width = captionWidth
+        grid.column(at: 1).width = Self.width - 40 - captionWidth - grid.columnSpacing
+        for index in lineIndex.values {
+            let row = grid.row(at: index)
+            row.mergeCells(in: NSRange(location: 0, length: 2))
+            row.rowAlignment = .none
+            row.yPlacement = .center
+            row.topPadding = 3
+            row.bottomPadding = 3
+            grid.cell(atColumnIndex: 0, rowIndex: index).xPlacement = .fill
+        }
 
         suggestButton.keyEquivalent = "\r"
         suggestButton.target = self
@@ -377,7 +457,7 @@ final class FilingAskSheet: NSViewController {
         cancelButton.target = self
         cancelButton.action = #selector(cancel(_:))
         let showsBody = purpose == .run
-        for view in [title, body, sentLabel, grid, statusLabel, suggestButton, cancelButton] as [NSView] where view !== body || showsBody {
+        for view in [title, body, grid, statusLabel, suggestButton, cancelButton] as [NSView] where view !== body || showsBody {
             view.translatesAutoresizingMaskIntoConstraints = false
             root.addSubview(view)
         }
@@ -392,10 +472,7 @@ final class FilingAskSheet: NSViewController {
         NSLayoutConstraint.activate([
             title.topAnchor.constraint(equalTo: root.topAnchor, constant: 20),
             title.leadingAnchor.constraint(equalTo: root.leadingAnchor, constant: 20),
-            sentLabel.topAnchor.constraint(equalTo: showsBody ? body.bottomAnchor : title.bottomAnchor, constant: showsBody ? 8 : 10),
-            sentLabel.leadingAnchor.constraint(equalTo: title.leadingAnchor),
-            sentLabel.trailingAnchor.constraint(equalTo: right, constant: -20),
-            grid.topAnchor.constraint(equalTo: sentLabel.bottomAnchor, constant: 16),
+            grid.topAnchor.constraint(equalTo: showsBody ? body.bottomAnchor : title.bottomAnchor, constant: 16),
             grid.leadingAnchor.constraint(equalTo: title.leadingAnchor),
             grid.trailingAnchor.constraint(lessThanOrEqualTo: right, constant: -20),
             statusLabel.topAnchor.constraint(equalTo: grid.bottomAnchor, constant: 10),
@@ -406,8 +483,9 @@ final class FilingAskSheet: NSViewController {
             suggestButton.bottomAnchor.constraint(equalTo: root.bottomAnchor, constant: -20),
             cancelButton.centerYAnchor.constraint(equalTo: suggestButton.centerYAnchor),
             cancelButton.trailingAnchor.constraint(equalTo: suggestButton.leadingAnchor, constant: -10),
-            root.widthAnchor.constraint(equalToConstant: 540),
+            root.widthAnchor.constraint(equalToConstant: Self.width),
         ])
+        statusCollapsed = statusLabel.heightAnchor.constraint(equalToConstant: 0)
         // The sheet is as tall as what shows in it, and follows when rows come and go: this pulls harder than a
         // window's wish to keep its size, and gives way to everything the rows need.
         let snug = root.heightAnchor.constraint(equalToConstant: 0)
@@ -478,22 +556,50 @@ final class FilingAskSheet: NSViewController {
         let shown: Set<Row>
         switch paying {
         // The model's row only once there are models to choose from.
-        case .credit: shown = offer == nil ? [.provider, .credit, .automatic] : [.provider, .credit, .creditModel, .automatic]
+        case .credit: shown = offer == nil ? [.provider, .credit, .automatic, .limit] : [.provider, .credit, .creditModel, .automatic, .limit]
         case .ownKey:
-            var rows: Set<Row> = [.provider, .server, .key, .automatic]
+            var rows: Set<Row> = [.provider, .server, .key, .automatic, .limit]
             if server == .other { rows.insert(.address) } else { rows.insert(.ownModel) }
             if typesModel { rows.insert(.ownModelName) }
             shown = rows
         }
-        for row in Row.allCases {
-            grid.row(at: row.rawValue).isHidden = !shown.contains(row) || (row == .provider && credit == nil)
+        var visible = shown
+        if credit == nil { visible.remove(.provider) }
+        if spent != nil { visible.insert(.spent) }
+        for (row, index) in rowIndex {
+            grid.row(at: index).isHidden = !visible.contains(row)
+        }
+        // A line shows between two sections that both have something showing.
+        for (section, index) in lineIndex {
+            let above = Self.sections[..<section].contains { $0.contains(where: visible.contains) }
+            let here = Self.sections[section].contains(where: visible.contains)
+            grid.row(at: index).isHidden = !(above && here)
         }
         ownModelCaption.isHidden = server != .other
         creditValue.stringValue = creditText
         for case let button as NSButton in creditButtons.arrangedSubviews { button.isEnabled = buying == nil }
-        sentLabel.stringValue = sentText
         statusLabel.stringValue = paying == .credit ? status : ""
-        suggestButton.isEnabled = purpose == .run ? canSuggest : canPay
+        statusCollapsed?.isActive = statusLabel.stringValue.isEmpty
+        suggestButton.isEnabled = purpose == .run ? canSuggest : canKeep
+        limitPopup.isEnabled = automaticBox.state == .on
+    }
+
+    /// The limit's choices as the options menu named them: "$10 a Month", "No Limit".
+    static func limitTitle(_ amount: Double) -> String {
+        amount > 0 ? FilingMoney.said(amount) + " a Month" : "No Limit"
+    }
+
+    /// The month's spend, after its caption "This month:", and what of it Explorer spent by itself: "$0.42 ($0.10 by
+    /// itself)".
+    static func spentText(_ spent: Spent) -> String {
+        var line = spent.total > 0 ? FilingMoney.said(spent.total) : "Nothing spent"
+        if spent.byItself > 0 { line += " (\(FilingMoney.said(spent.byItself)) by itself)" }
+        return line
+    }
+
+    /// The limit chosen in the sheet now.
+    var chosenLimit: Double {
+        limitPopup.selectedItem?.representedObject as? Double ?? limit
     }
 
     // MARK: Credit
@@ -621,7 +727,23 @@ final class FilingAskSheet: NSViewController {
             choice.model = modelText
         }
         stopLooking()
-        onDone?(Answer(choice: choice, key: provider == .ownKey && !typedKey.isEmpty ? typedKey : nil, automatic: automaticBox.state == .on))
+        onDone?(Answer(choice: choice, key: provider == .ownKey && !typedKey.isEmpty ? typedKey : nil, automatic: automaticBox.state == .on,
+                       limit: chosenLimit == limit ? nil : chosenLimit))
+    }
+
+    /// The box for suggesting automatically: the limit, which is about those, can be changed only while it is ticked.
+    /// Not a change of the way of paying, so the sheet still follows the credit service.
+    @objc func automaticChanged(_ sender: Any?) {
+        render()
+    }
+
+    /// Show Filing Runs: what is chosen is kept as Done keeps it (where it cannot be, it is left as Cancel leaves
+    /// it), the sheet closes, and the record of runs is shown in the window.
+    @objc func runsClicked(_ sender: Any?) {
+        let show = showRuns
+        render()
+        if suggestButton.isEnabled { confirm(sender) } else { cancel(sender) }
+        show?()
     }
 
     @objc func cancel(_ sender: Any?) {

@@ -200,11 +200,21 @@ extension UITests {
                 sheet.providerControl.selectedSegment = 0
                 sheet.somethingChanged(nil)
             }
-            // Payment and Model… in the options menu: the same sheet for someone set up, which keeps what is chosen.
-            let onCredit = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_picture", creditKey: "sk-picture", offer: offer)
-            try await picture("filing-4-sheet-options-credit", FilingAskSheet(setup: onCredit, credit: desk(paid), looseCount: 0, purpose: .options))
-            let ownKey = FilingSetup.inMemory(key: "sk-picture", choice: FilingChoice(provider: .ownKey), offer: offer)
-            try await picture("filing-4-sheet-options-own-key", FilingAskSheet(setup: ownKey, credit: desk(nil), looseCount: 0, purpose: .options))
+            // Payment and Model, what the round button beside Suggest Places opens: the same sheet for someone set up,
+            // which keeps what is chosen, with automatic suggestions on, the month's spend and the record of runs.
+            let onCredit = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), automatic: true, creditAccount: "xc_picture",
+                                                creditKey: "sk-picture", offer: offer)
+            let spent = FilingAskSheet.Spent(total: 0.42, byItself: 0.10)
+            try await picture("filing-4-sheet-options-credit", FilingAskSheet(setup: onCredit, credit: desk(paid), looseCount: 0, purpose: .options,
+                                                                            limit: 10, spent: spent, showRuns: {}))
+            let ownKey = FilingSetup.inMemory(key: "sk-picture", choice: FilingChoice(provider: .ownKey), automatic: true, offer: offer)
+            try await picture("filing-4-sheet-options-own-key", FilingAskSheet(setup: ownKey, credit: desk(nil), looseCount: 0, purpose: .options,
+                                                                             limit: 10, spent: spent, showRuns: {}))
+            // Automatic suggestions off: the limit waits for the box.
+            let manual = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), automatic: false, creditAccount: "xc_picture",
+                                              creditKey: "sk-picture", offer: offer)
+            try await picture("filing-4-sheet-options-automatic-off", FilingAskSheet(setup: manual, credit: desk(paid), looseCount: 0,
+                                                                                   purpose: .options, limit: 10, spent: spent, showRuns: {}))
 
             // New loose files and folders, then the page while it asks, and after: a folder that goes whole to a
             // new place with one file in it that belongs elsewhere, a folder whose contents join a kept one, an

@@ -92,11 +92,10 @@ extension UITests {
 
         @Test func withoutACreditServiceTheSheetTakesAKeyForOpenAI() async throws {
             let sheet = await makeSheet(.inMemory(choice: FilingChoice()))
-            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic])
+            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic, .limit])
             #expect(sheet.serverPopup.itemTitles == ["OpenAI", "OpenRouter", "Another server…"] && sheet.serverPopup.indexOfSelectedItem == 0)
             #expect(sheet.ownModelPopup.itemTitles == ["gpt-6.2-sol: the most accurate",
                                                        "gpt-6-luna: cheaper", "Another model…"])
-            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
             #expect(sheet.keyField.placeholderString == "Paste your key")
             #expect(!sheet.suggestButton.isEnabled)
 
@@ -138,12 +137,11 @@ extension UITests {
             #expect(sheet.ownModelPopup.itemTitles == ["openai/gpt-6.2-sol: the most accurate",
                                                        "openai/gpt-6-luna: cheaper", "Another model…"])
             #expect(sheet.ownModelPopup.indexOfSelectedItem == 1 && sheet.modelText == "openai/gpt-6-luna")
-            #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
-            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic] && sheet.suggestButton.isEnabled)
+            #expect(shown(sheet) == [.server, .key, .ownModel, .automatic, .limit] && sheet.suggestButton.isEnabled)
 
             sheet.ownModelPopup.selectItem(at: 2)
             sheet.somethingChanged(nil)
-            #expect(shown(sheet) == [.server, .key, .ownModel, .ownModelName, .automatic])
+            #expect(shown(sheet) == [.server, .key, .ownModel, .ownModelName, .automatic, .limit])
             #expect(!sheet.suggestButton.isEnabled)
             sheet.ownModelField.stringValue = " another-maker/another-model "
             sheet.somethingChanged(nil)
@@ -162,8 +160,7 @@ extension UITests {
             let sheet = await makeSheet(.inMemory(choice: FilingChoice(provider: .ownKey)))
             sheet.serverPopup.selectItem(at: 2)
             sheet.serverChanged(nil)
-            #expect(shown(sheet) == [.server, .address, .key, .ownModelName, .automatic])
-            #expect(sheet.sentLabel.stringValue == "The server you name sees your folder names and each file’s first words.")
+            #expect(shown(sheet) == [.server, .address, .key, .ownModelName, .automatic, .limit])
             sheet.keyField.stringValue = "none"
             sheet.ownModelField.stringValue = "some-model"
             // A key is not sent across the internet unprotected.
@@ -173,7 +170,6 @@ extension UITests {
             sheet.addressField.stringValue = "http://localhost:11434/v1/chat/completions"
             sheet.somethingChanged(nil)
             #expect(sheet.suggestButton.isEnabled)
-            #expect(sheet.sentLabel.stringValue == "localhost sees your folder names and each file’s first words.")
             var answer: FilingAskSheet.Answer?
             sheet.onDone = { answer = $0 }
             sheet.confirm(nil)
@@ -194,22 +190,20 @@ extension UITests {
         @Test func someoneWithoutAKeyIsOfferedCreditFirst() async throws {
             let credit = Credit()
             let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
-            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic, .limit])
             #expect(sheet.providerControl.selectedSegment == 0)
             #expect(sheet.creditValue.stringValue == "None yet")
             #expect(sheet.creditButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } == ["Add $5", "Add $10", "Add $20"])
             #expect(sheet.creditModelPopup.itemTitles == ["Most accurate", "Cheaper (a made-up note)"])
-            #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(!sheet.suggestButton.isEnabled && sheet.statusLabel.stringValue.isEmpty)
 
             // The other way is one click away, and back.
             sheet.providerControl.selectedSegment = 1
             sheet.somethingChanged(nil)
-            #expect(shown(sheet) == [.provider, .server, .key, .ownModel, .automatic])
-            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
+            #expect(shown(sheet) == [.provider, .server, .key, .ownModel, .automatic, .limit])
             sheet.providerControl.selectedSegment = 0
             sheet.somethingChanged(nil)
-            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic])
+            #expect(shown(sheet) == [.provider, .credit, .creditModel, .automatic, .limit])
         }
 
         @Test func buyingOpensThePageToPayOnAndTheCreditShowsWhenThePaymentIsThrough() async throws {
@@ -299,7 +293,7 @@ extension UITests {
 
             // Someone who never bought credit is shown the way that works: a key of their own.
             let new = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
-            #expect(new.providerControl.selectedSegment == 1 && shown(new) == [.provider, .server, .key, .ownModel, .automatic])
+            #expect(new.providerControl.selectedSegment == 1 && shown(new) == [.provider, .server, .key, .ownModel, .automatic, .limit])
             #expect(new.creditValue.stringValue == "Not available right now" && !new.suggestButton.isEnabled)
             #expect(new.creditButtons.arrangedSubviews.isEmpty)
             new.keyField.stringValue = "sk-new"
@@ -312,12 +306,11 @@ extension UITests {
             credit.closed = true
             let sheet = await makeSheet(.inMemory(choice: FilingChoice()), credit: credit)
             #expect(sheet.creditState == .notOpen)
-            #expect(sheet.providerControl.selectedSegment == 1 && shown(sheet) == [.provider, .server, .key, .ownModel, .automatic])
-            #expect(sheet.sentLabel.stringValue == "OpenAI sees your folder names and each file’s first words.")
+            #expect(sheet.providerControl.selectedSegment == 1 && shown(sheet) == [.provider, .server, .key, .ownModel, .automatic, .limit])
             // Credit is still there to look at, and says why it cannot be used; with no models known, none are offered.
             sheet.providerControl.selectedSegment = 0
             sheet.somethingChanged(nil)
-            #expect(shown(sheet) == [.provider, .credit, .automatic])
+            #expect(shown(sheet) == [.provider, .credit, .automatic, .limit])
             #expect(sheet.creditValue.stringValue == "Not available yet" && sheet.creditButtons.arrangedSubviews.isEmpty)
             #expect(!sheet.suggestButton.isEnabled)
 
@@ -654,7 +647,7 @@ extension UITests {
             #expect(sheet.suggestButton.title == "Done" && sheet.suggestButton.isEnabled && !sheet.canSuggest)
             // Its title, and who sees what is sent; nothing about loose files, since nothing is asked.
             let words = sheet.view.subviews.compactMap { $0 as? NSTextField }.map(\.stringValue)
-            #expect(words.contains("Payment and Model") && words.contains("OpenAI sees your folder names and each file’s first words."))
+            #expect(words.contains("Payment and Model") && !words.contains { $0.contains("sees your folder names") })
             #expect(!words.contains { $0.localizedCaseInsensitiveContains("loose") })
             var answer: FilingAskSheet.Answer?
             sheet.onDone = { answer = $0 }
@@ -663,8 +656,12 @@ extension UITests {
             sheet.confirm(nil)
             #expect(answer == FilingAskSheet.Answer(choice: FilingChoice(provider: .ownKey, server: "https://api.openai.com/v1", model: "gpt-6-luna"),
                                                     key: nil, automatic: false))
-            // With nothing that could pay chosen, Done waits; Cancel is the way out.
+            // No key kept or typed is still a choice that can be kept (the next Suggest Places brings the sheet);
+            // another server with no address is not: Done waits, and Cancel is the way out.
             let none = await makeSheet(.inMemory(choice: FilingChoice(provider: .ownKey)), looseCount: 0, purpose: .options)
+            #expect(none.suggestButton.isEnabled)
+            none.serverPopup.selectItem(at: 2)
+            none.serverChanged(nil)
             #expect(!none.suggestButton.isEnabled)
             var cancelled: FilingAskSheet.Answer? = FilingAskSheet.Answer(choice: FilingChoice(), key: nil, automatic: true)
             none.onDone = { cancelled = $0 }
@@ -689,7 +686,8 @@ extension UITests {
             let setup = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit",
                                              offer: Self.offer)
             let sheet = await makeSheet(setup, credit: credit, looseCount: 0, purpose: .options) { opened.append($0) }
-            #expect(sheet.provider == .credit && sheet.creditValue.stringValue == "$0 left" && !sheet.suggestButton.isEnabled)
+            // Done is there though nothing is left: the box and the limit must stay changeable.
+            #expect(sheet.provider == .credit && sheet.creditValue.stringValue == "$0 left" && sheet.suggestButton.isEnabled)
             let five = try #require(sheet.creditButtons.arrangedSubviews.compactMap { $0 as? NSButton }.first)
             #expect(five.title == "Add $5" && five.isEnabled)
             sheet.addCredit(five)
@@ -702,6 +700,55 @@ extension UITests {
             sheet.onDone = { answer = $0 }
             sheet.confirm(nil)
             #expect(answer?.choice.provider == .credit)
+        }
+
+        @Test func withCreditUsedUpAutomaticSuggestionsCanStillBeSwitchedOff() async throws {
+            let credit = Credit()
+            credit.account = Credit.holding(left: 0, bought: 500)
+            let setup = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), automatic: true, creditAccount: "xc_made_up",
+                                             creditKey: "sk-made-up-credit", offer: Self.offer)
+            let sheet = await makeSheet(setup, credit: credit, looseCount: 0, purpose: .options)
+            var answer: FilingAskSheet.Answer?
+            sheet.onDone = { answer = $0 }
+            sheet.automaticBox.state = .off
+            sheet.automaticChanged(nil)
+            #expect(sheet.suggestButton.isEnabled && !sheet.limitPopup.isEnabled)
+            sheet.confirm(nil)
+            #expect(answer?.automatic == false && answer?.choice.provider == .credit && answer?.limit == nil)
+        }
+
+        @Test func theLimitAndTheMonthsSpendAreInTheSheetAndTheRunsOnlyInItsOptions() async throws {
+            let setup = FilingSetup.inMemory(key: "sk-kept", choice: FilingChoice(provider: .ownKey), automatic: true)
+            var shownRuns = 0
+            func sheet(_ purpose: FilingAskSheet.Purpose) -> FilingAskSheet {
+                let made = FilingAskSheet(setup: setup, credit: nil, looseCount: 3, purpose: purpose, limit: 5,
+                                          spent: .init(total: 0.42, byItself: 0.10), showRuns: { shownRuns += 1 },
+                                          notifications: NotificationCenter())
+                made.loadViewIfNeeded()
+                return made
+            }
+            // Opened for its options: the limit with what was spent beside it, and Show Filing Runs.
+            let options = sheet(.options)
+            #expect(shown(options).contains(.limit) && options.limitPopup.titleOfSelectedItem == "$5 a Month")
+            #expect(options.spentLabel.stringValue == "$0.42 ($0.10 by itself)" && options.isShown(.spent))
+            #expect(!options.runsButton.isHidden && options.runsButton.title == "Show Filing Runs")
+            #expect(FilingAskSheet.spentText(.init(total: 0, byItself: 0)) == "Nothing spent")
+            // In sections: a line above the model, above the box, and above the spend.
+            #expect(options.isLineShown(above: 1) && options.isLineShown(above: 2) && options.isLineShown(above: 3))
+            // A limit left as it was is not in the answer; a limit changed is.
+            var answers: [FilingAskSheet.Answer?] = []
+            options.onDone = { answers.append($0) }
+            options.confirm(nil)
+            #expect(answers.count == 1 && answers[0] != nil && answers[0]?.limit == nil)
+            let changed = sheet(.options)
+            changed.onDone = { answers.append($0) }
+            changed.limitPopup.selectItem(withTitle: "No Limit")
+            changed.runsClicked(nil)
+            #expect(answers.count == 2 && answers[1]?.limit == 0 && shownRuns == 1)
+
+            // Before a run (nothing set up yet): the box and the limit, but nothing spent and no runs to show.
+            let first = sheet(.run)
+            #expect(shown(first).contains(.limit) && !first.isShown(.spent) && !first.isLineShown(above: 3))
         }
 
         nonisolated final class Asked: @unchecked Sendable {

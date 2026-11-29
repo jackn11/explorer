@@ -322,13 +322,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         suggestButton.target = self
         suggestButton.action = #selector(suggestClicked(_:))
         suggestButton.toolTip = "Ask a model where the loose files in Downloads and on the Desktop belong"
-        optionsButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: "Suggest Places options")
+        optionsButton.image = NSImage(systemSymbolName: "ellipsis.circle", accessibilityDescription: FilingAskSheet.optionsTitle)
         optionsButton.imagePosition = .imageOnly
         optionsButton.isBordered = false
         optionsButton.target = self
-        optionsButton.action = #selector(showOptions(_:))
-        optionsButton.toolTip = "How suggestions are paid for, what they have cost this month, and the limit for automatic ones"
-        optionsButton.setAccessibilityLabel("Suggest Places options")
+        optionsButton.action = #selector(showPaymentAndModel(_:))
+        optionsButton.toolTip = "Payment and Model: how suggestions are paid for, automatic suggestions and their limit"
+        optionsButton.setAccessibilityLabel(FilingAskSheet.optionsTitle)
         progressBar.style = .bar
         progressBar.controlSize = .small
         progressBar.isIndeterminate = true

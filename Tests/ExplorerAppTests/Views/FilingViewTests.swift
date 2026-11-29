@@ -1317,33 +1317,6 @@ extension UITests {
             #expect(goneMenu.item(withTitle: "Show in Enclosing Folder")?.isEnabled == false)
         }
 
-        @Test func theOptionsMenuSaysWhatWasSpentAndSetsTheLimit() async throws {
-            let world = TestWorld()
-            let scratch = try BrowserScratch()
-            try scratch.makeFolder("Downloads")
-            var records = asking(scratch, model: PageModel([]), key: "sk-test")
-            records.asking!.money = .inMemory(limit: 10)
-            world.services.useFiling(records)
-            let page = FilingViewController(services: world.services)
-            page.loadViewIfNeeded()
-            await show(page)
-            #expect(!page.optionsButton.isHidden)
-            page.showOptions(page.optionsButton)
-            let menu = try #require(world.windows.poppedMenus.last)
-            #expect(menu.items.filter { !$0.isSeparatorItem }.map(\.title) == ["This month: nothing spent", "Payment and Model…",
-                                                                              "Suggest Automatically for New Files", "Limit for Automatic Suggestions",
-                                                                              "Show Filing Runs"])
-            let limits = try #require(menu.items.compactMap(\.submenu).first)
-            #expect(limits.items.map(\.title) == ["$2 a Month", "$5 a Month", "$10 a Month", "$20 a Month", "$50 a Month", "No Limit"])
-            #expect(limits.items.map(\.state) == [.off, .off, .on, .off, .off, .off])
-            page.chooseLimit(limits.items[5])
-            #expect(records.asking!.money.limit == 0)
-            let automatic = try #require(menu.items.first { $0.title.hasPrefix("Suggest Automatically") })
-            #expect(automatic.state == .off)
-            page.toggleAutomatic(automatic)
-            #expect(records.asking!.setup.automatic())
-        }
-
         @Test func aRunThatWouldCostMoreThanALittleIsConfirmedFirst() async throws {
             let world = TestWorld()
             let scratch = try BrowserScratch()

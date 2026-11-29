@@ -35,16 +35,21 @@ extension UITests {
             return records
         }
 
-        /// The Filing page in a window out of sight, as a sheet needs one.
+        /// The Filing page in a window out of sight, as a sheet needs one. The window's controller is kept for the
+        /// test's length (nothing else holds it, as the app's window manager does).
         private func pageInAWindow(_ world: TestWorld, home: BrowserScratch) async throws -> (FilingViewController, NSWindow) {
             world.windows.parksWindows = true
             let controller = BrowserWindowController(services: world.services, location: .filing, places: SystemPlaces(home: home.url))
+            Self.controllers.append(controller)
             let window = try #require(controller.window as? ExplorerWindow)
             try HiddenWindows.show(window, .offDisplay)
             let page = try #require(controller.content as? FilingViewController)
             await page.loading?.value
             return (page, window)
         }
+
+        /// The controllers of the windows made by `pageInAWindow`.
+        @MainActor private static var controllers: [BrowserWindowController] = []
 
         @Test func aPressWithAWayOfPayingSetUpAsksAtOnce() async throws {
             let home = try BrowserScratch()
@@ -219,7 +224,7 @@ extension UITests {
             #expect(model.asked == 0 && page.bannerLabel.stringValue == "Nothing was asked.")
         }
 
-        @Test func paymentAndModelInTheOptionsMenuOpensTheSheetAndStartsNothing() async throws {
+        @Test func theRoundButtonOpensPaymentAndModelWhichHoldsWhatTheMenuDid() async throws {
             defer { HiddenWindows.closeAll() }
             let home = try BrowserScratch()
             try home.makeFolder("Downloads")
@@ -227,24 +232,59 @@ extension UITests {
             let model = LeavingModel()
             let world = TestWorld()
             let setup = FilingSetup.inMemory(key: "sk-test", automatic: true)
-            world.services.useFiling(records(home, setup: setup, model: model))
+            var filing = records(home, setup: setup, model: model)
+            let runs = home.url.appendingPathComponent("Library/Filing Runs", isDirectory: true)
+            filing.asking!.runs = FilingRunStore(folder: runs)
+            filing.asking!.money = .inMemory(limit: 10)
+            world.services.useFiling(filing)
             let (page, window) = try await pageInAWindow(world, home: home)
+            #expect(page.optionsButton.accessibilityLabel() == "Payment and Model")
 
-            page.showOptions(page.optionsButton)
-            let menu = try #require(world.windows.poppedMenus.last)
-            let item = try #require(menu.items.first { $0.title == "Payment and Model…" })
-            #expect(menu.items.firstIndex(of: item) == 2 && item.isEnabled)
-            NSApp.sendAction(try #require(item.action), to: item.target, from: item)
+            // A click opens the sheet at once: no menu in between.
+            let button = page.optionsButton
+            NSApp.sendAction(try #require(button.action), to: button.target, from: button)
+            #expect(world.windows.poppedMenus.isEmpty)
             let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
             #expect(sheet.purpose == .options && sheet.suggestButton.title == "Done" && sheet.suggestButton.isEnabled)
-            // A change kept with Done: the model, and suggesting by itself switched off. Nothing is asked.
+            // What the menu held: the month's spend beside the limit, the box, the limit's choices, the runs.
+            #expect(sheet.spentLabel.stringValue == "Nothing spent" && sheet.isShown(.spent))
+            #expect(sheet.automaticBox.state == .on && sheet.limitPopup.isEnabled)
+            #expect(sheet.limitPopup.itemTitles == ["$2 a Month", "$5 a Month", "$10 a Month", "$20 a Month", "$50 a Month", "No Limit"])
+            #expect(sheet.limitPopup.titleOfSelectedItem == "$10 a Month" && !sheet.runsButton.isHidden)
+
+            // Kept with Done: the model, no limit, and suggesting by itself switched off. Nothing is asked.
             sheet.ownModelPopup.selectItem(at: 1)
             sheet.somethingChanged(nil)
+            sheet.limitPopup.selectItem(withTitle: "No Limit")
             sheet.automaticBox.state = .off
+            sheet.automaticChanged(nil)
+            #expect(!sheet.limitPopup.isEnabled)
             sheet.confirm(nil)
             #expect(window.attachedSheet == nil)
-            #expect(setup.choice().model == "gpt-6-luna" && !setup.automatic())
+            #expect(setup.choice().model == "gpt-6-luna" && !setup.automatic() && filing.asking!.money.limit == 0)
             #expect(page.suggesting == nil && model.asked == 0 && world.services.filing?.asking?.runner.isRunning == false)
+
+            // Cancel keeps nothing.
+            NSApp.sendAction(try #require(button.action), to: button.target, from: button)
+            let again = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            #expect(again.limitPopup.titleOfSelectedItem == "No Limit" && again.automaticBox.state == .off)
+            again.limitPopup.selectItem(withTitle: "$5 a Month")
+            again.cancel(nil)
+            #expect(filing.asking!.money.limit == 0)
+
+            // Show Filing Runs: what is chosen is kept, the sheet closes and the window shows the runs.
+            NSApp.sendAction(try #require(button.action), to: button.target, from: button)
+            let third = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            third.automaticBox.state = .on
+            third.automaticChanged(nil)
+            third.runsClicked(nil)
+            #expect(window.attachedSheet == nil && setup.automatic())
+            let controller = try #require(window.windowController as? BrowserWindowController)
+            guard case .folder(let shown) = controller.state.location else {
+                Issue.record("the window shows \(controller.state.location), not the runs")
+                return
+            }
+            #expect(shown.resolvingSymlinksInPath().standardizedFileURL.path == runs.resolvingSymlinksInPath().standardizedFileURL.path)
         }
     }
 }

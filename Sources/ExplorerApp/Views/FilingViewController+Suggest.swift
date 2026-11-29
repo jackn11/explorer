@@ -4,8 +4,8 @@ import ExplorerSystem
 
 /// Suggest Places: the filing assistant asked from the Filing page. Pressed with a way of paying set up, it asks at
 /// once; only while none is (the first time, or when the Keychain refused the key) a sheet (`FilingAskSheet`) comes
-/// first, saying what is sent and to whom and taking how the asking is paid for. The same sheet is the options
-/// menu's Payment and Model…, for changing that later. The run reads the home off the main thread and asks about the
+/// first, saying what is sent and to whom and taking how the asking is paid for. The same sheet, Payment and Model,
+/// is what the round button beside Suggest Places opens, for changing that later. The run reads the home off the main thread and asks about the
 /// loose files a batch at a time, with its progress and Stop on the page; its suggestions join To Review, and the
 /// run is kept whole (what was sent and what came back), which the banner's Show Record opens.
 ///
@@ -49,8 +49,9 @@ extension FilingViewController {
         startSuggesting(about: files)
     }
 
-    /// The options menu's Payment and Model…: the sheet, to change how suggestions are paid for and which model
-    /// makes them. It keeps what is chosen and asks nothing.
+    /// The round button beside Suggest Places: Payment and Model, the sheet for how suggestions are paid for, which
+    /// model makes them, whether they are also made automatically and the month's limit for those, with what this
+    /// month has cost and the record of runs. It keeps what is chosen and asks nothing.
     @objc func showPaymentAndModel(_ sender: Any?) {
         showSheet(.options, about: [])
     }
@@ -72,14 +73,24 @@ extension FilingViewController {
                 + "\(folders) loose folder\(folders == 1 ? "" : "s") in Downloads and on the Desktop."
         }
         let workspace = services.workspace
+        let money = asking.money
+        let spent = FilingAskSheet.Spent(total: money.spent(), byItself: money.spent(automaticOnly: true))
+        var runs: (() -> Void)?
+        if let folder = asking.runs.folder { runs = { [weak self] in self?.showRuns(folder) } }
         let sheet = FilingAskSheet(setup: asking.setup, credit: asking.credit, looseCount: count, subject: subject, purpose: purpose,
-                                   asksAgain: asksAgain, openPage: { workspace.open([$0], withApplicationAt: nil) })
+                                   asksAgain: asksAgain, limit: money.limit, spent: spent, showRuns: runs,
+                                   openPage: { workspace.open([$0], withApplicationAt: nil) })
         sheet.onDone = { [weak self, weak window, weak sheet] answer in
             if let sheetWindow = sheet?.view.window, let window { window.endSheet(sheetWindow) }
             guard let self, let answer else { return }
             guard answer.save(to: asking.setup) else {
                 self.showBannerMessage("The key could not be kept in your Keychain.")
                 return
+            }
+            if let limit = answer.limit {
+                money.limit = limit
+                // A limit raised lets waiting items be asked about at the next look.
+                money.note = nil
             }
             // What is set up decides the button's title.
             self.render()
@@ -184,64 +195,10 @@ extension FilingViewController {
         return await services.windows.ask(alert, in: view.window) == .alertFirstButtonReturn
     }
 
-    // MARK: Options: what it has cost, the limit, the runs
+    // MARK: The record of runs
 
-    @objc func showOptions(_ sender: NSButton) {
-        guard let asking = services.filing?.asking else { return }
-        let money = asking.money
-        let menu = NSMenu()
-        let spent = money.spent()
-        let byItself = money.spent(automaticOnly: true)
-        let limit = money.limit
-        var line = "This month: " + (spent > 0 ? FilingMoney.said(spent) : "nothing spent")
-        if byItself > 0 { line += limit > 0 ? " (\(FilingMoney.said(byItself)) of \(FilingMoney.said(limit)) by itself)" : " (\(FilingMoney.said(byItself)) by itself)" }
-        let header = NSMenuItem(title: line, action: nil, keyEquivalent: "")
-        header.isEnabled = false
-        menu.addItem(header)
-        menu.addItem(.separator())
-        let payment = NSMenuItem(title: FilingAskSheet.optionsItem, action: #selector(showPaymentAndModel(_:)), keyEquivalent: "")
-        payment.target = self
-        menu.addItem(payment)
-        let automatic = NSMenuItem(title: "Suggest Automatically for New Files", action: #selector(toggleAutomatic(_:)), keyEquivalent: "")
-        automatic.target = self
-        automatic.state = asking.setup.automatic() ? .on : .off
-        menu.addItem(automatic)
-        let limits = NSMenuItem(title: "Limit for Automatic Suggestions", action: nil, keyEquivalent: "")
-        let submenu = NSMenu()
-        for amount in FilingMoney.limits {
-            let item = NSMenuItem(title: amount > 0 ? "\(FilingMoney.said(amount)) a Month" : "No Limit", action: #selector(chooseLimit(_:)), keyEquivalent: "")
-            item.target = self
-            item.representedObject = amount
-            item.state = amount == limit ? .on : .off
-            submenu.addItem(item)
-        }
-        limits.submenu = submenu
-        menu.addItem(limits)
-        if let folder = asking.runs.folder {
-            menu.addItem(.separator())
-            let runs = NSMenuItem(title: "Show Filing Runs", action: #selector(showRuns(_:)), keyEquivalent: "")
-            runs.target = self
-            runs.representedObject = folder
-            menu.addItem(runs)
-        }
-        services.windows.popUp(menu, at: NSPoint(x: 0, y: sender.bounds.maxY + 4), in: sender)
-    }
-
-    @objc func toggleAutomatic(_ sender: NSMenuItem) {
-        guard let setup = services.filing?.asking?.setup else { return }
-        setup.saveAutomatic(!setup.automatic())
-    }
-
-    @objc func chooseLimit(_ sender: NSMenuItem) {
-        guard let amount = sender.representedObject as? Double, let money = services.filing?.asking?.money else { return }
-        money.limit = amount
-        // A limit raised lets waiting items be asked about at the next look.
-        money.note = nil
-        render()
-    }
-
-    @objc func showRuns(_ sender: NSMenuItem) {
-        guard let folder = sender.representedObject as? URL else { return }
+    /// The folder of kept runs, shown in this window (Payment and Model has closed by then, keeping what was chosen).
+    func showRuns(_ folder: URL) {
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         (view.window?.windowController as? BrowserWindowController)?.open(.folder(folder))
     }

@@ -143,7 +143,7 @@ import Testing
         // The server's own words speak of a limit in its prices; the user is told what to do instead.
         let spent = CreditFiling(Fixed(failure: .noCredit("Key limit exceeded. $3.34 of $3.33 used")), waits: [])
         await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("x", schema: Data()) }
-        #expect(String(describing: CreditFiling.Failure.usedUp) == "Your credit is used up; add more with ⋯ > Payment and Model…")
+        #expect(String(describing: CreditFiling.Failure.usedUp) == "Your credit is used up; add more with ⋯ beside Suggest Places")
         // Any other refusal is passed on as it is.
         let refused = CreditFiling(Fixed(failure: .refused(status: 401, detail: "No auth credentials found")))
         await #expect(throws: ChatFiling.Failure.refused(status: 401, detail: "No auth credentials found")) { try await refused.answer("x", schema: Data()) }
