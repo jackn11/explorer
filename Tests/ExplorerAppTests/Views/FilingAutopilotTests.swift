@@ -625,6 +625,68 @@ import Testing
         #expect(model.asked.count == 1)
     }
 
+    /// A folder of `count` pictures in Downloads, last changed a quarter of an hour before the home's start.
+    private func album(_ name: String, of count: Int, in home: Home) throws {
+        let folder = home.url.appendingPathComponent("Downloads/" + name)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        for number in 0..<count { try home.make("Downloads/\(name)/IMG_\(number).jpg", "p", age: 900) }
+        try FileManager.default.setAttributes([.modificationDate: home.start.addingTimeInterval(-900)], ofItemAtPath: folder.path)
+    }
+
+    /// Two new folders that each cost less than Explorer spends on one run by itself, and more together: one is
+    /// asked about, the other at the next look, and nothing is said to be waiting. (The second was left for the
+    /// user with a note that it costs more than Explorer spends by itself, and was never looked at again.)
+    @Test func whatFitsByItselfButNotBesideTheRestIsAskedAboutAtTheNextLook() async throws {
+        let home = try Home()
+        // 300 files each: about $0.60 at what an item usually costs.
+        try album("Album one", of: 300, in: home)
+        try album("Album two", of: 300, in: home)
+        let (autopilot, model, records) = setUp(home)
+        _ = await autopilot.check(now: home.start)
+        _ = try #require(await autopilot.check(now: home.start + 10 * minute))
+        let first = model.asked.joined()
+        #expect(first.contains("Album one") && !first.contains("Album two"))
+        #expect(records.asking!.money.note == nil, "\(records.asking!.money.note ?? "")")
+        let before = model.asked.count
+        _ = try #require(await autopilot.check(now: home.start + 11 * minute))
+        #expect(model.asked[before...].joined().contains("Album two"))
+        #expect(records.asking!.money.note == nil, "\(records.asking!.money.note ?? "")")
+    }
+
+    /// The note about a folder left for the user is taken away when the limit is changed, and said again at the
+    /// next look while the folder still waits, though what one run may cost is the same under the new limit.
+    /// Likewise after a pause at the limit: the pause's note took its place, and when the pause ends the folder
+    /// still waits.
+    @Test func theNoteAboutAWaitingFolderComesBackAfterTheLimitChangedAndAfterAPause() async throws {
+        let home = try Home()
+        try album("Camera roll", of: 600, in: home)
+        let (autopilot, _, records) = setUp(home, limit: 10)
+        let money = records.asking!.money
+        _ = await autopilot.check(now: home.start)
+        _ = await autopilot.check(now: home.start + 10 * minute)
+        let note = try #require(money.note)
+        #expect(note.hasPrefix("A new folder is waiting: ") && note.contains("more than Explorer spends by itself"))
+        // As the sheet does it: another limit, and the note goes.
+        money.limit = 20
+        money.note = nil
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
+        #expect(money.note == note)
+        // With nothing changed it is not said (or counted) again at every look.
+        money.note = nil
+        #expect(await autopilot.check(now: home.start + 12 * minute) == nil && money.note == nil)
+        money.note = note
+
+        // The limit is reached: the pause is said in the note's place.
+        money.limit = money.spent(inMonthOf: home.start)
+        _ = await autopilot.check(now: home.start + 13 * minute)
+        #expect(money.note?.hasPrefix("Automatic suggestions are paused: ") == true, "\(money.note ?? "no note")")
+        // The next month, under the limit it had: the pause is over, and the folder still waits.
+        money.limit = 20
+        _ = await autopilot.check(now: home.start + 40 * 24 * 60 * minute)
+        _ = await autopilot.check(now: home.start + 40 * 24 * 60 * minute + 10 * minute)
+        #expect(money.note == note, "\(money.note ?? "no note")")
+    }
+
     @Test func aFileDroppedOnThePageIsAskedAboutWhereverItIs() async throws {
         let home = try Home()
         let (_, model, records) = setUp(home, automatic: false)

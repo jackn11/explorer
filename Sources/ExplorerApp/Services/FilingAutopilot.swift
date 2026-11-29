@@ -53,7 +53,7 @@ import Foundation
     private var noticed: [String: Date] = [:]
     /// Items left for the user because looking at them would cost more than Explorer spends by itself, and the
     /// limit that was in force then.
-    private var heldBack: (items: Set<String>, most: Double)?
+    private var heldBack: (items: Set<String>, most: Double, limit: Double)?
     private(set) var pausedUntil: Date?
     /// What went wrong with the last run, for the Filing page.
     public private(set) var lastFailure: String?
@@ -122,7 +122,12 @@ import Foundation
         let home = asking.home, reading = asking.reading, money = asking.money
         // Under the limit again (a new month, or a higher limit): the pause is over, also when nothing new waits
         // (the note stayed into the next month when the waiting items had been filed by hand).
-        if money.note?.hasPrefix(Self.paused) == true, !money.isReached(inMonthOf: now) { say(nil) }
+        if money.note?.hasPrefix(Self.paused) == true, !money.isReached(inMonthOf: now) {
+            say(nil)
+            // What was held back before the pause is looked at afresh: its note went when the pause was said, and
+            // would not be said again while what waits and what may be spent are as they were.
+            heldBack = nil
+        }
         let known = await filing.proposals.all()
         let seen = Set(asked.keys).union(known.map { Self.mark(HomeSurvey.path(of: $0.proposal.itemURL, home: home), $0.proposal.modified) })
         let unseen = await Task.detached { Self.looseItems(home: home) }.value.filter { !seen.contains(Self.mark($0.path, $0.changed)) }
@@ -154,7 +159,9 @@ import Foundation
         let most = min(FilingMoney.mostForOneRun, limit > 0 ? limit - spent : .infinity)
         // What was left for the user is looked at again only when what is waiting has changed, or what may be
         // spent has: more is left in a new month, and what did not fit under the old one may fit.
-        if let heldBack, heldBack.most == most, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
+        // (The limit too: changing it takes the note away, and the note has to be said again if the items still
+        // wait, though what one run may cost is the same under the new limit.)
+        if let heldBack, heldBack.most == most, heldBack.limit == limit, heldBack.items == Set(chosen.map({ Self.mark($0.path, $0.changed) })) { return nil }
 
         guard asking.gate.take() else { return nil }
         defer { asking.gate.release() }
@@ -171,10 +178,13 @@ import Foundation
                 if cost(items + count) <= most {
                     affordable.insert(path)
                     items += count
-                } else {
+                } else if cost(count) > most {
+                    // Too much by itself: left for the user.
                     outcome.held.append(path)
                     outcome.heldItems += count
                 }
+                // (What would fit by itself but not beside the rest is neither: the next look asks about it. Held
+                // back with a note that it costs more than Explorer spends by itself, it was never looked at again.)
             }
             outcome.heldEstimate = cost(outcome.heldItems)
             guard !affordable.isEmpty else { return outcome }
@@ -192,7 +202,7 @@ import Foundation
         } else {
             // Asked about again only when what is waiting, or what may be spent, has changed.
             let held = Set(outcome.held)
-            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), most)
+            heldBack = (Set(chosen.filter { held.contains($0.path) }.map { Self.mark($0.path, $0.changed) }), most, limit)
         }
         let waiting = outcome.held.isEmpty ? nil : "\(outcome.held.count == 1 ? "A new folder is" : "\(outcome.held.count) new items are") waiting: "
             + "looking at \(outcome.held.count == 1 ? "it" : "them") costs about \(FilingMoney.said(outcome.heldEstimate)), "
