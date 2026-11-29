@@ -559,9 +559,12 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
     /// Whether the no-entry pointer is up, put there by the sidebar.
     private(set) var showsNoEntryPointer = false
 
-    /// Files held over a place of the sidebar that cannot take them get Finder's no-entry pointer (a circle
-    /// with a line through it); where they can go, the pointer is the drag's usual one again. A favourite
-    /// being moved among the favourites keeps the usual pointer.
+    /// Files held over a place of the sidebar that cannot take them (a folder that may not be changed, the top
+    /// of the startup disk) get Finder's no-entry pointer (a circle with a line through it); where they can go,
+    /// the pointer is the drag's usual one again. Over a row that is no place for files at all (Recents, Shared,
+    /// a heading, "All Tags…") Finder keeps the drag's usual pointer, and so does the sidebar: those are the rows
+    /// a drag rests on at the top and the foot of the list to scroll it. A favourite being moved among the
+    /// favourites keeps the usual pointer.
     ///
     /// `operation` is what the list settled on for where the pointer is, once at each move of the drag. (It
     /// was every answer to the list's questions: near the edge of a row that takes the files the list asks about
@@ -570,6 +573,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
     private func showDropPointer(for operation: NSDragOperation, info: any NSDraggingInfo) {
         guard let pointer = services.dragPointer else { return }
         let refused = operation.isEmpty && draggedFavorite(info) == nil && !FileDrops.urls(in: info).isEmpty
+            && isPlaceForFiles(under: info)
         if refused {
             // (Put up at every move: the system may have changed it in between.)
             pointer(.operationNotAllowed)
@@ -579,6 +583,14 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             pointer(operation.contains(.copy) ? .dragCopy : operation.contains(.link) ? .dragLink : .arrow)
             showsNoEntryPointer = false
         }
+    }
+
+    /// Whether the row under the drag's pointer is a place files can be dropped on (a folder, a disk, the
+    /// Trash, a tag, Filing, AirDrop), whether or not it takes these.
+    private func isPlaceForFiles(under info: any NSDraggingInfo) -> Bool {
+        let row = outlineView.row(at: outlineView.convert(info.draggingLocation, from: nil))
+        guard row >= 0, let node = outlineView.item(atRow: row) else { return false }
+        return dropPlace(item: node, childIndex: NSOutlineViewDropOnItemIndex) != nil
     }
 
     /// The drag left the sidebar or ended: the no-entry pointer goes.

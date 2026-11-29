@@ -543,10 +543,10 @@ extension UITests {
             #expect(rig.world.feedback.errorSounds == 1)
         }
 
-        /// Files held over a row that cannot take them (a folder that may not be changed, as the top of the
-        /// startup disk; Recents) get Finder's no-entry pointer; over a row that takes them the pointer is the
-        /// drag's own again (with the plus for a copy), and so it is when the drag leaves the sidebar. A
-        /// favourite moved among the favourites never gets it.
+        /// Files held over a place that cannot take them (a folder that may not be changed, as the top of the
+        /// startup disk) get Finder's no-entry pointer; over a row that takes them the pointer is the drag's own
+        /// again (with the plus for a copy), and so it is over a row that is no place for files (Recents), and
+        /// when the drag leaves the sidebar. A favourite moved among the favourites never gets it.
         @Test func filesHeldOverARowThatCannotTakeThemGetTheNoEntryPointer() async throws {
             defer { HiddenWindows.closeAll() }
             let scratch = try ScratchFolder()
@@ -574,7 +574,10 @@ extension UITests {
             #expect(pointers.isEmpty)
             #expect(try hold(over: "Locked") == [])
             #expect(pointers.last == NSCursor.operationNotAllowed)
+            // Recents takes nothing, and is no place for files: the drag's own pointer, as in Finder.
             #expect(try hold(over: "Recents") == [])
+            #expect(pointers.last == NSCursor.arrow && !rig.sidebar.showsNoEntryPointer)
+            #expect(try hold(over: "Locked") == [])
             #expect(pointers.last == NSCursor.operationNotAllowed)
             #expect(try hold(over: "Open") == .move)
             #expect(pointers.last == NSCursor.arrow)
@@ -691,13 +694,14 @@ extension UITests {
             #expect(outline.performDragOperation(drag))
             #expect(rig.spy.tagged.map(\.tag) == ["Work"])
 
-            // Two rows on: "All Tags…" is under the pointer, which takes nothing. No row is the place of a drop,
-            // and the pointer says so.
+            // Two rows on: "All Tags…" is under the pointer, which takes nothing. No row is the place of a drop.
+            // It is no place for files either, so the pointer stays the drag's own, as in Finder (the drag rests
+            // there to scroll the list).
             drag = try comeIn(2)
             scrollTo(rowsAboveTheFoot: 0)
             #expect(outline.draggingUpdated(drag) == [])
             #expect(!isTarget(red) && !isTarget(work) && !isTarget(all))
-            #expect(pointers.last == NSCursor.operationNotAllowed && rig.sidebar.showsNoEntryPointer)
+            #expect(pointers.isEmpty && !rig.sidebar.showsNoEntryPointer)
             outline.draggingExited(drag)
 
             // Let go right after a scroll, before the list was told of the drag again: what is under the pointer
@@ -716,6 +720,51 @@ extension UITests {
             #expect(outline.draggingUpdated(drag) == .generic && isTarget(red))
             #expect(outline.performDragOperation(drag))
             #expect(rig.spy.tagged.map(\.tag) == ["Work", "Work", "Red"])
+        }
+
+        /// A drag held still while the list scrolls under it (at its top or its foot) springs open the folder that
+        /// is under the pointer when the wait is over, as Finder's sidebar does: the folders the list brings under
+        /// the pointer do not start the wait over. (Started over at every new row, the wait never ended while the
+        /// list scrolled.) Moving the pointer to another folder still starts it over.
+        @Test func aDragHeldStillWhileTheListScrollsSpringsOpenTheFolderUnderThePointer() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            // A window too low for the whole list, so that the list scrolls.
+            rig.window.setContentSize(NSSize(width: 220, height: 240))
+            rig.window.layoutIfNeeded()
+            let outline = rig.outline
+            let scroll = try #require(outline.enclosingScrollView)
+            let clip = scroll.contentView
+            let projects = try #require(rig.row("Projects")), applications = try #require(rig.row("Applications"))
+            let pitch = outline.rect(ofRow: applications).minY - outline.rect(ofRow: projects).minY
+            #expect(pitch > 0)
+            outline.scrollRowToVisible(applications)
+            let rect = outline.rect(ofRow: projects)
+            let drag = FakeDraggingInfo(files: [URL(fileURLWithPath: "/fixtures/elsewhere/x.txt")], sequence: 1)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            #expect(outline.springLoadingEntered(drag) == .enabled)
+            let resets = drag.springLoadingResets
+
+            // The list scrolls one row on under the pointer, which stays where it is in the window: Applications is
+            // under it now, and the wait goes on.
+            clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + pitch))
+            scroll.reflectScrolledClipView(clip)
+            let under = outline.row(at: outline.convert(drag.draggingLocation, from: nil))
+            #expect(under == applications)
+            #expect(outline.springLoadingUpdated(drag) == .enabled)
+            #expect(drag.springLoadingResets == resets)
+            // The wait is over: the folder under the pointer now opens.
+            outline.springLoadingActivated(true, draggingInfo: drag)
+            #expect(rig.spy.chosen.last?.location == .folder(Fixture.applications))
+
+            // The pointer moves to another folder: the wait starts over.
+            let startup = try #require(rig.row("Startup"))
+            outline.scrollRowToVisible(startup)
+            let other = outline.rect(ofRow: startup)
+            drag.draggingLocation = outline.convert(NSPoint(x: other.midX, y: other.midY), to: nil)
+            #expect(outline.springLoadingUpdated(drag) == .enabled)
+            #expect(drag.springLoadingResets == resets + 1)
+            outline.springLoadingExited(drag)
         }
 
         // MARK: Changing the favourites (Finder's own list; a stand-in here)
