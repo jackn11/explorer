@@ -999,12 +999,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
         icon.image = NSImage(systemSymbolName: symbol, accessibilityDescription: nil)
         icon.contentTintColor = group.kind == .trash ? .systemRed : .controlAccentColor
-        // A folder by its name, with where it is beside it in grey.
+        // A folder by its name, with its whole path beside it in grey (the folder's own name at the path's end).
         var heading = group.title
         var place: String?
         if case .move(let folder) = group.kind {
             heading = FileNames.shown(folder.lastPathComponent)
-            place = "in " + Paths.display(folder.deletingLastPathComponent().standardized.path)
+            place = Paths.display(folder.standardized.path)
         }
         let title = NSTextField(labelWithString: heading)
         title.font = .systemFont(ofSize: 13, weight: .semibold)

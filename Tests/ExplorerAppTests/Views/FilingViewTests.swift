@@ -81,6 +81,35 @@ extension UITests {
             #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
         }
 
+        /// A folder's heading shows the folder's name, and beside it in grey the folder's whole path, ending in
+        /// that name: for a kept folder and for one the filing makes.
+        @Test func aFolderHeadingShowsItsNameAndItsWholePath() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let trips = scratch.url.appendingPathComponent("Documents/Trips")
+            await records.proposals.add([
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/invoice.pdf"), action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/ticket.pdf"), action: .move, to: trips, reason: "a trip"),
+            ])
+            await show(page)
+            func labels(_ view: NSView) -> [String] {
+                ((view as? NSTextField).map { [$0.stringValue] } ?? []) + view.subviews.flatMap(labels)
+            }
+            func headingLabels(_ folder: URL) throws -> [String] {
+                let row = try #require(page.reviewRows.firstIndex { row in
+                    if case .group(let group) = row, case .move(let to) = group.kind { return to.standardized.path == folder.standardized.path }
+                    return false
+                })
+                return labels(try #require(page.tableView(page.reviewTable, viewFor: nil, row: row)))
+            }
+            let kept = try headingLabels(bills)
+            #expect(kept == ["Bills", Paths.display(bills.standardized.path), "· 1 item"])
+            #expect(kept[1].hasSuffix("/Documents/Bills"))
+            let made = try headingLabels(trips)
+            #expect(made == ["Trips", "New Folder", Paths.display(trips.standardized.path), "· 1 item"])
+            #expect(made[2].hasSuffix("/Documents/Trips"))
+        }
+
         /// What is left where it is is not what the page is opened for: its group shows its heading and how
         /// many files it holds, and lists them only when its triangle is clicked, or while a search is
         /// narrowing the page (a file found there must be seen).
