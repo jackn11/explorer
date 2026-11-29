@@ -47,6 +47,39 @@ func offMain<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -
     }
 }
 
+/// Runs work that waits for other threads on a thread of a queue of its own, one piece at a time, while the
+/// test that asked waits without holding the thread it runs on.
+///
+/// Tests run on Swift's task threads, and there are only as many of those as the Mac has cores. Work that
+/// waits for another thread to answer (an index being built asks Spotlight and waits for its readers) must
+/// not hold one: when every task thread is held by such a wait, the answers they wait for get no thread to
+/// arrive on, and the run stands still for good. (Seen with eight tests building an index at once on a Mac
+/// with eight cores; a Mac with more cores never had them all held.)
+func offTheTaskThreads<Result: Sendable>(_ work: @escaping @Sendable () -> Result) async -> Result {
+    await withCheckedContinuation { continuation in
+        waitingWork.async {
+            continuation.resume(returning: work())
+        }
+    }
+}
+
+/// Where `offTheTaskThreads` runs its work: one piece at a time, so that the threads it holds never add up.
+private let waitingWork = DispatchQueue(label: "explorer-tests.waiting-work")
+
+extension SemanticIndex {
+    /// `build` for a test: the building is done off the task threads (`offTheTaskThreads`), and the test
+    /// waits for it without holding its own.
+    @discardableResult
+    func built(roots: [URL], budget: TimeInterval = 600, workers: Int = 4, passaging: Passaging = Passaging(), fresh: Bool = false,
+               searchableAfter: TimeInterval = 3, maxDocuments: Int = SemanticIndex.maxDocuments,
+               onProgress: (@Sendable (SemanticIndexStatus) -> Void)? = nil) async -> SemanticIndexStatus {
+        await offTheTaskThreads {
+            self.build(roots: roots, budget: budget, workers: workers, passaging: passaging, fresh: fresh,
+                       searchableAfter: searchableAfter, maxDocuments: maxDocuments, onProgress: onProgress)
+        }
+    }
+}
+
 /// Holds callers at one point until they are let through: for a test that needs a read to be under way.
 final class Gate: @unchecked Sendable {
     // `@unchecked Sendable`: both values are read and written under `condition`.

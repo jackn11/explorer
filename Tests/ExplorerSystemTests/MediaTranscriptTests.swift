@@ -109,7 +109,7 @@ import Testing
     /// A film is found by its name and place until it is transcribed, and by what is said in it after; it
     /// is read again once its transcript is there (though its size and date have not changed), and after
     /// that counts as unchanged.
-    @Test func theIndexReadsWhatIsSaidInAFilmOnceItIsTranscribed() throws {
+    @Test func theIndexReadsWhatIsSaidInAFilmOnceItIsTranscribed() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let film = folder.appendingPathComponent("picnic.mov")
@@ -117,26 +117,26 @@ import Testing
         try "a puzzle of the harbour".write(to: folder.appendingPathComponent("jigsaw.txt"), atomically: true, encoding: .utf8)
         let store = TranscriptStore(file: nil)
         let index = SemanticIndex(embedding: WordCounts(), folder: nil, transcripts: store)
-        let first = index.build(roots: [folder])
+        let first = await index.built(roots: [folder])
         #expect(first.files == 2)
         #expect(index.search("kite meadow Sunday", limit: 5).first { $0.url == film }?.snippet == "")
         // Nothing transcribed yet: read again by every build (by its name), so that the transcript is
         // taken up as soon as it is there.
-        let again = index.build(roots: [folder])
+        let again = await index.built(roots: [folder])
         #expect(again.revision == first.revision + 1)
         store.save("On Sunday a kite flies over the meadow while the wind holds.", for: film)
-        let read = index.build(roots: [folder])
+        let read = await index.built(roots: [folder])
         #expect(read.revision == again.revision + 1)
         let found = index.search("kite meadow Sunday", limit: 5)
         #expect(found.first?.url == film)
         #expect(found.first?.snippet.hasPrefix("On Sunday a kite flies over the meadow") == true)
         // Transcribed and read: unchanged from now on.
-        #expect(index.build(roots: [folder]).revision == read.revision)
+        #expect(await index.built(roots: [folder]).revision == read.revision)
     }
 
     /// An index kept before what is said in films had passages of its own (version 4) is taken up as it
     /// is, but its films and recordings are read again by the next build, and nothing else is.
-    @Test func anIndexOfTheVersionBeforeReadsItsFilmsAgain() throws {
+    @Test func anIndexOfTheVersionBeforeReadsItsFilmsAgain() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let docs = folder.appendingPathComponent("shelf", isDirectory: true)
@@ -148,7 +148,7 @@ import Testing
         let transcripts = TranscriptStore(file: nil)
         transcripts.save("a kite flies over the meadow on Sunday", for: film)
         let first = SemanticIndex(embedding: WordCounts(), folder: store, transcripts: transcripts)
-        #expect(first.build(roots: [docs]).files == 2)
+        #expect(await first.built(roots: [docs]).files == 2)
         // As an older Explorer would have kept it.
         let kept = store.appendingPathComponent("index.json")
         var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? [String: Any])
@@ -162,7 +162,7 @@ import Testing
             var most = 0
         }
         let found = Found()
-        let done = later.build(roots: [docs]) { status in
+        let done = await later.built(roots: [docs]) { status in
             found.lock.withLock { if status.isBuilding { found.most = max(found.most, status.filesFound) } }
         }
         #expect(done.files == 2)

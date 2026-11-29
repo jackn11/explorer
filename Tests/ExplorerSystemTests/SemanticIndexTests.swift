@@ -139,7 +139,7 @@ import Testing
 
     /// Bringing the index up to date reads only what is new or has changed, takes out what is gone, and
     /// leaves the rest as it is, also across launches.
-    @Test func onlyWhatIsNewOrChangedIsReadAgain() throws {
+    @Test func onlyWhatIsNewOrChangedIsReadAgain() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let docs = folder.appendingPathComponent("shelf", isDirectory: true)
@@ -149,10 +149,10 @@ import Testing
         let model = HeldCounts()
         model.letGo()
         let index = SemanticIndex(embedding: model, folder: store)
-        let first = index.build(roots: [docs])
+        let first = await index.built(roots: [docs])
         #expect(first.files == 3 && first.passages == 3 && model.calls == 3 && !first.changedOnly)
         // Nothing changed: nothing is read, and the index is as it was.
-        let same = index.build(roots: [docs])
+        let same = await index.built(roots: [docs])
         #expect(same.files == 3 && same.passages == 3 && same.seconds == first.seconds && !same.isBuilding && !same.changedOnly && model.calls == 3)
         #expect(same.revision == first.revision)
         // One file changed, one new, one gone.
@@ -160,7 +160,7 @@ import Testing
         try "a palm by the stairs".write(to: docs.appendingPathComponent("palm.txt"), atomically: true, encoding: .utf8)
         try FileManager.default.removeItem(at: docs.appendingPathComponent("moss.txt"))
         let heard = HeardStatuses()
-        let after = index.build(roots: [docs]) { heard.add($0) }
+        let after = await index.built(roots: [docs]) { heard.add($0) }
         #expect(after.files == 3 && after.passages == 3 && !after.isBuilding && !after.changedOnly)
         #expect(after.revision == first.revision + 1)
         #expect(model.calls == 5)
@@ -183,13 +183,13 @@ import Testing
         let later = SemanticIndex(embedding: model, folder: store)
         #expect(later.load())
         let searches = model.calls - asked
-        #expect(later.build(roots: [docs]).files == 3 && model.calls == asked + searches)
+        #expect(await later.built(roots: [docs]).files == 3 && model.calls == asked + searches)
         // Asked for everything anew, everything is read.
-        #expect(index.build(roots: [docs], fresh: true).passages == 3 && model.calls == asked + searches + 3)
+        #expect(await index.built(roots: [docs], fresh: true).passages == 3 && model.calls == asked + searches + 3)
     }
 
     /// A document the build's time ran out on is not counted as read: the next build reads it to its end.
-    @Test func aDocumentTheTimeRanOutOnIsReadAgain() throws {
+    @Test func aDocumentTheTimeRanOutOnIsReadAgain() async throws {
         final class Slow: TextEmbedding, @unchecked Sendable {
             var name: String { "slow" }
             var dimension: Int { 2 }
@@ -208,19 +208,19 @@ import Testing
         let index = SemanticIndex(embedding: Slow(), folder: nil)
         let passaging = SemanticIndex.Passaging(mostWords: 20, overlap: 0)
         // Ten passages of a twentieth of a second each, and an eighth of a second to read them in.
-        let first = index.build(roots: [folder], budget: 0.125, workers: 1, passaging: passaging)
+        let first = await index.built(roots: [folder], budget: 0.125, workers: 1, passaging: passaging)
         #expect(first.passages < 10)
         // With time enough the file is read whole, though neither its size nor its date has changed.
-        let second = index.build(roots: [folder], workers: 1, passaging: passaging)
+        let second = await index.built(roots: [folder], workers: 1, passaging: passaging)
         #expect(second.files == 1 && second.passages == 10)
         // And once it is read whole it counts as unchanged.
         let heard = HeardStatuses()
-        #expect(index.build(roots: [folder], workers: 1, passaging: passaging) { heard.add($0) }.passages == 10)
+        #expect(await index.built(roots: [folder], workers: 1, passaging: passaging) { heard.add($0) }.passages == 10)
         #expect(!heard.all.contains { $0.filesFound > 0 })
     }
 
     /// Files that say nearly the same are not listed one after the other: the look-alike goes to the end.
-    @Test func aFileThatSaysNearlyTheSameAsOneListedIsHeldBack() throws {
+    @Test func aFileThatSaysNearlyTheSameAsOneListedIsHeldBack() async throws {
         struct Chosen: TextEmbedding {
             var name: String { "chosen" }
             var dimension: Int { 3 }
@@ -238,7 +238,7 @@ import Testing
         defer { try? FileManager.default.removeItem(at: folder) }
         for name in ["songbook.txt", "songbook copy.txt", "tide table.txt"] { try "lyrics".write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8) }
         let index = SemanticIndex(embedding: Chosen(), folder: nil)
-        index.build(roots: [folder])
+        await index.built(roots: [folder])
         #expect(index.search("pick a book", limit: 10, holdingBackAlike: nil).map(\.url.lastPathComponent) == ["songbook.txt", "songbook copy.txt", "tide table.txt"])
         #expect(index.search("pick a book", limit: 10).map(\.url.lastPathComponent) == ["songbook.txt", "tide table.txt", "songbook copy.txt"])
     }
@@ -246,7 +246,7 @@ import Testing
     /// Typing a file's name, or part of it, brings that file first, before files that only talk about
     /// those words (someone typed the name of a guide, and a club bulletin that mentions the guide stood
     /// before it).
-    @Test func aFileNamedByWhatIsTypedComesFirst() throws {
+    @Test func aFileNamedByWhatIsTypedComesFirst() async throws {
         #expect(SemanticIndex.words(ofName: "rose pruning guide") == ["rose", "pruning", "guide"])
         #expect(SemanticIndex.words(ofName: "Coin_Swap-Flyer.2027") == ["coin", "swap", "flyer", "2027"])
         #expect(SemanticIndex.words(ofName: "BirdLogMay v3") == ["bird", "log", "may", "v", "3"])
@@ -285,7 +285,7 @@ import Testing
             try "<p>pruning tips for every season</p>".write(to: folder.appendingPathComponent(name), atomically: true, encoding: .utf8)
         }
         let index = SemanticIndex(embedding: BulletinFirst(), folder: nil)
-        index.build(roots: [folder])
+        await index.built(roots: [folder])
         func found(_ query: String, namesFirst: Bool = true) -> [String] {
             index.search(query, limit: 10, namesFirst: namesFirst).map { ($0.byName ? "*" : "") + $0.url.lastPathComponent }
         }
@@ -381,7 +381,7 @@ import Testing
         #expect(!DocumentText.plainText(fromHTML: written).contains("How many birds"))
     }
 
-    @Test func theDocumentsOfAFolderAreFoundAndSearchedByCloseness() throws {
+    @Test func theDocumentsOfAFolderAreFoundAndSearchedByCloseness() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let docs = folder.appendingPathComponent("shelf", isDirectory: true)
@@ -400,7 +400,7 @@ import Testing
 
         let store = folder.appendingPathComponent("index", isDirectory: true)
         let index = SemanticIndex(embedding: WordCounts(), folder: store)
-        let done = index.build(roots: [docs], budget: 30, workers: 2)
+        let done = await index.built(roots: [docs], budget: 30, workers: 2)
         #expect(done.files == 4 && done.passages == 4 && !done.isBuilding)
         #expect(done.filesFound == 4 && done.filesRead == 4)
         #expect(done.model == "word-counts" && done.closeScore == 0.5)

@@ -77,7 +77,7 @@ import Testing
         func set(_ value: Value) { lock.withLock { stored = value } }
     }
 
-    @Test func theMostRecentDocumentsAreReadFirstAndTheOldestLeftOutAboveTheMost() throws {
+    @Test func theMostRecentDocumentsAreReadFirstAndTheOldestLeftOutAboveTheMost() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         try write("a note from a month ago", to: folder.appendingPathComponent("oldest.txt"), daysAgo: 30)
@@ -85,12 +85,12 @@ import Testing
         try write("a note from last week", to: folder.appendingPathComponent("middle.txt"), daysAgo: 10)
         let model = Recorder()
         let index = SemanticIndex(embedding: model, folder: nil)
-        let done = index.build(roots: [folder], workers: 1, maxDocuments: 2)
+        let done = await index.built(roots: [folder], workers: 1, maxDocuments: 2)
         #expect(model.documents == ["newest", "middle"])
         #expect(done.files == 2 && done.filesLeftOut == 1)
         // With room for all of them, all are read, newest first.
         let all = Recorder()
-        let roomy = SemanticIndex(embedding: all, folder: nil).build(roots: [folder], workers: 1)
+        let roomy = await SemanticIndex(embedding: all, folder: nil).built(roots: [folder], workers: 1)
         #expect(all.documents == ["newest", "middle", "oldest"])
         #expect(roomy.files == 3 && roomy.filesLeftOut == 0)
     }
