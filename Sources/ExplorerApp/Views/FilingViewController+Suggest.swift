@@ -168,7 +168,7 @@ extension FilingViewController {
             infoLabel.stringValue = suggestingLine
             return
         }
-        render()
+        keepingSelections { render() }
     }
 
     /// Waits for the run under way to end, then shows what it brought. The run is kept by the runner: this is

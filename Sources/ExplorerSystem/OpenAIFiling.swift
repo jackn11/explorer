@@ -147,7 +147,7 @@ public struct OpenAIFiling: FilingModel {
                 let (bytes, response) = try await session.bytes(for: asking)
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if status == 200 {
-                    for try await line in bytes.lines {
+                    for try await line in LineFeedLines(bytes) {
                         guard let event = Self.event(in: line), let kind = event["type"] as? String else { continue }
                         switch kind {
                         case "response.output_text.delta":

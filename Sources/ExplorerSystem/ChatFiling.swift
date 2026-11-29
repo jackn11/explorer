@@ -177,7 +177,7 @@ public struct ChatFiling: FilingModel {
                         throw Self.failure(status: status, data: Data(detail.utf8))
                     }
                     var finish: String?, usage: [String: Any] = [:], model = ""
-                    for try await line in bytes.lines {
+                    for try await line in LineFeedLines(bytes) {
                         // Other lines are a router's notes that it is still at work.
                         guard line.hasPrefix("data:") else { continue }
                         let data = line.dropFirst(5).trimmingCharacters(in: .whitespaces)

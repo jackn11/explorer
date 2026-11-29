@@ -102,6 +102,25 @@ import Testing
         return lines.joined(separator: "\n")
     }
 
+    /// A line of the answer may hold a line separator as it is (JSON allows U+2028 and U+2029 inside a string, a
+    /// file name can hold one): it is one line still. Cut there, neither half could be read and the answer ended
+    /// "before it was whole".
+    @Test func aLineSeparatorInsideAnAnswerDoesNotCutItsLine() async throws {
+        let text = "{\"files\":[{\"file\":\"Downloads/a\u{2028}b.pdf\",\"action\":\"leave\",\"to\":\"\",\"reason\":\"unclear\"}]}"
+        // Written out with the separator as it is, not escaped.
+        var events = Self.events([text])
+        events = events.replacingOccurrences(of: "\\u2028", with: "\u{2028}")
+        #expect(events.contains("\u{2028}"))
+        Server.replies = [(200, events)]
+        Server.asked = []
+        Server.bodies = []
+        let model = OpenAIFiling(choice: .best, key: "sk-test", session: session(), waits: [0, 0, 0])
+        var got: [FilingPiece] = []
+        for try await piece in model.answering("the request", schema: FilingPrompt.schema) { got.append(piece) }
+        #expect(got.first == .text(text))
+        if case .reply(let reply)? = got.last { #expect(reply.text == text) } else { Issue.record("no reply: \(got)") }
+    }
+
     /// A last event whose answer is not an object is an error of the request. (Written out again as it was, it
     /// raised an exception that nothing catches, and Explorer ended.)
     @Test func aLastEventThatHoldsNoAnswerIsAnError() async throws {

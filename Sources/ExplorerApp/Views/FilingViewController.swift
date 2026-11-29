@@ -681,13 +681,27 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             }
             // What is selected in To Review stays selected, by what it is: suggestions arrive while a run is under
             // way, and each arrival lays the rows out again (a table filled again forgets its selection).
-            let selected = self.reviewTable.selectedRowIndexes.compactMap { self.reviewRows.indices.contains($0) ? self.reviewRows[$0] : nil }
-            self.rebuildRows()
-            self.render()
-            if !selected.isEmpty {
-                let again = self.reviewRows.indices.filter { index in selected.contains { Self.isSameRow($0, self.reviewRows[index]) } }
-                self.reviewTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
+            self.keepingSelections {
+                self.rebuildRows()
+                self.render()
             }
+        }
+    }
+
+    /// Lays the lists out again with what is selected in each still selected, by what it is: a table filled again
+    /// forgets its selection. History's was not kept, so a change selected there to be put back lost its
+    /// selection at every arrival of a run under way, about once a second.
+    func keepingSelections(_ layOut: () -> Void) {
+        let review = reviewTable.selectedRowIndexes.compactMap { reviewRows.indices.contains($0) ? reviewRows[$0] : nil }
+        let history = historyTable.selectedRowIndexes.compactMap { historyRows.indices.contains($0) ? historyRows[$0] : nil }
+        layOut()
+        if !review.isEmpty {
+            let again = reviewRows.indices.filter { index in review.contains { Self.isSameRow($0, reviewRows[index]) } }
+            reviewTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
+        }
+        if !history.isEmpty {
+            let again = historyRows.indices.filter { history.contains(historyRows[$0]) }
+            historyTable.selectRowIndexes(IndexSet(again), byExtendingSelection: false)
         }
     }
 
@@ -999,7 +1013,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     var canUndoLastFiling: Bool {
         guard let lastFiling else { return false }
         let undo = services.operations.undoManager
-        return undo.canUndo && undo.undoActionName == lastFiling.stepName
+        // By the step itself, not by its name alone: a move made in another window since can be called the
+        // same, and the banner's Undo took that one back and said the filing was undone.
+        return undo.canUndo && undo.undoActionName == lastFiling.stepName && services.operations.topStepRun == lastFiling.run
     }
 
     /// What is ticked, and File; or what the selected changes allow.
@@ -1608,6 +1624,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Out of date is what is gone or has changed. An item the Trash refused (a locked file, a disk
             // without a Trash) is as it was, and its suggestion waits.
             await filing.proposals.decide(await self.noLongerCurrent(result.skipped.compactMap(\.proposal)), .outOfDate)
+            Self.announceDecisions(in: filing.proposals)
             let left = result.skipped.first.map { "\(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if trashedIDs.isEmpty {
                 // Nothing to undo, so no banner: said where the lines without a button are.
@@ -1625,6 +1642,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             self.reload()
             await self.loading?.value
         }
+    }
+
+    /// Tells whoever else shows the suggestions (the Filing page of another window or tab) that some were decided
+    /// here. This page hears it too, and takes no notice while its own work is under way: it reads the records
+    /// again when that is done. (Another page went on listing what this one had filed.)
+    static func announceDecisions(in store: ProposalStore) {
+        NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store)
     }
 
     /// Of these suggestions, the ones whose item is gone or is no longer the item that was asked about (read from
@@ -1696,6 +1720,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 await filing.proposals.decide(stale, .outOfDate)
                 await filing.proposals.decide(declined, .declined)
                 await filing.proposals.decide(left, .filed)
+                Self.announceDecisions(in: filing.proposals)
                 guard let self else { return }
                 self.lastFiling = nil
                 self.showBannerMessage(staying == 1 ? "Left 1 item where it is." : "Left \(staying) items where they are.")
@@ -1737,6 +1762,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             await filing.proposals.decide(gone + stale, .outOfDate)
             await filing.proposals.decide(declined, .declined, run: run)
             await filing.proposals.decide(left, .filed, run: run)
+            Self.announceDecisions(in: filing.proposals)
             let leftAsWas = skipped.first.map { "\(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
             if filedIDs.isEmpty && result.madeFolders.isEmpty && emptied == 0 {
                 // Nothing was done, so there is nothing to undo and no banner: said where the lines without a

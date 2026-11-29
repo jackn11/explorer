@@ -972,6 +972,44 @@ import Testing
         #expect(survey.everyLooseItem.allSatisfy { !$0.path.hasSuffix("README.md") && !$0.path.hasSuffix("parser.swift") && !$0.path.hasSuffix("main.go") })
     }
 
+    /// Answers every request but the second one that asks about the Bag folder.
+    nonisolated final class FailsOnePiece: FilingModel, @unchecked Sendable {
+        let name = "some/other-model"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        let fails: Bool
+        private let lock = NSLock()
+        private var aboutTheBag = 0
+        init(fails: Bool) { self.fails = fails }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            let piece = lock.withLock { () -> Int in
+                if names.contains(where: { $0.hasPrefix("Downloads/Bag") }) { aboutTheBag += 1 }
+                return names.contains(where: { $0.hasPrefix("Downloads/Bag") }) ? aboutTheBag : 0
+            }
+            if fails, piece == 2 { throw URLError(.timedOut) }
+            return FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name)
+        }
+    }
+
+    /// A loose folder asked about in several requests is said to be asked about anew only when every one of them
+    /// was answered: then its new answer stands for all of it, and what waited for things inside it is out of
+    /// date. With one request failed it is not said, and what waited stays.
+    @Test func aLooseFolderIsAskedAboutAnewOnlyWhenAllOfItWasAnswered() async throws {
+        let home = try crowded()
+        let survey = home.survey()
+        let bag = HomeSurvey.url(of: "Downloads/Bag", home: survey.home).standardized.path
+        let whole = Given()
+        let all = await FilingAssistant.run(survey: survey, model: FailsOnePiece(fails: false), deliver: { whole.add($0) })
+        #expect(all.failedCalls == 0 && all.askedFolders?.contains(bag) == true)
+        #expect(whole.all.flatMap(\.askedFolders).contains(bag))
+        let part = Given()
+        let some = await FilingAssistant.run(survey: survey, model: FailsOnePiece(fails: true), deliver: { part.add($0) })
+        #expect(some.failedCalls == 1 && some.askedFolders?.contains(bag) == false)
+        #expect(!part.all.flatMap(\.askedFolders).contains(bag))
+        // The small folder, asked about in one answered request, is said as before.
+        #expect(some.askedFolders?.isEmpty == false)
+    }
+
     @Test func stoppingDuringALargeRequestDoesNotAskAgainInSmallOnes() async throws {
         let home = try crowded()
         let model = Narrow(pause: .seconds(30))

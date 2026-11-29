@@ -625,6 +625,56 @@ extension UITests {
             #expect(names(in: bills) == ["invoice.pdf"] && names(in: downloads).isEmpty)
         }
 
+        /// Three things a review found on the page. What is selected in History stays selected when the lists are
+        /// laid out again (an arrival of a run under way took it away about once a second). The banner's Undo is
+        /// for the page's own step, not for another that is called the same and was made since. And what a page
+        /// decides is told to any other page showing the suggestions.
+        @Test func historyKeepsItsSelectionAndTheBannersUndoIsForItsOwnStep() async throws {
+            let (world, page, scratch, records) = try setUp()
+            defer { withExtendedLifetime(world) {} }
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let one = scratch.makeFile("Downloads/one.pdf")
+            let two = scratch.makeFile("Downloads/two.pdf")
+            await records.proposals.add([Proposal(by: "test model", item: one, action: .move, to: bills, reason: "a bill"),
+                                         Proposal(by: "test model", item: two, action: .move, to: bills, reason: "a bill")])
+            await show(page)
+            // Another page (of another window) hears of what this one decides.
+            var heard = 0
+            let listener = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: records.proposals, queue: nil) { _ in heard += 1 }
+            defer { NotificationCenter.default.removeObserver(listener) }
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(heard >= 1)
+            #expect(page.canUndoLastFiling)
+
+            // History: a change selected stays selected when the page reads the records again.
+            page.setMode(.history)
+            #expect(await eventually { page.records.count == 2 })
+            let row = try #require(page.historyRows.firstIndex { if case .record = $0 { return true }; return false })
+            let chosen = page.historyRows[row]
+            page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
+            page.reload()
+            await page.loading?.value
+            #expect(page.historyTable.selectedRowIndexes.map { page.historyRows[$0] } == [chosen])
+            page.showArrivals()
+            await page.loading?.value
+            #expect(page.historyTable.selectedRowIndexes.map { page.historyRows[$0] } == [chosen])
+
+            // Another step called the same is made elsewhere: the banner's Undo is not for that one.
+            let stepName = world.operations.undoManager.undoActionName
+            let three = scratch.makeFile("Downloads/three.pdf")
+            let four = scratch.makeFile("Downloads/four.pdf")
+            _ = await world.operations.file([.init(item: three, kind: .move(into: bills, name: nil)), .init(item: four, kind: .move(into: bills, name: nil))],
+                                            actionName: stepName)
+            #expect(world.operations.undoManager.undoActionName == stepName)
+            #expect(!page.canUndoLastFiling)
+            // That step undone from the Edit menu, the page's own is next again: but whether it is cannot be told
+            // any more, so the banner leaves it to the Edit menu.
+            world.operations.undoManager.undo()
+            await world.operations.idle()
+            #expect(!page.canUndoLastFiling)
+        }
+
         /// A Put Back undone from the Edit menu (not with the page's own button): the page hears of it, and the
         /// item it listed under Leave Where They Are is gone from it. (The undo brings no suggestion back, and the
         /// page was told only when one did.)

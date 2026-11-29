@@ -347,6 +347,18 @@ public enum FilingAssistant {
         let wholePath = Dictionary(Set(units.compactMap(\.folder)).map { ($0, HomeSurvey.url(of: $0, home: survey.home).standardized.path) },
                                    uniquingKeysWith: { first, _ in first })
 
+        /// The loose folders every request about which was answered. Only for such a folder does the new answer
+        /// stand for all of it, so only for such a one is what was waiting for things inside it out of date. (A
+        /// folder cut into several requests was announced as soon as one of them was answered: when the run was
+        /// stopped, or a later one failed, the suggestions waiting for the pieces not asked about were thrown
+        /// out with nothing in their place.)
+        func answeredWhole() -> Set<String> {
+            let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
+            return Set(units.compactMap(\.folder)).filter { folder in
+                units.filter { $0.folder == folder }.allSatisfy { unit in unit.asked.allSatisfy { replied.contains($0.path) } }
+            }
+        }
+
         /// Gives what there is that was not given yet. `everything`: also what is held back for a loose folder
         /// that later requests still ask about.
         func give(everything: Bool = false) async {
@@ -363,9 +375,8 @@ public enum FilingAssistant {
             let holding = Set(now.map(\.item))
             let gone = given.filter { !holding.contains($0.key) }
             for item in gone.keys { given[item] = nil }
-            // Only the folders a request was answered for: a failed or stopped request replaces nothing.
-            let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
-            let folders = wholePath.keys.filter { replied.contains($0) && !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
+            // Only the folders every request about which was answered: a failed or stopped request replaces nothing.
+            let folders = answeredWhole().filter { !announced.contains($0) && !open.contains(wholePath[$0] ?? "") }
             announced.formUnion(folders)
             guard !new.isEmpty || !gone.isEmpty || !folders.isEmpty else { return }
             await deliver(FilingDelivery(proposals: new, withdrawn: gone.values.map(\.id).sorted(), askedFolders: folders.compactMap { wholePath[$0] }.sorted()))
@@ -548,9 +559,8 @@ public enum FilingAssistant {
                             folders: survey.order.count, looseFiles: units.filter { $0.folder == nil }.count + Set(units.compactMap(\.folder)).count,
                             cutShort: survey.cutShort, calls: calls, proposals: all.proposals, setAside: setAside + all.setAside, stopped: stopped)
         run.insideItems = units.filter { $0.folder != nil }.reduce(0) { $0 + $1.asked.count - 1 }
-        // Only the folders a request was answered for: a failed or stopped request replaces nothing.
-        let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
-        run.askedFolders = Set(units.compactMap(\.folder)).filter(replied.contains).sorted().map { HomeSurvey.url(of: $0, home: survey.home).standardized.path }
+        // Only the folders every request about which was answered: a failed or stopped request replaces nothing.
+        run.askedFolders = answeredWhole().sorted().map { HomeSurvey.url(of: $0, home: survey.home).standardized.path }
         run.secondLook = secondLook
         run.unanswered = unanswered
         run.fellBackFrom = fellBackFrom
