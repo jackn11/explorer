@@ -394,6 +394,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             messageLabel.centerXAnchor.constraint(equalTo: reviewScroll.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: reviewScroll.centerYAnchor, constant: -20),
             messageLabel.widthAnchor.constraint(lessThanOrEqualToConstant: 600),
+            // In a narrow page the message keeps to the page, on two lines, instead of running off both its sides.
+            messageLabel.leadingAnchor.constraint(greaterThanOrEqualTo: reviewScroll.leadingAnchor, constant: 16),
+            messageLabel.trailingAnchor.constraint(lessThanOrEqualTo: reviewScroll.trailingAnchor, constant: -16),
             bottomBar.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             bottomBar.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             // The bar ends above the bars at the window's foot.
