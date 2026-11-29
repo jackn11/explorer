@@ -711,8 +711,8 @@ extension UITests {
             var answer: FilingAskSheet.Answer?
             sheet.onDone = { answer = $0 }
             sheet.automaticBox.state = .off
-            sheet.automaticChanged(nil)
-            #expect(sheet.suggestButton.isEnabled && !sheet.limitPopup.isEnabled)
+            // The limit stays open to change: it is for every run, not only the automatic ones.
+            #expect(sheet.suggestButton.isEnabled && sheet.limitPopup.isEnabled)
             sheet.confirm(nil)
             #expect(answer?.automatic == false && answer?.choice.provider == .credit && answer?.limit == nil)
         }
@@ -722,7 +722,7 @@ extension UITests {
             var shownRuns = 0
             func sheet(_ purpose: FilingAskSheet.Purpose) -> FilingAskSheet {
                 let made = FilingAskSheet(setup: setup, credit: nil, looseCount: 3, purpose: purpose, limit: 5,
-                                          spent: .init(total: 0.42, byItself: 0.10), showRuns: { shownRuns += 1 },
+                                          spent: 0.42, showRuns: { shownRuns += 1 },
                                           notifications: NotificationCenter())
                 made.loadViewIfNeeded()
                 return made
@@ -730,11 +730,20 @@ extension UITests {
             // Opened for its options: the limit with what was spent beside it, and Show Filing Runs.
             let options = sheet(.options)
             #expect(shown(options).contains(.limit) && options.limitPopup.titleOfSelectedItem == "$5 a Month")
-            #expect(options.spentLabel.stringValue == "$0.42 ($0.10 by itself)" && options.isShown(.spent))
+            #expect(options.spentLabel.stringValue == "$0.42" && options.isShown(.spent))
             #expect(!options.runsButton.isHidden && options.runsButton.title == "Show Filing Runs")
-            #expect(FilingAskSheet.spentText(.init(total: 0, byItself: 0)) == "Nothing spent")
-            // In sections: a line above the model, above the box, and above the spend.
+            #expect(FilingAskSheet.spentText(0) == "Nothing spent")
+            // In sections: the box first, on its own; then how it is paid for, the model, and the limit with the
+            // month's spend, a line above each.
             #expect(options.isLineShown(above: 1) && options.isLineShown(above: 2) && options.isLineShown(above: 3))
+            options.view.layoutSubtreeIfNeeded()
+            func top(_ view: NSView) -> CGFloat { view.convert(view.bounds, to: options.view).maxY }
+            #expect(top(options.automaticBox) > top(options.serverPopup) && top(options.serverPopup) > top(options.ownModelPopup))
+            #expect(top(options.ownModelPopup) > top(options.limitPopup) && top(options.limitPopup) > top(options.spentLabel))
+            // The box and the limit do not depend on each other.
+            options.automaticBox.state = .off
+            options.render()
+            #expect(options.limitPopup.isEnabled)
             // A limit left as it was is not in the answer; a limit changed is.
             var answers: [FilingAskSheet.Answer?] = []
             options.onDone = { answers.append($0) }
@@ -748,7 +757,7 @@ extension UITests {
 
             // Before a run (nothing set up yet): the box and the limit, but nothing spent and no runs to show.
             let first = sheet(.run)
-            #expect(shown(first).contains(.limit) && !first.isShown(.spent) && !first.isLineShown(above: 3))
+            #expect(shown(first).contains(.limit) && !first.isShown(.spent) && first.isLineShown(above: 3))
         }
 
         nonisolated final class Asked: @unchecked Sendable {

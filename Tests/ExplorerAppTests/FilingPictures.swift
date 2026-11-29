@@ -174,7 +174,8 @@ extension UITests {
                 try HiddenWindows.saveSnapshot(sheetWindow, named: name)
                 sheetWindow.orderOut(nil)
             }
-            let newcomer = FilingSetup.inMemory(choice: FilingChoice())
+            // Suggesting automatically is ticked until the user unticks it, as in the app.
+            let newcomer = FilingSetup.inMemory(choice: FilingChoice(), automatic: true)
             try await picture("filing-4-sheet-credit-none", FilingAskSheet(setup: newcomer, credit: desk(nil), looseCount: 5))
             let paid = FilingCreditClient.Account(leftCents: 412, boughtCents: 500, key: "sk-picture", offer: offer)
             try await picture("filing-4-sheet-credit-some", FilingAskSheet(setup: newcomer, credit: desk(paid), looseCount: 5))
@@ -204,7 +205,7 @@ extension UITests {
             // which keeps what is chosen, with automatic suggestions on, the month's spend and the record of runs.
             let onCredit = FilingSetup.inMemory(choice: FilingChoice(provider: .credit), automatic: true, creditAccount: "xc_picture",
                                                 creditKey: "sk-picture", offer: offer)
-            let spent = FilingAskSheet.Spent(total: 0.42, byItself: 0.10)
+            let spent = 0.42
             try await picture("filing-4-sheet-options-credit", FilingAskSheet(setup: onCredit, credit: desk(paid), looseCount: 0, purpose: .options,
                                                                             limit: 10, spent: spent, showRuns: {}))
             let ownKey = FilingSetup.inMemory(key: "sk-picture", choice: FilingChoice(provider: .ownKey), automatic: true, offer: offer)

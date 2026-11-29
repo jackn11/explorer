@@ -17,8 +17,9 @@ import ExplorerSystem
 ///
 /// Opened before a run only while no way of paying is set up; once one is, Suggest Places asks at once, and the
 /// sheet is opened by the round button beside it instead (`Purpose.options`), where its default button keeps what
-/// is chosen and starts nothing. Both ways it holds whether suggestions are also made automatically and the month's
-/// limit for those; opened for its options it also says what this month has cost and can show the record of runs.
+/// is chosen and starts nothing. Both ways its first row is whether suggestions are also made automatically, on its
+/// own, and its last the month's limit, which is for every run; opened for its options it also says what this month
+/// has cost and can show the record of runs.
 final class FilingAskSheet: NSViewController {
     /// What the sheet is opened for.
     nonisolated enum Purpose: Equatable {
@@ -40,7 +41,7 @@ final class FilingAskSheet: NSViewController {
         var key: String?
         /// New loose files are asked about without pressing Suggest Places.
         var automatic: Bool
-        /// Dollars a month for those (0: no limit); nil when left as it was. The page keeps it with the spend.
+        /// Dollars a month for every run (0: no limit); nil when left as it was. The page keeps it with the spend.
         var limit: Double? = nil
 
         /// Keeps the answer, all but the limit. False when the Keychain refused the key (nothing else is changed
@@ -97,23 +98,16 @@ final class FilingAskSheet: NSViewController {
 
     /// The grid's rows; which show depends on the way of paying.
     nonisolated enum Row: Int, CaseIterable {
-        case provider, credit, server, address, key, creditModel, ownModel, ownModelName, automatic, limit, spent
+        case automatic, provider, credit, server, address, key, creditModel, ownModel, ownModelName, limit, spent
     }
 
-    /// The grid's sections, each under a thin line: how it is paid for, the model, suggesting automatically and its
-    /// limit, and what this month has cost (opened for its options).
-    static let sections: [[Row]] = [[.provider, .credit, .server, .address, .key], [.creditModel, .ownModel, .ownModelName],
-                                    [.automatic, .limit], [.spent]]
+    /// The grid's sections, a thin line between each two: suggesting automatically, how it is paid for, the model,
+    /// and the month's limit with what this month has cost (opened for its options).
+    static let sections: [[Row]] = [[.automatic], [.provider, .credit, .server, .address, .key], [.creditModel, .ownModel, .ownModelName],
+                                    [.limit, .spent]]
 
     /// The sheet's width.
     static let width: CGFloat = 540
-
-    /// What suggestions have cost this month, for the sheet opened for its options.
-    nonisolated struct Spent: Equatable {
-        var total: Double
-        /// What the suggestions Explorer made by itself cost of that.
-        var byItself: Double
-    }
 
     /// How long the sheet looks for a payment after the page to pay on was opened: this many looks.
     static let mostLooks = 400
@@ -131,10 +125,10 @@ final class FilingAskSheet: NSViewController {
     let looseCount: Int
     let purpose: Purpose
     let automatic: Bool
-    /// The month's limit for the suggestions Explorer makes by itself, as it was when the sheet opened.
+    /// The month's limit for every run, as it was when the sheet opened.
     let limit: Double
-    /// What this month has cost; nil before a run (nothing to say yet).
-    let spent: Spent?
+    /// What this month has cost, in dollars; nil before a run (nothing to say yet).
+    let spent: Double?
     /// Shows the record of runs; nil where there is none to show.
     let showRuns: (() -> Void)?
     /// What the run is about, when not the loose files ("1 dropped item.").
@@ -202,7 +196,7 @@ final class FilingAskSheet: NSViewController {
     /// `asksAgain` false: the page asked the Keychain for the key just now, as it opened the sheet, and was refused;
     /// the refusal stands, so the sheet does not bring the same dialog back.
     init(setup: FilingSetup, credit: FilingCreditDesk?, looseCount: Int, subject: String? = nil, purpose: Purpose = .run,
-         asksAgain: Bool = true, limit: Double = FilingMoney.defaultLimit, spent: Spent? = nil, showRuns: (() -> Void)? = nil,
+         asksAgain: Bool = true, limit: Double = FilingMoney.defaultLimit, spent: Double? = nil, showRuns: (() -> Void)? = nil,
          pollEvery: Duration = .seconds(3), notifications: NotificationCenter = .default, openPage: @escaping (URL) -> Void = { _ in }) {
         self.purpose = purpose
         self.limit = limit
@@ -377,14 +371,12 @@ final class FilingAskSheet: NSViewController {
             field.widthAnchor.constraint(equalToConstant: 360).isActive = true
         }
         automaticBox.state = automatic ? .on : .off
-        automaticBox.target = self
-        automaticBox.action = #selector(automaticChanged(_:))
         for amount in FilingMoney.limits {
             limitPopup.addItem(withTitle: Self.limitTitle(amount))
             limitPopup.lastItem?.representedObject = amount
         }
         limitPopup.selectItem(at: FilingMoney.limits.firstIndex(of: limit) ?? FilingMoney.limits.firstIndex(of: FilingMoney.defaultLimit) ?? 0)
-        limitPopup.setAccessibilityLabel("Limit for Automatic Suggestions")
+        limitPopup.setAccessibilityLabel("Limit")
         spentLabel.stringValue = spent.map(Self.spentText) ?? ""
         let spentRow = NSStackView(views: [spentLabel, runsButton])
         spentRow.orientation = .horizontal
@@ -581,7 +573,6 @@ final class FilingAskSheet: NSViewController {
         statusLabel.stringValue = paying == .credit ? status : ""
         statusCollapsed?.isActive = statusLabel.stringValue.isEmpty
         suggestButton.isEnabled = purpose == .run ? canSuggest : canKeep
-        limitPopup.isEnabled = automaticBox.state == .on
     }
 
     /// The limit's choices as the options menu named them: "$10 a Month", "No Limit".
@@ -589,12 +580,9 @@ final class FilingAskSheet: NSViewController {
         amount > 0 ? FilingMoney.said(amount) + " a Month" : "No Limit"
     }
 
-    /// The month's spend, after its caption "This month:", and what of it Explorer spent by itself: "$0.42 ($0.10 by
-    /// itself)".
-    static func spentText(_ spent: Spent) -> String {
-        var line = spent.total > 0 ? FilingMoney.said(spent.total) : "Nothing spent"
-        if spent.byItself > 0 { line += " (\(FilingMoney.said(spent.byItself)) by itself)" }
-        return line
+    /// The month's spend, after its caption "This month:": "$0.42", or "Nothing spent".
+    static func spentText(_ spent: Double) -> String {
+        spent > 0 ? FilingMoney.said(spent) : "Nothing spent"
     }
 
     /// The limit chosen in the sheet now.
@@ -729,12 +717,6 @@ final class FilingAskSheet: NSViewController {
         stopLooking()
         onDone?(Answer(choice: choice, key: provider == .ownKey && !typedKey.isEmpty ? typedKey : nil, automatic: automaticBox.state == .on,
                        limit: chosenLimit == limit ? nil : chosenLimit))
-    }
-
-    /// The box for suggesting automatically: the limit, which is about those, can be changed only while it is ticked.
-    /// Not a change of the way of paying, so the sheet still follows the credit service.
-    @objc func automaticChanged(_ sender: Any?) {
-        render()
     }
 
     /// Show Filing Runs: what is chosen is kept as Done keeps it (where it cannot be, it is left as Cancel leaves

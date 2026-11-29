@@ -170,8 +170,8 @@ public struct AppServices {
                                   setup: .live,
                                   credit: ExplorerInfo.creditService.map { FilingCreditDesk.live(client: FilingCreditClient(service: $0), setup: FilingSetup.live) },
                                   model: { $0.asker() })
-        // What the asking costs is written down run by run; the month's limit for what Explorer asks by itself
-        // is one of its settings.
+        // What the asking costs is written down run by run; the month's limit for every run is one of its
+        // settings.
         asking.money = .live(file: records.appendingPathComponent("Filing Spend.jsonl"))
         services.useFiling(FilingRecords(changes: ChangeLog(file: records.appendingPathComponent("Changes.jsonl")),
                                          proposals: ProposalStore(file: records.appendingPathComponent("Proposals.jsonl")),

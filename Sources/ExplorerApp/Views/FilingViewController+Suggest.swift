@@ -74,7 +74,7 @@ extension FilingViewController {
         }
         let workspace = services.workspace
         let money = asking.money
-        let spent = FilingAskSheet.Spent(total: money.spent(), byItself: money.spent(automaticOnly: true))
+        let spent = money.spent()
         var runs: (() -> Void)?
         if let folder = asking.runs.folder { runs = { [weak self] in self?.showRuns(folder) } }
         let sheet = FilingAskSheet(setup: asking.setup, credit: asking.credit, looseCount: count, subject: subject, purpose: purpose,
@@ -108,6 +108,12 @@ extension FilingViewController {
         guard let filing = services.filing, let asking = filing.asking, !asking.runner.isRunning else { return }
         guard let service = asking.setup.service() else {
             showBannerMessage("Suggest Places needs credit or a key first.")
+            return
+        }
+        // One limit for every run: once this month's runs have cost it, a press asks nothing either.
+        if asking.money.isReached() {
+            let line = FilingMoney.reached(asking.money.limit)
+            showBannerMessage(line.prefix(1).uppercased() + line.dropFirst() + ".")
             return
         }
         let started = asking.runner.start(filing: filing, asking: asking, service: service, files: files) { [weak self] requests, estimate, model in
