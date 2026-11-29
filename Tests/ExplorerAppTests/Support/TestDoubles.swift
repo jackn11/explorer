@@ -539,6 +539,10 @@ final class FakeIcons: IconProviding {
 /// Sidebar places for column view's first column: the deepest of `roots` that contains the folder, else "/".
 final class FakePlaces: PlacesProviding {
     var roots: [URL] = []
+    /// The names of the sidebar's rows, by the path of the folder each is.
+    var rowNames: [String: String] = [:]
+
+    func rowName(of folder: URL) -> String? { rowNames[folder.standardizedFileURL.path] }
 
     func root(for folder: URL) -> URL {
         let path = folder.standardizedFileURL.path

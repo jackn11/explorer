@@ -52,6 +52,14 @@ public protocol PlacesProviding {
     /// The folder column view starts from when showing `folder`: the nearest enclosing sidebar favourite or
     /// volume, as in Finder. Answered from what is already known; never reads the disk.
     func root(for folder: URL) -> URL
+    /// The name the sidebar shows for `folder` when the folder is one of its rows (a favourite, a volume, the
+    /// home folder, iCloud Drive); nil when it is none. Answered from what is already known; never reads the
+    /// disk.
+    func rowName(of folder: URL) -> String?
+}
+
+extension PlacesProviding {
+    public func rowName(of folder: URL) -> String? { nil }
 }
 
 /// The colours of tags. A file carries only the names of its tags; which colour a name has is in Finder's

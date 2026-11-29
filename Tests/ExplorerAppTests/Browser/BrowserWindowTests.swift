@@ -26,6 +26,30 @@ extension UITests {
             #expect(!controller.history.canGoBack)
         }
 
+        /// A folder that is a row of the sidebar is titled with the row's name the moment it is gone to: iCloud
+        /// Drive's folder is "com~apple~CloudDocs" on disk, and that stood in the title for a moment before the
+        /// name was read. A folder whose name was read before is titled with it at once the next time.
+        @Test func aPlaceIsTitledWithItsNameAtOnceWhereTheNameIsKnown() async throws {
+            let world = TestWorld()
+            world.places.rowNames = ["/fixtures/Library/Mobile Documents/com~apple~CloudDocs": "iCloud Drive"]
+            var places = SystemPlaces.fixture()
+            places.displayName = { url in url.lastPathComponent == "Programme.localized" ? "Programme" : nil }
+            let controller = BrowserWindowController(services: world.services, location: place("/fixtures/a"), places: places)
+            #expect(controller.window?.title == "a")
+            controller.open(place("/fixtures/Library/Mobile Documents/com~apple~CloudDocs"))
+            #expect(controller.window?.title == "iCloud Drive")
+            // A folder that is no row: the last part of its path until its name has been read, then the name.
+            controller.open(place("/fixtures/Programme.localized"))
+            #expect(controller.window?.title == "Programme.localized")
+            #expect(await HiddenWindows.waitUntil(5) { controller.window?.title == "Programme" })
+            // Gone to again, in this window or another, it has its name at once.
+            controller.open(place("/fixtures/a"))
+            controller.open(place("/fixtures/Programme.localized"))
+            #expect(controller.window?.title == "Programme")
+            let other = BrowserWindowController(services: world.services, location: place("/fixtures/Programme.localized"), places: places)
+            #expect(other.window?.title == "Programme")
+        }
+
         @Test func openingAPlaceAddsAStepAndBackAndForwardMoveAlongIt() {
             let world = TestWorld()
             let (controller, files) = makeWindow(world)

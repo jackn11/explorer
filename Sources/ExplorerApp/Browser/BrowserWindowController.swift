@@ -366,13 +366,26 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             window?.representedURL = nil
             window?.tab.toolTip = name
         }
-        window?.title = name
+        // The name the folder is shown under, where that is known without reading the disk: the one read for
+        // it before, or its row's in the sidebar. Else the last part of its path, until the name is read
+        // (`loadDisplayedName`). For iCloud Drive that part is "com~apple~CloudDocs", which stood in the title
+        // for a moment each time before "iCloud Drive" took its place.
+        window?.title = location.folderURL.flatMap { Self.shownNames[$0.standardizedFileURL.path] ?? services.places.rowName(of: $0) } ?? name
         sidebar.showCurrent(sidebarPlace)
         showScopeBarIfSearching()
         selectionShown()
         toolbarController.update()
         loadDisplayedName(of: location)
         ViewOptionsController.shared?.refresh(for: self)
+    }
+
+    /// The names folders are shown under, as read so far, by path: a folder gone to again is titled with its
+    /// name at once. (For every window; a name that has changed since is put right by the read that follows.)
+    private static var shownNames: [String: String] = [:]
+
+    private static func remember(_ name: String, for folder: URL) {
+        if shownNames.count >= 2_000 { shownNames.removeAll() }
+        shownNames[folder.standardizedFileURL.path] = name
     }
 
     /// The title is the folder's last path component at once, and the name Finder shows for it (localized,
@@ -390,6 +403,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             }
             guard let self, let name, asked == self.titleGeneration, !self.isClosed else { return }
             self.window?.title = name
+            if case .folder(let url) = location { Self.remember(name, for: url) }
             if case .computer = location {
                 self.placeNameShown = name
                 self.showPlaceInAddressBar()
