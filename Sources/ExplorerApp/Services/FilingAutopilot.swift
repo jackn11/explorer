@@ -216,7 +216,7 @@ import Foundation
 
         // What a request answered for is asked about only once, whatever became of the answer; what a failed
         // request asked about is asked about again after the pause.
-        let answered = Set(run.calls.filter { $0.reply != nil }.flatMap(\.files))
+        let answered = Set(run.calls.flatMap(\.answered))
         for item in chosen where answered.contains(item.path) { asked[Self.mark(item.path, item.changed)] = now }
         saveAsked(now: now)
         // A large request that failed and whose items were then asked about in smaller ones left nothing unasked:

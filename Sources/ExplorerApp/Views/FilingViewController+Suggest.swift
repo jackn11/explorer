@@ -260,7 +260,7 @@ extension FilingViewController {
         let placed = top.filter { $0.action != .leave }.count
         let left = top.count - placed
         let inside = run.proposals.count - top.count
-        let asked = run.calls.filter { $0.reply != nil }.flatMap(\.files).count
+        let asked = run.calls.flatMap(\.answered).count
         // Nothing asked, and nothing kept of an answer that was stopped while it was being written.
         if asked == 0 && run.proposals.isEmpty {
             let error = run.calls.compactMap(\.error).first { $0 != "stopped" }

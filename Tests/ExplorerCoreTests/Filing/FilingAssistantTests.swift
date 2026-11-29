@@ -903,11 +903,14 @@ import Testing
         let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
         let answered: Int
         let refusesAll: Bool
+        /// As a model answers when asked properly: for a loose folder one answer, and none for what is in it.
+        let onlyTops: Bool
         private let lock = NSLock()
         private var requests: [[String]] = []
-        init(answered: Int = 0, refusesAll: Bool = false) {
+        init(answered: Int = 0, refusesAll: Bool = false, onlyTops: Bool = false) {
             self.answered = answered
             self.refusesAll = refusesAll
+            self.onlyTops = onlyTops
         }
         var asked: [[String]] { lock.withLock { requests } }
 
@@ -933,7 +936,8 @@ import Testing
                     continuation.finish(throwing: KeyRefused())
                 } else if number == 1 {
                     // The first `answered` answers, whole, and then the line goes dead.
-                    let written = StandIn.text(of: names.prefix(self.answered).map { FilingAssistantTests.answer($0, "leave") })
+                    let answerable = self.onlyTops ? names.filter { $0.split(separator: "/").count <= 2 } : names
+                    let written = StandIn.text(of: answerable.prefix(self.answered).map { FilingAssistantTests.answer($0, "leave") })
                     continuation.yield(.text(String(written.dropLast(2))))
                     continuation.finish(throwing: URLError(.networkConnectionLost))
                 } else {
@@ -962,13 +966,28 @@ import Testing
         #expect(model.asked[1].count < 179 && !model.asked[1].contains { $0.hasPrefix("Downloads/Scan ") })
         #expect(run.fellBackFrom == nil && run.failedCalls == 1 && run.calls.count == 2 && !run.stopped)
         #expect(run.calls[0].reply == nil && run.calls[0].partial != nil && run.calls[1].reply != nil)
-        // Every item has its answer, from one request or the other.
-        #expect(run.proposals.count == 88 && run.unanswered == [])
+        // Every item has its answer, from one request or the other, and none is said not to have been asked: the
+        // 86 single files were answered for by the request that died.
+        #expect(run.proposals.count == 88 && run.unanswered == [] && run.filesNotAsked.isEmpty)
+        #expect(run.calls[0].answered.count == 86 && run.calls[0].answered.allSatisfy { $0.split(separator: "/").count == 2 })
         #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
         // What the dead request cost is in the run's cost, told from what was sent and what had been written.
         let estimated = try #require(run.estimatedPart)
         let replied = (1_000 * 2.0 + 100 * 10.0) / 1_000_000
         #expect(estimated > 0 && abs((run.cost ?? 0) - (replied + estimated)) < 0.000001)
+
+        // A model answers for a loose folder once, and for nothing in it that stays with it. A folder answered for
+        // that way before the answer broke off is not asked about again; the one the answer broke off at is.
+        // (Every loose folder was asked about again, having items with no answer of their own.)
+        let asAModel = Dropping(answered: 88, onlyTops: true)
+        let second = await FilingAssistant.run(survey: survey, model: asAModel, deliver: { _ in })
+        #expect(asAModel.asked.count == 2 && !asAModel.asked[1].isEmpty && !asAModel.asked[1].contains { $0.hasPrefix("Downloads/Bag") })
+        #expect(second.proposals.count == 88 && second.unanswered == [] && second.filesNotAsked.isEmpty)
+        #expect(second.askedFolders?.contains(home.home.appendingPathComponent("Downloads/Bag").standardized.path) == true)
+        // Broken off right after the Bag's own answer, the Bag is the one asked about again.
+        let atTheBag = Dropping(answered: 87, onlyTops: true)
+        _ = await FilingAssistant.run(survey: survey, model: atTheBag, deliver: { _ in })
+        #expect(atTheBag.asked.count == 2 && atTheBag.asked[1].contains { $0.hasPrefix("Downloads/Bag") })
 
         // Refused for a reason asking for less cannot cure (the key): asked once, not five times more.
         let refused = Dropping(refusesAll: true)

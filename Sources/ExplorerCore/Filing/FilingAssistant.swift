@@ -71,6 +71,14 @@ public struct FilingCall: Codable, Sendable, Equatable {
     /// For a request that ended without a reply while its answer was being written (stopped, or the connection
     /// lost): the text that had come, whose whole answers were kept.
     public var partial: String? = nil
+    /// For such a request: the files that part answered for. A single file by its own answer; a loose folder,
+    /// or a piece of one, by an answer for it or for something in it (one answer for a folder goes for everything
+    /// in it), except the last one anything was answered for, where the answer broke off.
+    public var answeredOfPartial: [String]? = nil
+
+    /// The files this request answered for: all of them when it was replied to, and what the part that came
+    /// answered for when it was not.
+    public var answered: [String] { reply != nil ? files : (answeredOfPartial ?? []) }
 }
 
 /// How a run is going, for the page: files looked at so far of all.
@@ -133,7 +141,7 @@ public struct FilingRun: Codable, Sendable {
     /// What a request that failed asked about and no request was answered for (a request stopped by the user is
     /// not a failure): what the run did not get to ask.
     public var filesNotAsked: [String] {
-        let answered = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
+        let answered = Set(calls.flatMap(\.answered))
         var seen = Set<String>()
         return calls.filter { $0.error != nil && $0.error != "stopped" }.flatMap(\.files).filter { !answered.contains($0) && seen.insert($0).inserted }
     }
@@ -358,7 +366,7 @@ public enum FilingAssistant {
         /// stopped, or a later one failed, the suggestions waiting for the pieces not asked about were thrown
         /// out with nothing in their place.)
         func answeredWhole() -> Set<String> {
-            let replied = Set(calls.filter { $0.reply != nil }.flatMap(\.files))
+            let replied = Set(calls.flatMap(\.answered))
             return Set(units.compactMap(\.folder)).filter { folder in
                 units.filter { $0.folder == folder }.allSatisfy { unit in unit.asked.allSatisfy { replied.contains($0.path) } }
             }.union(looseRepositories.filter(replied.contains))
@@ -494,11 +502,25 @@ public enum FilingAssistant {
                     progress(FilingProgress(done: done, total: total))
                     continue
                 }
-                // Failed with part of its answer read: what it left unanswered is asked about once more.
+                // Ended without a reply after part of its answer had come: which of its items that part left
+                // unanswered. A single file, when it has no answer. A loose folder (or a piece of one) has answers
+                // only for itself and for what goes somewhere else, so it is unanswered when nothing of it was
+                // answered for, and so is the last one anything was answered for: the answer broke off there, and
+                // more for it may have been to come. (Every loose folder counted as unanswered while anything in it
+                // had no answer of its own, which is how a whole answer leaves it: all were asked about again.)
+                var left: Set<Int> = []
+                if wanted == nil, call.reply == nil, call.partial != nil {
+                    let touched = batch.indices.filter { place in batch[place].asked.contains { answers[$0.path] != nil } }
+                    left = Set(batch.indices.filter { place in
+                        if batch[place].folder == nil { return answers[batch[place].asked[0].path] == nil }
+                        return !touched.contains(place) || place == touched.last
+                    })
+                    calls[calls.count - 1].answeredOfPartial = batch.indices.filter { !left.contains($0) }.flatMap { batch[$0].asked.map(\.path) }
+                }
+                // What it left unanswered is asked about once more.
                 var counted = batch
                 var askedAgain = false
                 if !stopped, wanted == nil, call.reply == nil, call.partial != nil, !lastFailureIsForGood, !remainders.contains(index) {
-                    let left = Set(batch.indices.filter { place in batch[place].asked.contains { answers[$0.path] == nil } })
                     if !left.isEmpty {
                         counted = batch.indices.filter { !left.contains($0) }.map { batch[$0] }
                         queue.insert(left.sorted().map { batch[$0] }, at: index + 1)
@@ -529,7 +551,7 @@ public enum FilingAssistant {
         if !stopped {
             // What a failed request asked about is not asked about a second time, unless a later request was
             // answered for it (the smaller requests after a large one that failed).
-            let failed = Set(calls.filter { $0.error != nil }.flatMap(\.files)).subtracting(calls.filter { $0.reply != nil }.flatMap(\.files))
+            let failed = Set(calls.filter { $0.error != nil }.flatMap(\.files)).subtracting(calls.flatMap(\.answered))
             func isLeftOut(_ unit: Unit) -> Bool {
                 guard !unit.asked.contains(where: { failed.contains($0.path) }) else { return false }
                 if let folder = unit.folder {
