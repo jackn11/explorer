@@ -10,8 +10,9 @@ import UniformTypeIdentifiers
 /// does not exist yet, the Trash), each with a tick, the item, where it is now, why, and who proposed it.
 /// "File N Items" files what is ticked as one step that Edit > Undo takes back; what is left unticked is
 /// declined and not proposed again; an item that moved or changed since it was proposed is never filed.
-/// **History**: the record, newest first by day, with where each item is now, and Put Back for one change
-/// or for a whole filing, which work after a restart too and are written down like any change.
+/// **History**: the record, newest first by day, with where each item is now, and Put Back for the selected
+/// changes or for all that were made in the same go (Put Back All), which work after a restart too and are
+/// written down like any change.
 ///
 /// Nothing on this page moves anything by itself.
 public final class FilingViewController: NSViewController, BrowserContentView, NSTableViewDataSource, NSTableViewDelegate,
@@ -64,9 +65,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let footNote = NSTextField(labelWithString: Wording.declineNote)
     let notNowButton = NSButton(title: "Not Now", target: nil, action: nil)
     let fileButton = NSButton(title: "File", target: nil, action: nil)
-    let showButton = NSButton(title: "Show", target: nil, action: nil)
     let putBackButton = NSButton(title: "Put Back", target: nil, action: nil)
-    let undoFilingButton = NSButton(title: "Undo Whole Filing", target: nil, action: nil)
+    /// Puts back everything made in the same go as the selected change; its title says how many ("Put Back All 6").
+    let putBackAllButton = NSButton(title: "Put Back All", target: nil, action: nil)
     // Asking a model.
     let suggestButton = NSButton(title: "Suggest Places…", target: nil, action: nil)
     /// What the asking has cost this month, the limit for what Explorer asks by itself, and the runs.
@@ -237,12 +238,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         footNote.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         fileButton.keyEquivalent = ""
         fileButton.bezelColor = .controlAccentColor
-        showButton.toolTip = "Show the selected item where it is now"
-        putBackButton.toolTip = "Put the selected changes back where they were"
-        undoFilingButton.toolTip = "Put back everything the filing of the selected change did"
+        putBackButton.toolTip = "Put the selected items back where they were"
+        putBackAllButton.toolTip = "Put back everything that was filed or moved together with the selected item, and remove the folders made for it"
         for (button, action) in [(notNowButton, #selector(notNow(_:))), (fileButton, #selector(fileTicked(_:))),
-                                 (showButton, #selector(showSelected(_:))), (putBackButton, #selector(putBackSelected(_:))),
-                                 (undoFilingButton, #selector(undoSelectedFiling(_:)))] {
+                                 (putBackButton, #selector(putBackSelected(_:))), (putBackAllButton, #selector(putBackAll(_:)))] {
             button.bezelStyle = .push
             button.controlSize = .regular
             button.target = self
@@ -297,10 +296,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         actionRow.orientation = .horizontal
         actionRow.alignment = .centerY
         actionRow.spacing = 8
-        for view in [showButton, putBackButton, undoFilingButton, suggestButton, optionsButton, searchField] as [NSView] {
+        for view in [putBackButton, putBackAllButton, suggestButton, optionsButton, searchField] as [NSView] {
             actionRow.addView(view, in: .trailing)
         }
-        actionRow.setCustomSpacing(10, after: undoFilingButton)
+        actionRow.setCustomSpacing(10, after: putBackAllButton)
         actionRow.setCustomSpacing(6, after: suggestButton)
         actionRow.setCustomSpacing(10, after: optionsButton)
         // In a narrow page the filter narrows first (its width is the weakest wish here), and where that is not
@@ -310,12 +309,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let searchFieldWidth = searchField.widthAnchor.constraint(equalToConstant: 220)
         searchFieldWidth.priority = NSLayoutConstraint.Priority(300)
         actionRow.setClippingResistancePriority(NSLayoutConstraint.Priority(400), for: .horizontal)
-        for (view, stays) in [(suggestButton, 890), (putBackButton, 880), (optionsButton, 870), (undoFilingButton, 860), (showButton, 850),
+        for (view, stays) in [(suggestButton, 890), (putBackButton, 880), (optionsButton, 870), (putBackAllButton, 860),
                               (searchField, 800)] as [(NSView, Float)] {
             rowStays[ObjectIdentifier(view)] = NSStackView.VisibilityPriority(stays)
             actionRow.setVisibilityPriority(NSStackView.VisibilityPriority(stays), for: view)
         }
-        for button in [showButton, putBackButton, undoFilingButton, suggestButton, optionsButton] {
+        for button in [putBackButton, putBackAllButton, suggestButton, optionsButton] {
             button.setContentCompressionResistancePriority(.required, for: .horizontal)
         }
         for view in [modeControl, actionRow, infoLabel, progressBar, stopButton, banner, reviewScroll, historyScroll, messageLabel,
@@ -701,7 +700,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         for view in [notNowButton, fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
         // History's buttons are in the top row, where To Review has Suggest Places; with no change on record there
         // is nothing for them to do.
-        for view in [showButton, putBackButton, undoFilingButton] as [NSView] { setInRow(view, !review && !records.isEmpty) }
+        for view in [putBackButton, putBackAllButton] as [NSView] { setInRow(view, !review && !records.isEmpty) }
         if review {
             let chosen = tickedProposals()
             let newFolders = Set(chosen.compactMap { proposal -> String? in
@@ -725,10 +724,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             footNote.isHidden = proposals.isEmpty
         } else {
             let selected = selectedRecords()
-            showButton.isEnabled = selected.count == 1 && nowURL(of: selected[0]) != nil
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
-            undoFilingButton.isEnabled = selected.count >= 1 && Set(selected.map(\.run)).count == 1 && working == nil
-                && records.contains { $0.run == selected[0].run && $0.cause == nil && canPutBack($0) }
+            let all = allToPutBack()
+            putBackAllButton.isEnabled = !all.isEmpty && working == nil
+            putBackAllButton.title = Self.putBackAllTitle(all.count)
         }
     }
 
@@ -750,7 +749,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         guard !records.isEmpty else { return "" }
         let selected = selectedRecords().count
         return "\(records.count) change\(records.count == 1 ? "" : "s") · "
-            + (selected > 0 ? "\(selected) selected" : "Put Back works for one change or a whole filing, also after a restart")
+            + (selected > 0 ? "\(selected) selected" : "Put Back still works after a restart")
     }
 
     func tickedProposals() -> [Proposal] {
@@ -1350,12 +1349,38 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         putBack(chosen, actionName: chosen.count == 1 ? "Put Back" : "Put Back \(chosen.count) Items")
     }
 
-    /// Undo Whole Filing: every change of the selected change's run taken back, newest first, and the folders
-    /// it made moved to the Trash when nothing is in them.
-    @objc func undoSelectedFiling(_ sender: Any?) {
-        guard let run = selectedRecords().first?.run else { return }
-        let changes = records.filter { $0.run == run && $0.cause == nil }
-        putBack(changes.filter(canPutBack), actionName: "Undo Filing", alsoFolders: changes.filter { $0.action == .newFolder })
+    /// The changes made in the same go as the selected ones (one filing, one move of several items), when the
+    /// selection is within one go; nothing otherwise.
+    private func madeWithSelection() -> [ChangeRecord] {
+        let selected = selectedRecords()
+        guard let run = selected.first?.run, selected.allSatisfy({ $0.run == run }) else { return [] }
+        return records.filter { $0.run == run && $0.cause == nil }
+    }
+
+    /// What Put Back All puts back: of the changes made in the same go as the selection, those that can be put
+    /// back now. Nothing when that would be no more than Put Back does for the selection (every one of them is
+    /// selected and the go made no folder): the two buttons would do the same.
+    func allToPutBack() -> [ChangeRecord] {
+        let together = madeWithSelection()
+        let all = together.filter(canPutBack)
+        guard !all.isEmpty else { return [] }
+        let selected = Set(selectedRecords().map(\.id))
+        let more = all.contains { !selected.contains($0.id) } || together.contains { $0.action == .newFolder }
+        return more ? all : []
+    }
+
+    /// "Put Back All 6": the number is how many items go back, so that All is not read as all of History.
+    static func putBackAllTitle(_ count: Int) -> String {
+        count >= 2 ? "Put Back All \(count)" : "Put Back All"
+    }
+
+    /// Put Back All: every change made in the same go as the selected one taken back, newest first, and the
+    /// folders that go made moved to the Trash when nothing is in them.
+    @objc func putBackAll(_ sender: Any?) {
+        let all = allToPutBack()
+        guard !all.isEmpty else { return }
+        putBack(all, actionName: all.count == 1 ? "Put Back" : "Put Back \(all.count) Items",
+                alsoFolders: madeWithSelection().filter { $0.action == .newFolder })
     }
 
     private func putBack(_ chosen: [ChangeRecord], actionName: String, alsoFolders: [ChangeRecord] = []) {
@@ -1410,10 +1435,21 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             menu.addItem(.separator())
             menu.addItem(withTitle: "Open", action: #selector(openClicked(_:)), keyEquivalent: "").target = self
         case .history:
-            guard !selectedRecords().isEmpty else { return nil }
-            menu.addItem(withTitle: "Show in Enclosing Folder", action: #selector(showSelected(_:)), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Put Back", action: #selector(putBackSelected(_:)), keyEquivalent: "").target = self
-            menu.addItem(withTitle: "Undo Whole Filing", action: #selector(undoSelectedFiling(_:)), keyEquivalent: "").target = self
+            let selected = selectedRecords()
+            guard !selected.isEmpty else { return nil }
+            // The same words and the same rules as the buttons in the top row; Show in Enclosing Folder (also
+            // Command-R) is here only.
+            menu.autoenablesItems = false
+            let all = allToPutBack()
+            for (title, action, enabled) in [
+                ("Show in Enclosing Folder", #selector(showSelected(_:)), selected.contains { nowURL(of: $0) != nil }),
+                ("Put Back", #selector(putBackSelected(_:)), selected.allSatisfy(canPutBack) && working == nil),
+                (Self.putBackAllTitle(all.count), #selector(putBackAll(_:)), !all.isEmpty && working == nil),
+            ] {
+                let item = menu.addItem(withTitle: title, action: action, keyEquivalent: "")
+                item.target = self
+                item.isEnabled = enabled
+            }
         }
         return menu
     }

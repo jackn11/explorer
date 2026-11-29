@@ -115,8 +115,8 @@ extension UITests {
             // One change selected: its buttons, in the row at the top, wake up.
             page.historyTable.selectRowIndexes([3], byExtendingSelection: false)
             try await take("filing-3-history-selected")
-            // Narrower windows: the filter narrows, then goes, before any button does; then Show goes.
-            for (width, name) in [(880, "a-filter-narrowed"), (760, "b-no-filter"), (670, "c-no-show")] {
+            // Narrower windows: the filter narrows, then goes, before a button does; then Put Back All goes.
+            for (width, name) in [(820, "a-filter-narrowed"), (700, "b-no-filter"), (590, "c-put-back-only")] {
                 window.setContentSize(NSSize(width: width, height: 670))
                 try await take("filing-3-history-narrow-" + name)
             }

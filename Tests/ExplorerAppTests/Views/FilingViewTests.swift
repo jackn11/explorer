@@ -129,18 +129,25 @@ extension UITests {
             let row = try #require(page.historyRows.firstIndex(of: .record(q1.id)))
             page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
             #expect(page.putBackButton.isEnabled)
+            // Put Back All says how many items were filed together with it, and the right-click menu has the same
+            // words, with Show in Enclosing Folder (which has no button).
+            #expect(page.putBackAllButton.isEnabled && page.putBackAllButton.title == "Put Back All 2")
+            let menu = try #require(page.historyTable.onMenu?() ?? nil)
+            #expect(menu.items.map(\.title) == ["Show in Enclosing Folder", "Put Back", "Put Back All 2"])
+            #expect(menu.items.filter { $0.isEnabled }.count == 3)
             page.putBackSelected(nil)
             await page.working?.value
             #expect(names(in: downloads) == ["q1.pdf"])
             #expect(page.records.count == 4)
             #expect(page.records.first?.reason?.hasPrefix("Put back") == true)
 
-            // Undo Whole Filing for the rest: q2 back, and the folder the filing made goes to the Trash.
+            // Put Back All for the rest: q2 back, and the folder the filing made goes to the Trash. Only q2 is
+            // left to put back, so the button has no number; it still does more than Put Back (the folder).
             let q2 = try #require(page.records.first { $0.action == .move && $0.toURL.lastPathComponent == "q2.pdf" && $0.reason == "quarterly report" })
             let other = try #require(page.historyRows.firstIndex(of: .record(q2.id)))
             page.historyTable.selectRowIndexes([other], byExtendingSelection: false)
-            #expect(page.undoFilingButton.isEnabled)
-            page.undoSelectedFiling(nil)
+            #expect(page.putBackAllButton.isEnabled && page.putBackAllButton.title == "Put Back All")
+            page.putBackAll(nil)
             await page.working?.value
             #expect(names(in: downloads) == ["q1.pdf", "q2.pdf"])
             #expect(!FileManager.default.fileExists(atPath: reports.path))
@@ -259,22 +266,24 @@ extension UITests {
             // Nothing to file: the bar at the foot, and the line along its top, are not there; nor are History's
             // buttons, which belong to its tab.
             #expect(page.bottomBar.isHidden)
-            #expect(page.showButton.isHidden && page.putBackButton.isHidden && page.undoFilingButton.isHidden)
+            #expect(page.putBackButton.isHidden && page.putBackAllButton.isHidden)
             // History never has a bar at its foot: its buttons are in the row at the top, beside the switch, and
             // wait for a change to be selected.
             page.setMode(.history)
             page.render()
             #expect(page.bottomBar.isHidden)
-            #expect(!page.showButton.isHidden && !page.putBackButton.isHidden && !page.undoFilingButton.isHidden)
-            #expect(!page.showButton.isEnabled && !page.putBackButton.isEnabled && !page.undoFilingButton.isEnabled)
-            #expect(page.fileButton.superview === page.bottomBar && page.actionRow.views.contains(page.showButton))
+            #expect(!page.putBackButton.isHidden && !page.putBackAllButton.isHidden)
+            #expect(!page.putBackButton.isEnabled && !page.putBackAllButton.isEnabled)
+            #expect(page.putBackButton.title == "Put Back" && page.putBackAllButton.title == "Put Back All")
+            #expect(page.fileButton.superview === page.bottomBar && page.actionRow.views.contains(page.putBackButton))
             #expect(page.suggestButton.isHidden && page.optionsButton.isHidden)
-            #expect(page.infoLabel.stringValue.hasPrefix("1 change · Put Back works"))
+            #expect(page.infoLabel.stringValue == "1 change · Put Back still works after a restart")
             let spy = ContentSpy()
             page.delegate = spy
             page.historyTable.selectRowIndexes([1], byExtendingSelection: false)
             #expect(page.infoLabel.stringValue == "1 change · 1 selected")
-            #expect(page.showButton.isEnabled && page.putBackButton.isEnabled && page.undoFilingButton.isEnabled)
+            // The one change of its move: Put Back All would do no more than Put Back, so it waits.
+            #expect(page.putBackButton.isEnabled && !page.putBackAllButton.isEnabled && page.putBackAllButton.title == "Put Back All")
             // What is selected is the shown tab's: going back to To Review, the window is told the selection
             // changed (to nothing), so its path bar stops naming the change selected in History.
             #expect(page.selectedItems.map(\.name) == ["a.pdf"])
@@ -292,14 +301,14 @@ extension UITests {
             page.setMode(.review)
             await show(page)
             #expect(!page.bottomBar.isHidden && page.fileButton.title == "File 1 Item")
-            #expect(page.showButton.isHidden && page.putBackButton.isHidden && page.undoFilingButton.isHidden)
+            #expect(page.putBackButton.isHidden && page.putBackAllButton.isHidden)
         }
 
         /// What of the row's right-hand end is laid out in a page of that width, from the left.
         private func row(of page: FilingViewController, width: CGFloat) -> [String] {
             page.view.frame = NSRect(x: 0, y: 0, width: width, height: 500)
             page.view.layoutSubtreeIfNeeded()
-            let names: [(NSView, String)] = [(page.showButton, "Show"), (page.putBackButton, "Put Back"), (page.undoFilingButton, "Undo Whole Filing"),
+            let names: [(NSView, String)] = [(page.putBackButton, "Put Back"), (page.putBackAllButton, "Put Back All"),
                                              (page.suggestButton, "Suggest Places"), (page.optionsButton, "options"), (page.searchField, "Filter")]
             let shown = names.filter { !$0.0.isHidden && $0.0.superview != nil && !page.actionRow.detachedViews.contains($0.0) }
             // What is laid out is whole: inside the row, which begins after the switch and ends 16 points from the
@@ -329,29 +338,29 @@ extension UITests {
             page.loadViewIfNeeded()
             await show(page)
             #expect(!page.records.isEmpty)
-            // A page with room: To Review has Suggest Places, its options and the filter; History its three buttons
+            // A page with room: To Review has Suggest Places, its options and the filter; History its two buttons
             // and the filter. Nothing lies over the switch, and the row ends 16 points from the page's edge.
             #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
             #expect(page.searchField.frame.width == 220 && page.actionRow.frame.maxX == 884)
             page.setMode(.history)
             page.render()
-            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(row(of: page, width: 900) == ["Put Back", "Put Back All", "Filter"])
             #expect(page.searchField.frame.width == 220)
-            // Narrower: the filter narrows first, and no button's title is cut short.
-            let widths = [page.showButton, page.putBackButton, page.undoFilingButton].map(\.frame.width)
-            let needed = page.modeControl.frame.maxX + 12 + widths.reduce(0, +) + 16 + 10 + 16
-            #expect(row(of: page, width: needed + 150) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            // Narrower: the filter narrows first, and no button's title is cut short. (What the row needs: the two
+            // buttons, 8 points between them, 10 before the filter, 16 to the page's edge.)
+            let widths = [page.putBackButton, page.putBackAllButton].map(\.frame.width)
+            let needed = page.modeControl.frame.maxX + 12 + widths.reduce(0, +) + 8 + 10 + 16
+            #expect(row(of: page, width: needed + 150) == ["Put Back", "Put Back All", "Filter"])
             #expect(abs(page.searchField.frame.width - 150) < 1)
-            #expect([page.showButton, page.putBackButton, page.undoFilingButton].map(\.frame.width) == widths)
+            #expect([page.putBackButton, page.putBackAllButton].map(\.frame.width) == widths)
             // Too narrow for a filter worth the name: the filter goes, the buttons stay whole.
-            #expect(row(of: page, width: needed + 60) == ["Show", "Put Back", "Undo Whole Filing"])
-            // Narrower still: Show goes (double-click and the right-click menu show the item), then the rest, Put
-            // Back last.
-            #expect(row(of: page, width: needed - 20) == ["Put Back", "Undo Whole Filing"])
-            #expect(row(of: page, width: page.modeControl.frame.maxX + 12 + widths[1] + 16 + 10) == ["Put Back"])
+            #expect(row(of: page, width: needed + 60) == ["Put Back", "Put Back All"])
+            // Narrower still: Put Back All goes (it is in the right-click menu too), Put Back last.
+            #expect(row(of: page, width: needed - 20) == ["Put Back"])
+            #expect(row(of: page, width: page.modeControl.frame.maxX + 12 + widths[0] + 16 + 10) == ["Put Back"])
             #expect(row(of: page, width: 200) == [])
             // Room again: everything is back.
-            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(row(of: page, width: 900) == ["Put Back", "Put Back All", "Filter"])
             page.setMode(.review)
             page.render()
             #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
@@ -359,14 +368,14 @@ extension UITests {
             #expect(row(of: page, width: justSuggest) == ["Suggest Places"])
 
             // What one tab let go of for want of room never comes back on the other tab. History, too narrow for
-            // Show; then To Review, which has room to spare beside its own buttons.
+            // Put Back All; then To Review, at that width and then with room to spare.
             page.setMode(.history)
             page.render()
-            #expect(row(of: page, width: needed - 20) == ["Put Back", "Undo Whole Filing"])
+            #expect(row(of: page, width: needed - 20) == ["Put Back"])
             page.setMode(.review)
             page.render()
             let reviewRow = row(of: page, width: needed - 20)
-            #expect(Array(reviewRow.prefix(2)) == ["Suggest Places", "options"])
+            #expect(reviewRow.first == "Suggest Places")
             #expect(Set(reviewRow).isSubset(of: ["Suggest Places", "options", "Filter"]))
             #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
             // And the other way: To Review too narrow for its options, then History in a wide page.
@@ -374,7 +383,7 @@ extension UITests {
             page.setMode(.history)
             page.render()
             #expect(row(of: page, width: justSuggest) == ["Put Back"])
-            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(row(of: page, width: 900) == ["Put Back", "Put Back All", "Filter"])
             // A page with nothing at all in the row comes back whole.
             #expect(row(of: page, width: 200) == [])
             page.setMode(.review)
@@ -383,7 +392,7 @@ extension UITests {
             #expect(row(of: page, width: 900) == ["Suggest Places", "options", "Filter"])
             page.setMode(.history)
             page.render()
-            #expect(row(of: page, width: 900) == ["Show", "Put Back", "Undo Whole Filing", "Filter"])
+            #expect(row(of: page, width: 900) == ["Put Back", "Put Back All", "Filter"])
         }
 
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {
