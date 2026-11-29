@@ -30,6 +30,72 @@ extension UITests {
             await page.loading?.value
         }
 
+        /// What is left where it is is not what the page is opened for: its group shows its heading and how
+        /// many files it holds, and lists them only when its triangle is clicked, or while a search is
+        /// narrowing the page (a file found there must be seen).
+        @Test func whatIsLeftWhereItIsStaysClosedUntilAsked() async throws {
+            let (_, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            let notes = scratch.makeFile("Downloads/notes.txt")
+            let jottings = scratch.makeFile("Downloads/jottings.txt")
+            await records.proposals.add([
+                Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: notes, action: .leave, reason: "can't tell"),
+                Proposal(by: "test model", item: jottings, action: .leave, reason: "unclear"),
+            ])
+            await show(page)
+            func leftGroup() -> (row: Int, group: FilingViewController.ReviewGroup)? {
+                for (index, row) in page.reviewRows.enumerated() {
+                    if case .group(let group) = row, group.kind == .leave { return (index, group) }
+                }
+                return nil
+            }
+            func listed() -> [String] {
+                page.reviewRows.compactMap { row -> String? in
+                    if case .proposal(let id) = row { return page.proposals.first { $0.id == id }?.itemURL.lastPathComponent }
+                    return nil
+                }
+            }
+            func triangle() throws -> NSButton {
+                let row = try #require(leftGroup()?.row)
+                let view = try #require(page.tableView(page.reviewTable, viewFor: nil, row: row))
+                func find(_ view: NSView) -> NSButton? {
+                    if let button = view as? NSButton, button.identifier == FilingViewController.leftTriangleIdentifier { return button }
+                    return view.subviews.lazy.compactMap(find).first
+                }
+                return try #require(find(view))
+            }
+            // Closed to begin with: the heading is the last row, it counts both files, and neither is listed.
+            #expect(!page.showsLeft)
+            #expect(leftGroup()?.group.ids.count == 2)
+            #expect(leftGroup()?.row == page.reviewRows.count - 1)
+            #expect(listed() == ["invoice.pdf"])
+            #expect(try triangle().state == .off && !triangle().isHidden)
+            #expect(page.reviewTable.numberOfRows == page.reviewRows.count)
+            // What can be filed is as before.
+            #expect(page.fileButton.title == "File 1 Item")
+
+            // The triangle opens it, and closes it again.
+            try triangle().performClick(nil)
+            #expect(page.showsLeft)
+            #expect(listed() == ["invoice.pdf", "jottings.txt", "notes.txt"])
+            #expect(try triangle().state == .on)
+            try triangle().performClick(nil)
+            #expect(!page.showsLeft)
+            #expect(listed() == ["invoice.pdf"])
+
+            // A search that finds a file among what stays shows it, closed or not; cleared, the group is
+            // closed as it was left.
+            page.searchField.stringValue = "jottings"
+            page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: page.searchField))
+            #expect(listed() == ["jottings.txt"])
+            #expect(page.isShowingLeft && !page.showsLeft)
+            page.searchField.stringValue = ""
+            page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: page.searchField))
+            #expect(listed() == ["invoice.pdf"])
+        }
+
         @Test func suggestionsAreGroupedByWhereTheyGoAndFiledAsOneStep() async throws {
             let (world, page, scratch, records) = try setUp()
             let downloads = scratch.url.appendingPathComponent("Downloads")

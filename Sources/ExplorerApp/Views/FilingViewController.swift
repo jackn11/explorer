@@ -92,6 +92,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// folder all of whose files are being filed elsewhere goes to the Trash with the filing, emptied.
     private(set) var filesInside: [String: [String]?] = [:]
     private(set) var reviewRows: [ReviewRow] = []
+    /// Whether "Leave Where They Are" lists its files. Closed to begin with: nothing is asked about them (they
+    /// stay where they are), so they are not what the page is opened for. A click on the heading opens it.
+    private(set) var showsLeft = false
 
     // History.
     private(set) var records: [ChangeRecord] = []
@@ -560,6 +563,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
         for group in [trash, leave] where !group.ids.isEmpty {
             rows.append(.group(group))
+            // What stays is listed when its group is open, or while a search has found something in it.
+            if group.kind == .leave, !showsLeft, words.isEmpty { continue }
             rows += group.ids.map { .proposal($0) }
         }
         reviewRows = rows
@@ -825,6 +830,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         tick.isHidden = group.kind == .leave
         tick.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
         tick.setAccessibilityLabel("File all of \(group.title)")
+        // What stays has no box to tick; in its place a triangle opens and closes the list.
+        let triangle = NSButton(title: "", target: self, action: #selector(toggleLeft(_:)))
+        triangle.bezelStyle = .disclosure
+        triangle.setButtonType(.pushOnPushOff)
+        triangle.state = isShowingLeft ? .on : .off
+        triangle.isHidden = group.kind != .leave
+        triangle.identifier = Self.leftTriangleIdentifier
+        triangle.setAccessibilityLabel(isShowingLeft ? "Hide the files left where they are" : "Show the files left where they are")
         let icon = NSImageView()
         let symbol: String
         switch group.kind {
@@ -848,7 +861,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let count2 = NSTextField(labelWithString: group.ids.count == 1 ? "· 1 item" : "· \(group.ids.count) items")
         count2.font = .systemFont(ofSize: 11)
         count2.textColor = .secondaryLabelColor
-        var views: [NSView] = [tick, icon, title]
+        var views: [NSView] = group.kind == .leave ? [triangle, icon, title] : [tick, icon, title]
         if group.isNew { views.append(Self.badge("New Folder")) }
         if let place {
             let where_ = NSTextField(labelWithString: place)
@@ -869,7 +882,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
         stack.spacing = 6
-        stack.setCustomSpacing(4, after: tick)
+        stack.setCustomSpacing(4, after: group.kind == .leave ? triangle : tick)
         stack.alignment = .centerY
         stack.translatesAutoresizingMaskIntoConstraints = false
         cell.addSubview(stack)
@@ -1096,6 +1109,25 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     @objc private func tickClicked(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue else { return }
         setTicked([id], sender.state == .on)
+    }
+
+    static let leftTriangleIdentifier = NSUserInterfaceItemIdentifier("FilingLeftTriangle")
+
+    /// True when the files that stay are listed: their group is open, or a search is narrowing the page.
+    var isShowingLeft: Bool {
+        showsLeft || !searchField.stringValue.trimmingCharacters(in: .whitespaces).isEmpty
+    }
+
+    /// Opens or closes "Leave Where They Are".
+    func setShowsLeft(_ shows: Bool) {
+        guard shows != showsLeft else { return }
+        showsLeft = shows
+        rebuildRows()
+        render()
+    }
+
+    @objc private func toggleLeft(_ sender: Any?) {
+        setShowsLeft(!showsLeft)
     }
 
     @objc private func groupTickClicked(_ sender: NSButton) {

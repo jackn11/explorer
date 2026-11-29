@@ -6,7 +6,8 @@ import Testing
 
 extension UITests {
     /// Pictures of the Filing page, to be looked at before anyone else sees it: To Review with suggestions for
-    /// a made-up Downloads folder, the page after filing them, and History. The window is Explorer's real one
+    /// a made-up Downloads folder (and the foot of its list, with what is left where it is closed and opened),
+    /// the page after filing them, and History. The window is Explorer's real one
     /// over the README's made-up home (`DemoFiles`), drawn behind the desktop picture as every picture test's.
     ///
     /// Runs only when the pictures folder is named `filing-pictures`. The made-up files are written to
@@ -111,6 +112,14 @@ extension UITests {
                 return
             }
             try await take("filing-1-review")
+
+            // What is left where it is, at the foot of the list: closed as the page opens, then opened.
+            page.reviewTable.scrollRowToVisible(page.reviewTable.numberOfRows - 1)
+            try await take("filing-1b-left-closed")
+            page.setShowsLeft(true)
+            page.reviewTable.scrollRowToVisible(page.reviewTable.numberOfRows - 1)
+            try await take("filing-1c-left-open")
+            page.setShowsLeft(false)
 
             // Filed: the banner with Undo, and what is left to review.
             page.fileTicked(nil)
