@@ -15,7 +15,7 @@ public struct FilingCreditClient: Sendable {
         public var id: String
         /// What the sheet calls it ("Most accurate").
         public var name: String
-        /// What it costs, in a few words, in what the user pays ("about 30¢ per 100 files").
+        /// A few words the sheet shows in brackets after the name; empty for the name alone.
         public var about: String
         public var input: Double
         public var cached: Double

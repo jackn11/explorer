@@ -11,8 +11,9 @@ extension UITests {
     @Suite struct FilingAskSheetTests {
         nonisolated static let offer = FilingCreditClient.Offer(
             server: URL(string: "https://openrouter.ai/api/v1")!, factor: 1.5,
-            models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "about 30¢ per 100 files", input: 2.0, cached: 0.10, output: 10.0),
-                     .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "about 2¢ per 100 files", input: 0.10, cached: 0.01, output: 0.50)],
+            // The first by its name alone, the second with a few words after it: the sheet shows both ways.
+            models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "", input: 2.0, cached: 0.10, output: 10.0),
+                     .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "a made-up note", input: 0.10, cached: 0.01, output: 0.50)],
             topUps: [500, 1000, 2000])
 
         /// A credit service in memory: what the account holds can be changed between looks.
@@ -196,7 +197,7 @@ extension UITests {
             #expect(sheet.providerControl.selectedSegment == 0)
             #expect(sheet.creditValue.stringValue == "None yet")
             #expect(sheet.creditButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } == ["Add $5", "Add $10", "Add $20"])
-            #expect(sheet.creditModelPopup.itemTitles == ["Most accurate (about 30¢ per 100 files)", "Cheaper (about 2¢ per 100 files)"])
+            #expect(sheet.creditModelPopup.itemTitles == ["Most accurate", "Cheaper (a made-up note)"])
             #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(!sheet.suggestButton.isEnabled && sheet.statusLabel.stringValue.isEmpty)
 

@@ -142,8 +142,8 @@ extension UITests {
             // Suggest Places: the sheet in each of its states, as the page shows it.
             let offer = FilingCreditClient.Offer(
                 server: URL(string: "https://openrouter.ai/api/v1")!, factor: 1.5,
-                models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "about 30¢ per 100 files", input: 2.0, cached: 0.10, output: 10.0),
-                         .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "about 2¢ per 100 files", input: 0.10, cached: 0.01, output: 0.50)],
+                models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "", input: 2.0, cached: 0.10, output: 10.0),
+                         .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "", input: 0.10, cached: 0.01, output: 0.50)],
                 topUps: [500, 1000, 2000])
             func desk(_ account: FilingCreditClient.Account?) -> FilingCreditDesk {
                 FilingCreditDesk(offer: { offer }, account: { account }, buy: { _ in URL(string: "https://pay.example/c/1")! })
