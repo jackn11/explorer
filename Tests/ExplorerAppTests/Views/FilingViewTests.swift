@@ -321,6 +321,8 @@ extension UITests {
             #expect(page.records.count == 3)
             let moves = page.records.filter { $0.action == .move }
             #expect(moves.allSatisfy { FilingViewController.now(page.whereabouts[$0.id], record: $0) == "Still there" })
+            // An item that cannot be found any more (deleted, or its Trash emptied) is said in one word.
+            #expect(try FilingViewController.now(.gone, record: #require(moves.first)) == "Gone")
 
             // Put Back one: it goes back to Downloads, written down as a change of its own.
             let q1 = try #require(moves.first { $0.toURL.lastPathComponent == "q1.pdf" })

@@ -1419,7 +1419,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         case .movedTo(let url)?: return "Moved to " + url.deletingLastPathComponent().lastPathComponent
         case .inTrash?: return "In the Trash"
         case .changedSince?: return "Saved over since"
-        case .gone?: return "No longer on this Mac"
+        case .gone?: return "Gone"
         case .diskNotConnected?: return "Disk not connected"
         case nil: return ""
         }
