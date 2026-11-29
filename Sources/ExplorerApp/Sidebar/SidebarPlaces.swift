@@ -37,6 +37,18 @@ public final class SidebarPlaces: PlacesProviding {
         return URL(fileURLWithPath: best ?? Self.volumeRoot(of: path), isDirectory: true)
     }
 
+    /// The title of the sidebar row that is this folder, if there is one.
+    public func rowName(of folder: URL) -> String? {
+        let path = Self.path(folder)
+        for section in content.snapshot.sections {
+            for item in section.items {
+                guard case .folder(let url)? = destinations.location(for: item), Self.path(url) == path else { continue }
+                return item.title
+            }
+        }
+        return nil
+    }
+
     /// A folder's path with "." and ".." resolved in the text, without a trailing slash (except "/").
     private static func path(_ url: URL) -> String {
         url.standardizedFileURL.path
