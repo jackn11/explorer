@@ -85,8 +85,17 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private(set) var ticked: Set<String> = []
     /// Proposals seen before, so a tick taken off stays off when the list is read again.
     private var seen: Set<String> = []
-    /// Folders the user chose instead of the proposed ones.
-    private(set) var retargeted: [String: URL] = [:]
+    /// A place the user gave a suggestion's item instead of the suggested one: another folder, or the Trash.
+    enum Choice: Equatable {
+        case folder(URL)
+        case trash
+    }
+
+    /// The user's own choices, by proposal. Any waiting suggestion can be given one, a suggestion to leave the
+    /// item where it is too; a later choice replaces an earlier one.
+    private(set) var choices: [String: Choice] = [:]
+    /// The folder dialog that was opened from this page, while it is open; tests wait for it.
+    private(set) var choosing: Task<Void, Never>?
     /// For each loose folder that proposals take things out of: the files in it (nil when too many to list). A
     /// folder all of whose files are being filed elsewhere goes to the Trash with the filing, emptied.
     private(set) var filesInside: [String: [String]?] = [:]
@@ -215,12 +224,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             banner.heightAnchor.constraint(equalToConstant: 32),
         ])
 
-        configure(reviewTable, columns: [("tick", "", 26, 26), ("name", "Name", 250, 140), ("from", "Now In", 130, 80),
-                                        ("why", "Why", 300, 120)], label: "Suggestions")
+        configure(reviewTable, columns: [("tick", "", 26, 26), ("name", "Name", 250, 120), ("from", "Now In", 130, 80),
+                                        ("why", "Why", 300, 90)], label: "Suggestions")
         reviewTable.tableColumns.first?.resizingMask = []
         configure(historyTable, columns: [("name", "Name", 180, 110), ("what", "What", 110, 80), ("from", "From", 90, 60),
                                          ("to", "To", 90, 60), ("now", "Now", 100, 70), ("time", "Time", 64, 56),
                                          ("why", "Why", 160, 90)], label: "Changes")
+        // Name and Why share the room the page has: a wider window shows more of each name.
+        for table in [reviewTable, historyTable] {
+            for column in table.tableColumns where Self.growingColumns.contains(column.identifier.rawValue) {
+                column.resizingMask = [.autoresizingMask, .userResizingMask]
+            }
+        }
         historyTable.allowsMultipleSelection = true
         reviewTable.allowsMultipleSelection = true
         reviewTable.onSpace = { [weak self] in self?.toggleTicksOfSelection() }
@@ -364,7 +379,6 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             banner.trailingAnchor.constraint(equalTo: safe.trailingAnchor, constant: -12),
             reviewScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             reviewScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
-            reviewScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor),
             historyScroll.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             historyScroll.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             // History has no bar at its foot: its list runs to the foot of the page.
@@ -381,19 +395,36 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         scrollTopWithBanner = reviewScroll.topAnchor.constraint(equalTo: banner.bottomAnchor, constant: 8)
         scrollTopWithoutBanner = reviewScroll.topAnchor.constraint(equalTo: infoLabel.bottomAnchor, constant: 8)
         scrollTopWithoutBanner?.isActive = true
+        // The list ends above the bar at the foot while there is one, at the foot of the page otherwise.
+        listAboveBar = reviewScroll.bottomAnchor.constraint(equalTo: bottomBar.topAnchor)
+        listToFoot = reviewScroll.bottomAnchor.constraint(equalTo: safe.bottomAnchor)
+        listAboveBar?.isActive = true
         view = root
         render()
     }
 
-    /// The last column (Why) takes the room the page has left, whatever the window's width.
+    /// The columns that take the room the page has (the others keep their widths unless dragged).
+    static let growingColumns: Set<String> = ["name", "why"]
+
+    /// Each list's columns fitted to the room it has, whenever that changes: Name and Why share what is more or
+    /// less than the columns' widths, so that nothing runs off the page's edge and a wider window shows more of
+    /// each name. Fitted only when the width changes, so a column the user dragged keeps its width till then.
     public override func viewDidLayout() {
         super.viewDidLayout()
-        reviewTable.sizeLastColumnToFit()
-        historyTable.sizeLastColumnToFit()
+        for (table, scroll) in [(reviewTable, reviewScroll), (historyTable, historyScroll)] as [(NSTableView, NSScrollView)] {
+            let width = scroll.contentView.bounds.width
+            let key = ObjectIdentifier(table)
+            guard width > 0, abs(width - (fittedWidths[key] ?? 0)) > 0.5 else { continue }
+            fittedWidths[key] = width
+            table.sizeToFit()
+        }
     }
 
+    private var fittedWidths: [ObjectIdentifier: CGFloat] = [:]
     private var scrollTopWithBanner: NSLayoutConstraint?
     private var scrollTopWithoutBanner: NSLayoutConstraint?
+    private var listAboveBar: NSLayoutConstraint?
+    private var listToFoot: NSLayoutConstraint?
 
     private func configure(_ table: FilingTableView, columns: [(String, String, CGFloat, CGFloat)], label: String) {
         for (id, title, width, minimum) in columns {
@@ -401,15 +432,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             column.title = title
             column.width = width
             column.minWidth = minimum
-            // Why takes what room there is; the others keep their widths unless dragged.
-            column.resizingMask = id == "why" ? [.autoresizingMask, .userResizingMask] : .userResizingMask
+            column.resizingMask = .userResizingMask
             table.addTableColumn(column)
         }
         table.style = .inset
         table.rowHeight = 26
         table.usesAlternatingRowBackgroundColors = false
-        // Why, the last column, takes the room the page has, so nothing runs off its right edge.
-        table.columnAutoresizingStyle = .lastColumnOnlyAutoresizingStyle
+        // The columns that grow (`growingColumns`) share the room the page has, so nothing runs off its edge.
+        table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.dataSource = self
         table.delegate = self
         table.target = self
@@ -539,14 +569,42 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     func proposal(_ id: String) -> Proposal? { proposals.first { $0.id == id } }
     func record(_ id: String) -> ChangeRecord? { records.first { $0.id == id } }
 
+    /// What filing a proposal does: what the user chose for it, or else what was suggested.
+    func action(of proposal: Proposal) -> Proposal.Action {
+        switch choices[proposal.id] {
+        case .folder?: .move
+        case .trash?: .trash
+        case nil: proposal.action
+        }
+    }
+
     /// Where a proposal's item would go: the folder the user chose instead, or the proposed one.
-    func destination(of proposal: Proposal) -> URL? { retargeted[proposal.id] ?? proposal.toURL }
+    func destination(of proposal: Proposal) -> URL? {
+        switch choices[proposal.id] {
+        case .folder(let folder)?: folder
+        case .trash?: nil
+        case nil: proposal.toURL
+        }
+    }
+
+    /// What to look at before filing it, said in orange: the suggestion's, until the user chose a place for it.
+    func flag(of proposal: Proposal) -> String? { choices[proposal.id] == nil ? proposal.flag : nil }
+
+    /// True when filing the proposal, ticked, would move its item or put it in the Trash.
+    func goesSomewhere(_ id: String) -> Bool { proposal(id).map { action(of: $0) != .leave } ?? false }
+
+    /// True when File has something to do: a suggestion, still current, that has a place to go.
+    var canFileAnything: Bool { proposals.contains { isCurrent($0.id) && action(of: $0) != .leave } }
 
     func isCurrent(_ id: String) -> Bool { current[id] ?? false }
 
     /// The groups of To Review: each folder (outermost path first), then the Trash, then what is left where
     /// it is; within a group, by name. What the search field holds narrows it.
     private func rebuildRows() {
+        // A choice is the user's for one suggestion: when that suggestion is no longer waiting (filed, or replaced
+        // by a newer one for the same item), the choice goes with it.
+        let waiting = Set(proposals.map(\.id))
+        choices = choices.filter { waiting.contains($0.key) }
         let words = searchField.stringValue.trimmingCharacters(in: .whitespaces).lowercased()
         let shown = proposals.filter { proposal in
             guard !words.isEmpty else { return true }
@@ -557,7 +615,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         var trash = ReviewGroup(kind: .trash, title: "Move to Trash", isNew: false, ids: [])
         var leave = ReviewGroup(kind: .leave, title: "Leave Where They Are", isNew: false, ids: [])
         for proposal in shown.sorted(by: { $0.itemURL.lastPathComponent.localizedStandardCompare($1.itemURL.lastPathComponent) == .orderedAscending }) {
-            switch proposal.action {
+            switch action(of: proposal) {
             case .trash: trash.ids.append(proposal.id)
             case .leave: leave.ids.append(proposal.id)
             case .move:
@@ -614,7 +672,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         guard isViewLoaded else { return }
         let hasRecords = services.filing != nil
         modeControl.isEnabled = hasRecords
-        let waiting = proposals.filter { $0.action != .leave }.count
+        let waiting = proposals.filter { action(of: $0) != .leave }.count
         modeControl.setLabel(waiting > 0 ? "To Review  \(waiting)" : "To Review", forSegment: 0)
         modeControl.selectedSegment = mode.rawValue
         reviewScroll.isHidden = mode != .review
@@ -714,33 +772,35 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// What is ticked, and File; or what the selected changes allow.
     private func renderFoot() {
         let review = mode == .review
-        // The bar at the foot is for filing what is ticked: only on To Review, and only with something to file
-        // (no bar, and no line across the page where its top would be, otherwise).
-        bottomBar.isHidden = !review || proposals.isEmpty
-        for view in [fileButton, footNote] as [NSView] { view.isHidden = !review || proposals.isEmpty }
+        // The bar at the foot is for filing what is ticked: only on To Review, and only with something that can be
+        // filed (no bar, and no line across the page where its top would be, otherwise: with only files left where
+        // they are, the list runs to the foot of the page).
+        let hasBar = review && canFileAnything
+        bottomBar.isHidden = !hasBar
+        for view in [fileButton, footNote] as [NSView] { view.isHidden = !hasBar }
+        listAboveBar?.isActive = false
+        listToFoot?.isActive = !hasBar
+        listAboveBar?.isActive = hasBar
         // History's buttons are in the top row, where To Review has Suggest Places; with no change on record there
         // is nothing for them to do.
         for view in [putBackButton, putBackAllButton] as [NSView] { setInRow(view, !review && !records.isEmpty) }
         if review {
             let chosen = tickedProposals()
             let newFolders = Set(chosen.compactMap { proposal -> String? in
-                guard proposal.action == .move, let folder = destination(of: proposal) else { return nil }
+                guard action(of: proposal) == .move, let folder = destination(of: proposal) else { return nil }
                 let key = folder.standardized.path
                 return existing.contains(key) || FileChanges.exists(folder) ? nil : key
             })
-            let open = proposals.filter { $0.action != .leave && isCurrent($0.id) }.count
+            let open = proposals.filter { action(of: $0) != .leave && isCurrent($0.id) }.count
             var line = open == 0 ? "" : "\(chosen.count) of \(open) ticked"
             if !newFolders.isEmpty { line += " · \(newFolders.count) new folder\(newFolders.count == 1 ? "" : "s")" }
-            if chosen.contains(where: { $0.action == .trash }) {
-                let trashed = chosen.filter { $0.action == .trash }.count
-                line += " · \(trashed) to the Trash"
-            }
+            let trashed = chosen.filter { action(of: $0) == .trash }.count
+            if trashed > 0 { line += " · \(trashed) to the Trash" }
             let emptied = foldersToBeEmptied(by: chosen).count
             if emptied > 0 { line += " · \(emptied) emptied folder\(emptied == 1 ? "" : "s") to the Trash" }
             footLabel.stringValue = line
             fileButton.title = chosen.count == 1 ? "File 1 Item" : "File \(chosen.count) Items"
             fileButton.isEnabled = !chosen.isEmpty && working == nil
-            footNote.isHidden = proposals.isEmpty
         } else {
             let selected = selectedRecords()
             putBackButton.isEnabled = !selected.isEmpty && selected.allSatisfy(canPutBack) && working == nil
@@ -772,7 +832,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
 
     func tickedProposals() -> [Proposal] {
-        proposals.filter { ticked.contains($0.id) && isCurrent($0.id) && $0.action != .leave }
+        proposals.filter { ticked.contains($0.id) && isCurrent($0.id) && action(of: $0) != .leave }
     }
 
     // MARK: Table data
@@ -837,7 +897,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let cell = NSTableCellView()
         let tick = NSButton(checkboxWithTitle: "", target: self, action: #selector(groupTickClicked(_:)))
         tick.allowsMixedState = true
-        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave }
+        let open = group.ids.filter { isCurrent($0) && goesSomewhere($0) }
         let count = open.filter { ticked.contains($0) }.count
         tick.state = open.isEmpty || count == 0 ? .off : (count == open.count ? .on : .mixed)
         tick.isEnabled = !open.isEmpty
@@ -872,6 +932,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         title.font = .systemFont(ofSize: 13, weight: .semibold)
         title.lineBreakMode = .byTruncatingTail
         title.toolTip = group.title
+        // In a narrow page the folder's place gives way first, then its name; the count and the buttons stay whole.
+        title.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(260), for: .horizontal)
         let count2 = NSTextField(labelWithString: group.ids.count == 1 ? "· 1 item" : "· \(group.ids.count) items")
         count2.font = .systemFont(ofSize: 11)
         count2.textColor = .secondaryLabelColor
@@ -886,12 +948,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             views.append(where_)
         }
         views.append(count2)
-        if case .move = group.kind {
+        // A group that goes to a folder, or stays where it is, can be given another place: a folder, or the Trash.
+        if group.kind != .trash {
             let change = NSButton(title: "Change Folder…", target: self, action: #selector(groupElsewhere(_:)))
             change.bezelStyle = .inline
             change.controlSize = .small
             change.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
             views.append(change)
+            views.append(Self.trashButton(target: self, action: #selector(groupToTrash(_:)), identifier: groupKey(group)))
         }
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
@@ -921,6 +985,22 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             label.bottomAnchor.constraint(equalTo: cell.bottomAnchor, constant: -5),
         ])
         return cell
+    }
+
+    /// The button beside Change Folder… that sends a group to the Trash group: the Trash's symbol, in a button
+    /// of the same kind and size as Change Folder…, with Finder's words for what it does.
+    static func trashButton(target: AnyObject, action: Selector, identifier: String) -> NSButton {
+        let image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Move to Trash") ?? NSImage()
+        let button = NSButton(image: image, target: target, action: action)
+        button.title = ""
+        button.bezelStyle = .inline
+        button.controlSize = .small
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.toolTip = "Move to Trash"
+        button.setAccessibilityLabel("Move to Trash")
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        return button
     }
 
     /// A small rounded label ("New Folder").
@@ -995,9 +1075,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         case "tick":
             let cell = NSTableCellView()
             let tick = NSButton(checkboxWithTitle: "", target: self, action: #selector(tickClicked(_:)))
+            // What stays where it is has no box, until the user gives it a place.
+            let goes = action(of: proposal) != .leave
             tick.state = ticked.contains(proposal.id) && live ? .on : .off
-            tick.isEnabled = live && proposal.action != .leave
-            tick.isHidden = proposal.action == .leave
+            tick.isEnabled = live && goes
+            tick.isHidden = !goes
             tick.identifier = NSUserInterfaceItemIdentifier(proposal.id)
             tick.setAccessibilityLabel("File \(proposal.itemURL.lastPathComponent)")
             tick.translatesAutoresizingMaskIntoConstraints = false
@@ -1018,8 +1100,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             if let name = proposal.name { why += " (as “\(name)”)" }
             if proposal.contents == true { why += why.isEmpty ? "Its contents join this folder" : " · its contents join this folder" }
             // What to look at first, in orange: the suggestion is carried out only if its own box is ticked.
-            if let flag = proposal.flag { why = flag + (why.isEmpty ? "" : " · " + why) }
-            let cell = text(why, color: proposal.flag == nil ? .secondaryLabelColor : .systemOrange)
+            let flag = flag(of: proposal)
+            if let flag { why = flag + (why.isEmpty ? "" : " · " + why) }
+            let cell = text(why, color: flag == nil ? .secondaryLabelColor : .systemOrange)
             cell.textField?.toolTip = why + " — suggested by " + proposal.by
             return cell
         default:
@@ -1147,14 +1230,16 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     @objc private func groupTickClicked(_ sender: NSButton) {
         guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
         // A flagged suggestion is ticked by its own box only.
-        let open = group.ids.filter { isCurrent($0) && proposal($0)?.action != .leave && proposal($0)?.flag == nil }
+        let open = group.ids.filter { id in
+            isCurrent(id) && goesSomewhere(id) && (proposal(id).map { flag(of: $0) == nil } ?? false)
+        }
         let allOn = open.allSatisfy { ticked.contains($0) }
         setTicked(open, !allOn)
     }
 
     /// Ticks or unticks proposals and shows it.
     func setTicked(_ ids: [String], _ on: Bool) {
-        for id in ids where isCurrent(id) && proposal(id)?.action != .leave {
+        for id in ids where isCurrent(id) && goesSomewhere(id) {
             if on { ticked.insert(id) } else { ticked.remove(id) }
         }
         let selected = reviewTable.selectedRowIndexes
@@ -1194,28 +1279,49 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         chooseFolder(for: group.ids)
     }
 
-    /// The selected suggestions filed into another folder the user chooses.
-    @objc func fileSelectedElsewhere(_ sender: Any?) {
-        let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
-            if case .proposal(let id) = reviewRows[safe: index], proposal(id)?.action == .move { return id }
+    /// A group's items sent to the Trash group, to be filed there.
+    @objc private func groupToTrash(_ sender: NSButton) {
+        guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
+        choose(group.ids, .trash)
+    }
+
+    /// The suggestions selected in To Review.
+    private var selectedProposalIDs: [String] {
+        reviewTable.selectedRowIndexes.compactMap { index -> String? in
+            if case .proposal(let id) = reviewRows[safe: index] { return id }
             return nil
         }
-        chooseFolder(for: ids)
+    }
+
+    /// The selected suggestions filed into another folder the user chooses.
+    @objc func fileSelectedElsewhere(_ sender: Any?) {
+        chooseFolder(for: selectedProposalIDs)
+    }
+
+    /// The selected suggestions sent to the Trash group, to be filed there.
+    @objc func trashSelected(_ sender: Any?) {
+        choose(selectedProposalIDs, .trash)
     }
 
     private func chooseFolder(for ids: [String]) {
         guard !ids.isEmpty else { return }
-        Task { [weak self] in
+        choosing = Task { [weak self] in
             guard let self else { return }
+            defer { self.choosing = nil }
             let chosen = await self.services.windows.chooseFolders(message: "Choose where these go", in: self.view.window)
             guard let folder = chosen.first else { return }
-            self.retarget(ids, to: folder)
+            self.choose(ids, .folder(folder))
         }
     }
 
-    /// Files these proposals into `folder` instead of the proposed one.
-    func retarget(_ ids: [String], to folder: URL) {
-        for id in ids where proposal(id)?.action == .move { retargeted[id] = folder }
+    /// Gives these suggestions' items the place the user chose (a folder, or the Trash) instead of the one
+    /// suggested, replacing any choice made before, and ticks them: the user has said where they go. A choice
+    /// for an item that changed since it was suggested is kept but not ticked; it is never filed.
+    func choose(_ ids: [String], _ choice: Choice) {
+        for id in ids where proposal(id) != nil {
+            choices[id] = choice
+            if isCurrent(id) { ticked.insert(id) }
+        }
         rebuildRows()
         render()
     }
@@ -1227,11 +1333,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         guard working == nil, let filing = services.filing else { return }
         let chosen = tickedProposals()
         guard !chosen.isEmpty else { return }
-        let declined = proposals.filter { $0.action != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
+        let declined = proposals.filter { action(of: $0) != .leave && isCurrent($0.id) && !ticked.contains($0.id) }.map(\.id)
         let stale = proposals.filter { !isCurrent($0.id) }.map(\.id)
-        let left = proposals.filter { $0.action == .leave }.map(\.id)
-        let placements = Self.placements(for: chosen, destination: { self.destination(of: $0) })
-        let moved = retargeted
+        let left = proposals.filter { action(of: $0) == .leave }.map(\.id)
+        let placements = Self.placements(for: chosen, choices: choices)
+        let chose = choices
         working = Task { [weak self] in
             guard let self else { return }
             let result = await self.services.operations.file(placements)
@@ -1241,10 +1347,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             // Loose folders the filing took everything out of went to the Trash with it (no proposal of their own).
             let emptied = result.filed.filter { $0.proposal == nil }.count
             let skipped = result.skipped.filter { $0.proposal != nil }
+            // What the user chose instead of the suggestion is written down with it.
             for id in filedIDs {
-                if let folder = moved[id], let proposal = self.proposal(id) {
-                    await filing.proposals.filed(id, to: folder, name: proposal.name)
-                } else {
+                switch chose[id] {
+                case .folder(let folder)?:
+                    await filing.proposals.filed(id, to: folder, name: self.proposal(id)?.name)
+                case .trash?:
+                    await filing.proposals.filedToTrash(id)
+                case nil:
                     await filing.proposals.decide([id], .filed)
                 }
             }
@@ -1260,7 +1370,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             if !skipped.isEmpty { line += " \(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \(skipped[0].sentence)" }
             self.bannerLabel.stringValue = line
             self.working = nil
-            self.retargeted = [:]
+            self.choices = [:]
             self.reload()
             await self.loading?.value
         }
@@ -1268,8 +1378,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     /// What filing the chosen proposals does, in the order it is done: what is inside a loose folder first (the
     /// deepest first), then the rest; a folder goes to the path it should have, joining a folder already there;
-    /// last, each loose folder things were taken out of goes to the Trash if no file is left in it.
-    static func placements(for chosen: [Proposal], destination: (Proposal) -> URL?) -> [FileOperations.Placement] {
+    /// last, each loose folder things were taken out of goes to the Trash if no file is left in it. Where the user
+    /// chose a place (`choices`), it goes there; a change of what is done (to the Trash, or out of a place it was
+    /// to stay in) is the user's own and carries no reason of the suggestion's, as a move made by hand.
+    static func placements(for chosen: [Proposal], choices: [String: Choice] = [:]) -> [FileOperations.Placement] {
         let ordered = chosen.enumerated().sorted { a, b in
             let x = a.element.inside != nil, y = b.element.inside != nil
             if x != y { return x }
@@ -1278,15 +1390,28 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }.map(\.element)
         var placements = ordered.map { proposal -> FileOperations.Placement in
             let kind: FileOperations.Placement.Kind
-            let into = destination(proposal) ?? proposal.itemURL.deletingLastPathComponent()
-            if proposal.action == .trash {
+            let action: Proposal.Action
+            let into: URL
+            switch choices[proposal.id] {
+            case .folder(let folder)?:
+                action = .move
+                into = folder
+            case .trash?:
+                action = .trash
+                into = proposal.itemURL.deletingLastPathComponent()
+            case nil:
+                action = proposal.action
+                into = proposal.toURL ?? proposal.itemURL.deletingLastPathComponent()
+            }
+            if action == .trash {
                 kind = .trash
             } else if Self.isFolder(proposal.itemURL) {
                 kind = .join(folder: proposal.contents == true ? into : into.appendingPathComponent(proposal.name ?? proposal.itemURL.lastPathComponent, isDirectory: true))
             } else {
                 kind = .move(into: into, name: proposal.name)
             }
-            return FileOperations.Placement(item: proposal.itemURL, kind: kind, expected: proposal.identity, reason: proposal.reason, proposal: proposal.id)
+            let reason = action == proposal.action ? proposal.reason : nil
+            return FileOperations.Placement(item: proposal.itemURL, kind: kind, expected: proposal.identity, reason: reason, proposal: proposal.id)
         }
         let filedWhole = Set(chosen.map(\.item))
         var roots: [String] = []
@@ -1376,10 +1501,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         }
     }
 
-    /// The selected change's item, selected in the folder it is in now (the window's Show in Enclosing
-    /// Folder, which goes by the page's selected items).
+    /// The selected suggestion's item, or the selected change's item where it is now, selected in its folder (the
+    /// window's Show in Enclosing Folder, which goes by the page's selected items).
     @objc private func showSelected(_ sender: Any?) {
-        guard selectedRecords().contains(where: { nowURL(of: $0) != nil }) else { return }
+        guard !selectedItems.isEmpty else { return }
         (view.window?.windowController as? BrowserWindowController)?.showInEnclosingFolder(sender)
     }
 
@@ -1464,25 +1589,26 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let menu = NSMenu()
         switch mode {
         case .review:
-            let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
-                if case .proposal(let id) = reviewRows[safe: index] { return id }
-                return nil
-            }
-            guard !ids.isEmpty else { return nil }
+            guard !selectedProposalIDs.isEmpty else { return nil }
             menu.addItem(withTitle: "Tick", action: #selector(tickSelected(_:)), keyEquivalent: "").target = self
             menu.addItem(withTitle: "Untick", action: #selector(untickSelected(_:)), keyEquivalent: "").target = self
+            // Another place for the selected items than the suggested one, whatever was suggested.
             menu.addItem(withTitle: "File Elsewhere…", action: #selector(fileSelectedElsewhere(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Move to Trash", action: #selector(trashSelected(_:)), keyEquivalent: "").target = self
             menu.addItem(.separator())
             menu.addItem(withTitle: "Open", action: #selector(openClicked(_:)), keyEquivalent: "").target = self
+            menu.addItem(withTitle: "Show in Enclosing Folder", action: #selector(showSelected(_:)), keyEquivalent: "").target = self
+            menu.addItem(Self.getInfoItem())
         case .history:
             let selected = selectedRecords()
             guard !selected.isEmpty else { return nil }
             // The same words and the same rules as the buttons in the top row; Show in Enclosing Folder (also
-            // Command-R) is here only.
+            // Command-R) and Get Info are here only, for the items that can be found.
             menu.autoenablesItems = false
             let all = allToPutBack()
+            let found = selected.contains { nowURL(of: $0) != nil }
             for (title, action, enabled) in [
-                ("Show in Enclosing Folder", #selector(showSelected(_:)), selected.contains { nowURL(of: $0) != nil }),
+                ("Show in Enclosing Folder", #selector(showSelected(_:)), found),
                 ("Put Back", #selector(putBackSelected(_:)), selected.allSatisfy(canPutBack) && working == nil),
                 (Self.putBackAllTitle(all.count), #selector(putBackAll(_:)), !all.isEmpty && working == nil),
             ] {
@@ -1490,19 +1616,25 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 item.target = self
                 item.isEnabled = enabled
             }
+            menu.addItem(.separator())
+            let info = Self.getInfoItem()
+            info.isEnabled = found
+            menu.addItem(info)
         }
         return menu
+    }
+
+    /// Get Info, as in every file menu: no target, so that it goes up to the window, which opens Explorer's own
+    /// Info window for the page's selected items (a suggestion's item, or where a recorded item is now).
+    static func getInfoItem() -> NSMenuItem {
+        NSMenuItem(title: "Get Info", action: #selector(BrowserWindowController.getInfo(_:)), keyEquivalent: "")
     }
 
     @objc private func tickSelected(_ sender: Any?) { tickSelection(true) }
     @objc private func untickSelected(_ sender: Any?) { tickSelection(false) }
 
     private func tickSelection(_ on: Bool) {
-        let ids = reviewTable.selectedRowIndexes.compactMap { index -> String? in
-            if case .proposal(let id) = reviewRows[safe: index] { return id }
-            return nil
-        }
-        setTicked(ids, on)
+        setTicked(selectedProposalIDs, on)
     }
 }
 

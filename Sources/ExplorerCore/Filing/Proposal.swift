@@ -115,6 +115,8 @@ public actor ProposalStore {
         /// For a filing that changed the place or the name before filing: what was filed.
         public var to: String?
         public var name: String?
+        /// For a filing the user sent to the Trash instead of where it was suggested to go.
+        public var trash: Bool?
     }
 
     public let file: URL?
@@ -166,6 +168,14 @@ public actor ProposalStore {
     public func filed(_ id: String, to folder: URL, name: String?, at time: Date = Date()) {
         refresh()
         let decided = Decided(id: id, decision: .filed, time: time, to: folder.standardized.path, name: name)
+        write([Line(decision: decided)])
+        decisions[id] = decided
+    }
+
+    /// Notes that a proposal's item was put in the Trash because the user chose that instead of the proposal.
+    public func filedToTrash(_ id: String, at time: Date = Date()) {
+        refresh()
+        let decided = Decided(id: id, decision: .filed, time: time, trash: true)
         write([Line(decision: decided)])
         decisions[id] = decided
     }
