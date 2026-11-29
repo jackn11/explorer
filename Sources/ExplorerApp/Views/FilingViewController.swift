@@ -1393,9 +1393,45 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         chooseFolder(for: selectedProposalIDs)
     }
 
-    /// The selected suggestions sent to the Trash group, to be filed there.
+    /// Move to Trash, from the right-click menu, and the window's (Command-Delete, the Delete key, the toolbar's
+    /// Delete) while To Review is shown: the selected suggestions' items go to the Trash now, whatever was suggested
+    /// for them, as one step that Edit > Undo and the banner's Undo take back (named as the window's own Move to
+    /// Trash names it). Their suggestions are decided with it; an item that changed since is left alone.
     @objc func trashSelected(_ sender: Any?) {
-        choose(selectedProposalIDs, .trash)
+        guard working == nil, let filing = services.filing else { return }
+        let chosen = selectedProposalIDs.compactMap(proposal).filter { isCurrent($0.id) }
+        guard !chosen.isEmpty else { return }
+        let placements = chosen.map { proposal in
+            // The suggestion's reason only when the Trash was what it suggested; otherwise the user's own act.
+            let suggested = proposal.action == .trash && choices[proposal.id] == nil
+            return FileOperations.Placement(item: proposal.itemURL, kind: .trash, expected: proposal.identity,
+                                            reason: suggested ? proposal.reason : nil, proposal: proposal.id)
+        }
+        let stepName = chosen.count == 1 ? "Move of “\(FileNames.shown(chosen[0].itemURL.lastPathComponent))”" : "Move of \(chosen.count) Items"
+        let suggestedTrash = Set(chosen.filter { $0.action == .trash && choices[$0.id] == nil }.map(\.id))
+        working = Task { [weak self] in
+            guard let self else { return }
+            let result = await self.services.operations.file(placements, actionName: stepName)
+            let trashedIDs = result.filed.compactMap(\.proposal)
+            for id in trashedIDs {
+                if suggestedTrash.contains(id) {
+                    await filing.proposals.decide([id], .filed)
+                } else {
+                    await filing.proposals.filedToTrash(id)
+                }
+            }
+            await filing.proposals.decide(result.skipped.compactMap(\.proposal), .outOfDate)
+            let undoName = self.services.operations.undoManager.undoActionName
+            self.lastFiling = trashedIDs.isEmpty ? nil : (result.run, undoName)
+            self.bannerAction = .undo
+            var line = trashedIDs.count == 1 ? "Moved 1 item to the Trash." : "Moved \(trashedIDs.count) items to the Trash."
+            if let skipped = result.skipped.first { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(skipped.sentence)" }
+            self.bannerLabel.stringValue = line
+            for id in trashedIDs { self.choices[id] = nil }
+            self.working = nil
+            self.reload()
+            await self.loading?.value
+        }
     }
 
     private func chooseFolder(for ids: [String]) {

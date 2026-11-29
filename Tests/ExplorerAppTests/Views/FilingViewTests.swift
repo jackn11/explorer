@@ -964,10 +964,10 @@ extension UITests {
             #expect(await records.proposals.choicesPending().isEmpty)
         }
 
-        /// One suggestion at a time, from the right-click menu: File Elsewhere… and Move to Trash work whatever was
-        /// suggested (a move, the Trash, or leaving it where it is), a later choice replacing an earlier one; what
-        /// stays where it is has no box until it is given a place.
-        @Test func oneSuggestionCanBeFiledElsewhereOrTrashedFromItsMenu() async throws {
+        /// One suggestion at a time, from the right-click menu: File Elsewhere… works whatever was suggested (a move,
+        /// the Trash, or leaving it where it is), a later choice replacing an earlier one; what stays where it is has
+        /// no box until it is given a place.
+        @Test func oneSuggestionCanBeFiledElsewhereFromItsMenu() async throws {
             let (world, page, scratch, records) = try setUp()
             let bills = scratch.url.appendingPathComponent("Documents/Bills")
             let taxes = scratch.url.appendingPathComponent("Documents/Taxes")
@@ -990,40 +990,103 @@ extension UITests {
             }
             let menu = try select("scan.pdf")
             #expect(Self.titles(menu) == ["Tick", "Untick", "File Elsewhere…", "Move to Trash", "-", "Open", "Show in Enclosing Folder", "Get Info"])
-            // Move to Trash: the scan joins the Trash group, ticked; nothing goes to the Trash yet.
-            try choose("Move to Trash", in: menu)
-            #expect(try heading(page) { $0 == .trash }.group.ids.count == 2)
+            // File Elsewhere… for the scan and the photo: a folder that is not there yet, ticked.
+            world.windows.chosenFolders = [[taxes]]
+            try choose("File Elsewhere…", in: menu)
+            await page.choosing?.value
             #expect(try hasBox(page, file: "scan.pdf"))
-            #expect(names(in: world.trash.folder).isEmpty)
-            // File Elsewhere… for the photo: a folder that is not there yet.
             world.windows.chosenFolders = [[taxes]]
             try choose("File Elsewhere…", in: try select("photo.jpg"))
             await page.choosing?.value
             let toTaxes = try heading(page) { $0 == .move(taxes) }
-            #expect(toTaxes.group.ids.count == 1 && toTaxes.group.isNew)
-            // A suggested move sent to the Trash instead, and a suggested Trash filed into a folder instead.
-            try choose("Move to Trash", in: try select("invoice.pdf"))
+            #expect(toTaxes.group.ids.count == 2 && toTaxes.group.isNew)
+            // A suggested Trash filed into a folder instead.
             world.windows.chosenFolders = [[bills]]
             try choose("File Elsewhere…", in: try select("copy.pdf"))
             await page.choosing?.value
-            #expect(try heading(page) { $0 == .move(bills) }.group.ids.count == 1)
-            #expect(page.footLabel.stringValue == "4 of 4 ticked · 1 new folder · 2 to the Trash")
-            // A later choice replaces an earlier one: the scan, from the Trash to the bills.
+            #expect(try heading(page) { $0 == .move(bills) }.group.ids.count == 2)
+            #expect(page.footLabel.stringValue == "4 of 4 ticked · 1 new folder")
+            // A later choice replaces an earlier one: the scan, from the new folder to the bills.
             world.windows.chosenFolders = [[bills]]
             try choose("File Elsewhere…", in: try select("scan.pdf"))
             await page.choosing?.value
-            #expect(page.footLabel.stringValue == "4 of 4 ticked · 1 new folder · 1 to the Trash")
+            #expect(try heading(page) { $0 == .move(taxes) }.group.ids.count == 1)
             page.fileTicked(nil)
             await page.working?.value
-            #expect(names(in: bills) == ["copy.pdf", "scan.pdf"])
+            #expect(names(in: bills) == ["invoice.pdf", "copy.pdf", "scan.pdf"])
             #expect(names(in: taxes) == ["photo.jpg"])
-            #expect(names(in: world.trash.folder) == ["invoice.pdf"])
+            #expect(names(in: world.trash.folder).isEmpty)
             #expect(await records.proposals.pending().isEmpty)
             // Undo puts all four back, and takes the new folder away.
             page.undoLastFiling(nil)
             await world.operations.idle()
             #expect(names(in: scratch.url.appendingPathComponent("Downloads")) == ["invoice.pdf", "scan.pdf", "photo.jpg", "copy.pdf"])
             #expect(!FileManager.default.fileExists(atPath: taxes.path))
+        }
+
+        /// Move to Trash, from the right-click menu or from the window (Command-Delete), trashes the selected items at
+        /// once, whatever was suggested for them, as one step Undo takes back; their suggestions are decided with it
+        /// (the Trash the user chose written down as such), and the banner says what was done.
+        @Test func moveToTrashFromTheMenuOrCommandDeleteTrashesAtOnce() async throws {
+            let world = TestWorld()
+            let records = FilingRecords.inMemory()
+            world.services.useFiling(records)
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            try scratch.makeFolder("Documents/Bills")
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            let scan = scratch.makeFile("Downloads/scan.pdf")
+            let copy = scratch.makeFile("Downloads/copy.pdf")
+            let notes = scratch.makeFile("Downloads/notes.txt")
+            await records.proposals.add([
+                Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scan, action: .leave, reason: "can't tell"),
+                Proposal(by: "test model", item: copy, action: .trash, reason: "a copy"),
+                Proposal(by: "test model", item: notes, action: .leave, reason: "unclear"),
+            ])
+            let controller = BrowserWindowController(services: world.services, location: .filing)
+            defer { controller.window?.close() }
+            let page = try #require(controller.content as? FilingViewController)
+            page.reload()
+            await page.loading?.value
+            page.setShowsLeft(true)
+
+            // The menu, for a suggested move and a file to leave where it is, selected together.
+            let rows = IndexSet([try row(of: page, file: "invoice.pdf"), try row(of: page, file: "scan.pdf")])
+            page.reviewTable.selectRowIndexes(rows, byExtendingSelection: false)
+            let menu = try #require(page.reviewTable.onMenu?() ?? nil)
+            try choose("Move to Trash", in: menu)
+            await page.working?.value
+            #expect(names(in: world.trash.folder) == ["invoice.pdf", "scan.pdf"])
+            #expect(names(in: downloads) == ["copy.pdf", "notes.txt"])
+            #expect(page.bannerLabel.stringValue == "Moved 2 items to the Trash." && !page.banner.isHidden)
+            #expect(page.canUndoLastFiling && world.operations.undoManager.undoActionName == "Move of 2 Items")
+            let decided = await records.proposals.all().filter { ["invoice.pdf", "scan.pdf"].contains($0.proposal.itemURL.lastPathComponent) }
+            #expect(decided.count == 2 && decided.allSatisfy { $0.decided?.decision == .filed && $0.decided?.trash == true })
+            let trashed = await records.changes.all().filter { $0.action == .trash }
+            #expect(trashed.count == 2 && trashed.allSatisfy { $0.reason == nil })
+            #expect(Set(page.proposals.map(\.itemURL.lastPathComponent)) == ["copy.pdf", "notes.txt"])
+            // The banner's Undo brings both back.
+            page.undoLastFiling(nil)
+            await world.operations.idle()
+            #expect(names(in: downloads) == ["invoice.pdf", "scan.pdf", "copy.pdf", "notes.txt"] && names(in: world.trash.folder).isEmpty)
+
+            // Command-Delete, the window's Move to Trash, takes the same way: here for what was suggested for the
+            // Trash, which keeps its reason.
+            page.reload()
+            await page.loading?.value
+            page.reviewTable.selectRowIndexes([try row(of: page, file: "copy.pdf")], byExtendingSelection: false)
+            controller.moveToTrash(nil)
+            await page.working?.value
+            #expect(names(in: world.trash.folder) == ["copy.pdf"])
+            #expect(page.bannerLabel.stringValue == "Moved 1 item to the Trash.")
+            #expect(world.operations.undoManager.undoActionName == "Move of “copy.pdf”")
+            let copyDecided = await records.proposals.all().first { $0.proposal.itemURL.lastPathComponent == "copy.pdf" }?.decided
+            #expect(copyDecided?.decision == .filed && copyDecided?.trash == nil)
+            #expect(await records.changes.all().last { $0.action == .trash }?.reason == "a copy")
+            #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
         }
 
         /// A folder's heading has the trash button to the right of Change Folder…: the whole group goes to the

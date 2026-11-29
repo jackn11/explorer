@@ -407,7 +407,16 @@ extension BrowserWindowController {
             putBack(sender)
             return
         }
+        if trashOnFilingPage(sender) { return }
         trashItems(content.selectedItems.map(\.url))
+    }
+
+    /// On Filing's To Review, Move to Trash is the page's own (as its right-click menu's is): the selected
+    /// suggestions' items go to the Trash and their suggestions are decided with them. True when it was that.
+    private func trashOnFilingPage(_ sender: Any?) -> Bool {
+        guard let filing = content as? FilingViewController, filing.mode == .review else { return false }
+        filing.trashSelected(sender)
+        return true
     }
 
     /// The Delete key (forward delete; fn-Delete on a Mac keyboard): the selected items go to the Trash,
@@ -416,6 +425,7 @@ extension BrowserWindowController {
     @objc public func moveToTrashWithDeleteKey(_ sender: Any?) {
         let selected = content.selectedItems.map(\.url)
         guard deleteKeyMovesToTrash, !selected.isEmpty, !selected.contains(where: { Paths.isInTrash($0.path) }) else { return }
+        if trashOnFilingPage(sender) { return }
         trashItems(selected)
     }
 
