@@ -698,12 +698,14 @@ extension UITests {
             page.setMode(.history)
             page.render()
             #expect(row(of: page, width: 900) == ["Put Back", "Put Back All", "Filter"])
-            // The empty page's message keeps to a narrow page instead of running off both its sides.
+            // The empty page's message keeps to a narrow page instead of running off both its sides: narrower than
+            // its one line, it takes two. (A label's frame reaches 2 points past what its margins are measured from.)
             page.setMode(.review)
             page.render()
-            _ = row(of: page, width: 420)
+            _ = row(of: page, width: 300)
             #expect(!page.messageLabel.isHidden && !page.messageLabel.stringValue.isEmpty)
-            #expect(page.messageLabel.frame.minX >= 16 && page.messageLabel.frame.maxX <= 420 - 16)
+            #expect(page.messageLabel.frame.minX >= 14 && page.messageLabel.frame.maxX <= 300 - 14)
+            #expect(page.messageLabel.frame.height > 20)
         }
 
         @Test func aFolderGoesToItsPlaceAfterWhatIsInItThatBelongsElsewhere() async throws {
