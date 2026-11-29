@@ -199,7 +199,8 @@ public struct ChatFiling: FilingModel {
                     failure = inside
                 }
                 // What was told cannot be taken back: only an answer of which nothing came is asked for again.
-                guard text.isEmpty, case .refused(let code, _) = failure, Self.worthAnother.contains(code), attempt < waits.count else { throw failure }
+                guard text.isEmpty, case .refused(let code, let detail) = failure, Self.worthAnother.contains(code), attempt < waits.count,
+                      !OpenAIFiling.isTooLarge(detail) else { throw failure }
             } catch let error as URLError where error.code != .cancelled {
                 if !text.isEmpty || attempt >= waits.count { throw error }
             }
@@ -236,7 +237,9 @@ public struct ChatFiling: FilingModel {
                 } catch let inside as Failure {
                     failure = inside
                 }
-                guard case .refused(let code, _) = failure, Self.worthAnother.contains(code), attempt < waits.count else { throw failure }
+                // A request too large for the key's allowance is refused however long one waits.
+                guard case .refused(let code, let detail) = failure, Self.worthAnother.contains(code), attempt < waits.count,
+                      !OpenAIFiling.isTooLarge(detail) else { throw failure }
             } catch let error as URLError where error.code != .cancelled {
                 if attempt >= waits.count { throw error }
             }

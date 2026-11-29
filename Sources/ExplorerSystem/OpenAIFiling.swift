@@ -96,7 +96,9 @@ public struct OpenAIFiling: FilingModel {
                 let status = (response as? HTTPURLResponse)?.statusCode ?? 0
                 if status == 200 { return try Self.reply(from: data) }
                 let detail = String(decoding: data.prefix(500), as: UTF8.self)
-                guard [429, 500, 502, 503].contains(status), attempt < waits.count else { throw Failure.refused(status: status, detail: detail) }
+                guard [429, 500, 502, 503].contains(status), attempt < waits.count, !Self.isTooLarge(detail) else {
+                    throw Failure.refused(status: status, detail: detail)
+                }
             } catch let error as URLError where error.code != .cancelled {
                 if attempt >= waits.count { throw error }
             }
@@ -161,7 +163,7 @@ public struct OpenAIFiling: FilingModel {
                 }
                 var detail = ""
                 for try await line in bytes.lines where detail.count < 500 { detail += line }
-                guard [429, 500, 502, 503].contains(status), attempt < waits.count else {
+                guard [429, 500, 502, 503].contains(status), attempt < waits.count, !Self.isTooLarge(detail) else {
                     throw Failure.refused(status: status, detail: String(detail.prefix(500)))
                 }
             } catch let error as URLError where error.code != .cancelled {
@@ -170,6 +172,14 @@ public struct OpenAIFiling: FilingModel {
             try await Task.sleep(for: .seconds(waits[attempt]))
             attempt += 1
         }
+    }
+
+    /// True for a refusal that no waiting cures: the request holds more tokens than the key is allowed in a minute
+    /// (a 429 like any other, but for its words), or more than the model takes. Sent again it is refused again, so
+    /// it is not sent again; the filing assistant then asks in smaller requests.
+    static func isTooLarge(_ detail: String) -> Bool {
+        let said = detail.lowercased()
+        return ["request too large", "must be reduced", "context length", "context_length"].contains { said.contains($0) }
     }
 
     /// What a line of an answer sent as it is written holds: the JSON after "data:". Nil for any other line.

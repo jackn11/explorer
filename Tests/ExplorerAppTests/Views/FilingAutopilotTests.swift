@@ -349,6 +349,82 @@ import Testing
         #expect(said.hasSuffix(" · stopped after \(answered) files"))
     }
 
+    /// A model behind a key that takes no request for more than 50 items, as when a large request holds more
+    /// tokens than the key is allowed in a minute. What it takes it answers as `Model` does.
+    nonisolated final class NarrowModel: FilingModel, @unchecked Sendable {
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        // The lock guards the sizes.
+        private let lock = NSLock()
+        private var sizes: [Int] = []
+
+        /// How many items each request asked about.
+        var asked: [Int] {
+            lock.lock(); defer { lock.unlock() }
+            return sizes
+        }
+
+        private func note(_ size: Int) {
+            lock.lock(); defer { lock.unlock() }
+            sizes.append(size)
+        }
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let names = Model.files(in: request)
+            note(names.count)
+            if names.count > 50 { throw OpenAIFiling.Failure.refused(status: 429, detail: "Request too large for gpt-6.2-sol on tokens per min") }
+            let files = names.map { ["file": $0, "action": "leave", "to": "", "reason": "unclear"] }
+            return FilingReply(text: String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self), model: name,
+                               inputTokens: 10_000, outputTokens: 1_000)
+        }
+    }
+
+    @Test func aLargeRequestTheKeyWillNotTakeCostsTheRunNothing() async throws {
+        let home = try Home()
+        try FileManager.default.removeItem(at: home.url.appendingPathComponent("Downloads/Trip photos"))
+        for number in 1...80 { try home.make("Downloads/Scan \(number).pdf", "scan", age: 600) }
+        let model = NarrowModel()
+        var records = FilingRecords.inMemory()
+        records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: .inMemory(key: "sk-test", automatic: true),
+                                      model: { _ in model })
+        let asking = try #require(records.asking)
+
+        // Started on the page: the one large request is refused, the same files are asked about 40 at a time, and
+        // the page has every suggestion and no word of files that were not asked.
+        let world = TestWorld()
+        world.services.useFiling(records)
+        let page = FilingViewController(services: world.services)
+        page.loadViewIfNeeded()
+        page.show(.filing, selecting: [])
+        await page.loading?.value
+        page.startSuggesting()
+        await page.suggesting?.value
+        let all = try #require(model.asked.first)
+        #expect(all > 80 && model.asked == [all, 40, 40, all - 80])
+        #expect(page.proposals.count == all)
+        let said = page.bannerLabel.stringValue
+        #expect(said.hasPrefix("Suggested places for 0 of \(all) files; \(all) best left where they are.") && !said.contains("not asked"))
+        // What it cost is what the three answered requests cost: the refused one cost nothing.
+        #expect(abs(asking.money.spent() - 3 * (10_000 * 2.0 + 1_000 * 10.0) / 1_000_000) < 0.0001)
+
+        // Started by Explorer itself: nothing was left unasked, so that is no failure to pause for.
+        let other = try Home()
+        try FileManager.default.removeItem(at: other.url.appendingPathComponent("Downloads/Trip photos"))
+        for number in 1...80 { try other.make("Downloads/Scan \(number).pdf", "scan", age: 600) }
+        let narrow = NarrowModel()
+        var own = FilingRecords.inMemory()
+        own.asking = FilingAsking(home: other.url, reading: .bytes, runs: FilingRunStore(), setup: .inMemory(key: "sk-test", automatic: true),
+                                  model: { _ in narrow })
+        let autopilot = FilingAutopilot(filing: own, asking: try #require(own.asking), askedFile: nil)
+        #expect(await autopilot.check(now: other.start) == nil)
+        let run = try #require(await autopilot.check(now: other.start + 10 * minute))
+        #expect(run.fellBackFrom == narrow.asked.first && run.failedCalls == 1 && run.filesNotAsked.isEmpty && autopilot.lastFailure == nil)
+        #expect(await own.proposals.pending().count == run.proposals.count && run.proposals.count > 80)
+        try other.make("Downloads/late.pdf", "arrived later", age: -12 * minute)
+        _ = await autopilot.check(now: other.start + 13 * minute)
+        #expect(await autopilot.check(now: other.start + 24 * minute) != nil)
+    }
+
     @Test func aLookExplorerTookByItselfIsStoppedAndKeptWhenExplorerQuits() async throws {
         let model = SlowModel()
         let (home, records, asking, runs) = try slowHome(model)

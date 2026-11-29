@@ -134,6 +134,24 @@ import Testing
         #expect(cut && got == [.text("{")])
     }
 
+    @Test func aRequestTooLargeForTheKeyIsNotSentAgain() async throws {
+        // A 429 as any busy server gives, but no waiting cures this one: sent once, plainly and as it is written.
+        let refusal = "{\"error\":{\"message\":\"Request too large for gpt-6.2-sol in organization org-made-up on tokens per min (TPM): Limit 30000, "
+            + "Requested 98112. The input or output tokens must be reduced in order to run successfully.\",\"code\":\"rate_limit_exceeded\"}}"
+        let model = OpenAIFiling(choice: .best, key: "sk-test", session: session(), waits: [0, 0, 0])
+        Server.replies = [(429, refusal), (200, Self.answer)]
+        Server.asked = []
+        Server.bodies = []
+        await #expect(throws: OpenAIFiling.Failure.self) { try await model.answer("large", schema: FilingPrompt.schema) }
+        #expect(Server.asked.count == 1)
+        Server.replies = [(429, refusal), (200, Self.events(["{}"]))]
+        Server.asked = []
+        var refused = false
+        do { for try await _ in model.answering("large", schema: FilingPrompt.schema) {} } catch is OpenAIFiling.Failure { refused = true }
+        #expect(refused && Server.asked.count == 1)
+        #expect(OpenAIFiling.isTooLarge("This model's maximum context length is 400000 tokens") && !OpenAIFiling.isTooLarge("Rate limit reached for requests"))
+    }
+
     @Test func anAnswerWithoutTextIsAnError() {
         #expect(throws: OpenAIFiling.Failure.self) {
             try OpenAIFiling.reply(from: Data("{\"status\":\"incomplete\",\"output\":[]}".utf8))

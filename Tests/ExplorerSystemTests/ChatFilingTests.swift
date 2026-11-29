@@ -319,6 +319,19 @@ import Testing
         #expect(fields?["stream"] == nil && fields?["stream_options"] == nil && fields?["max_tokens"] as? Int == 9)
     }
 
+    @Test func aRequestTooLargeForTheKeyIsNotSentAgain() async throws {
+        let refusal = "{\"error\":{\"message\":\"Request too large for gpt-6.2-sol on tokens per min (TPM): Limit 30000, Requested 98112. "
+            + "The input or output tokens must be reduced in order to run successfully.\",\"code\":429}}"
+        Server.expect([(429, refusal), (200, Self.reply(Self.files))])
+        await #expect(throws: ChatFiling.Failure.self) { try await model().answer("large", schema: FilingPrompt.schema) }
+        #expect(Server.asked.count == 1)
+        // As it is written too, and when a router says it inside a 200.
+        Server.expect([(200, "data: " + refusal + "\n\n"), (200, Self.chunks([Self.files]))])
+        var refused = false
+        do { for try await _ in model().answering("large", schema: FilingPrompt.schema) {} } catch is ChatFiling.Failure { refused = true }
+        #expect(refused && Server.asked.count == 1)
+    }
+
     @Test func stoppingEndsTheAsking() async throws {
         Server.expect([(503, "busy"), (200, Self.reply(Self.files))])
         let configuration = URLSessionConfiguration.ephemeral

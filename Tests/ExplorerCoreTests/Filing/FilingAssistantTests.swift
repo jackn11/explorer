@@ -674,4 +674,115 @@ import Testing
         #expect(run.proposals.map(\.itemURL.lastPathComponent) == ["empty.txt", "Water bill 2026-10.pdf"])
         #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
     }
+
+    /// A model behind a key that takes no request above a number of items (as a key whose allowance of tokens a
+    /// minute is below what a large request holds: no waiting cures that), or that fails its first request only.
+    /// It answers "leave" for everything a request it takes names.
+    final class Narrow: FilingModel, @unchecked Sendable {
+        struct TooLarge: Error, CustomStringConvertible {
+            var description: String { "The server answered 429: Request too large for gpt-6.2-sol on tokens per min" }
+        }
+
+        let name = "gpt-6.2-sol"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        let most: Int?
+        let failFirst: Bool
+        let pause: Duration
+        private let lock = NSLock()
+        private var requests: [[String]] = []
+        init(most: Int? = nil, failFirst: Bool = false, pause: Duration = .zero) {
+            self.most = most
+            self.failFirst = failFirst
+            self.pause = pause
+        }
+
+        /// What each request asked about, in order.
+        var asked: [[String]] { lock.withLock { requests } }
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let names = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) ?? []
+            let number = lock.withLock { () -> Int in
+                requests.append(names)
+                return requests.count
+            }
+            if pause > .zero { try await Task.sleep(for: pause) }
+            if let most, names.count > most { throw TooLarge() }
+            if failFirst, number == 1 { throw TooLarge() }
+            return FilingReply(text: StandIn.text(of: names.map { FilingAssistantTests.answer($0, "leave") }), model: name, inputTokens: 1_000, outputTokens: 100)
+        }
+    }
+
+    /// A home with 86 loose files, a small loose folder and a loose folder of 90 files.
+    private func crowded() throws -> Home {
+        let home = try Home()
+        for number in 1...80 { try Data("scan \(number)".utf8).write(to: home.home.appendingPathComponent("Downloads/Scan \(number).pdf")) }
+        let bag = home.home.appendingPathComponent("Downloads/Bag")
+        try FileManager.default.createDirectory(at: bag, withIntermediateDirectories: true)
+        for number in 1...90 { try Data("page \(number)".utf8).write(to: bag.appendingPathComponent("Page \(number).pdf")) }
+        return home
+    }
+
+    @Test func aLargeRequestThatFailsIsAskedAgainInSmallOnesAndTheRunStaysSmall() async throws {
+        let home = try crowded()
+        let survey = home.survey()
+        // 179 items in all (the folders counted too): one request to the model asked 200 at a time. This key
+        // takes none above 50.
+        let model = Narrow(most: 50)
+        let given = Given()
+        let run = await FilingAssistant.run(survey: survey, model: model, deliver: { given.add($0) })
+        // The large request, refused; then the same items 40 at a time: 86 files in 40, 40 and 6, the folder of 90
+        // in pieces of 40, 40 and 10, each headed by the folder, and the small folder with the last.
+        #expect(model.asked.map(\.count) == [179, 40, 40, 6, 41, 41, 13])
+        #expect(run.fellBackFrom == 179 && run.calls.count == 7 && run.failedCalls == 1 && run.secondLook == 0 && !run.stopped)
+        #expect(run.calls[0].error?.contains("429") == true && run.calls[0].reply == nil && run.calls.dropFirst().allSatisfy { $0.reply != nil })
+        // Every item was answered for: nothing is left as not asked, and nothing was asked a third time.
+        #expect(run.filesNotAsked.isEmpty && run.unanswered == [])
+        #expect(run.proposals.count == 88 && run.proposals.allSatisfy { $0.action == .leave })
+        #expect(run.looseFiles == 88 && run.insideItems == 91)
+        #expect(given.all.flatMap(\.proposals).map(\.id) == run.proposals.map(\.id))
+        // A piece says how much of its folder it holds.
+        let bag = try #require(survey.looseFolders.first { $0.top.name == "Bag" })
+        let large = FilingAssistant.units(of: survey, only: ["Downloads/Bag"], pieceSize: 200)
+        let small = FilingAssistant.units(of: survey, only: ["Downloads/Bag"], pieceSize: 40)
+        let recut = large.flatMap { FilingAssistant.recut($0, pieceSize: 40, survey: survey) }
+        #expect(large.count == 1 && small.count == 3 && bag.items.count == 90)
+        #expect(recut.map(\.lines) == small.map(\.lines) && recut.map(\.counted) == small.map(\.counted))
+        #expect(recut.map { $0.asked.map(\.path) } == small.map { $0.asked.map(\.path) } && recut.map { $0.search.map(\.path) } == small.map { $0.search.map(\.path) })
+        #expect(recut[2].lines[2] == "    below: 10 of the 90 files and folders in it (the rest are asked about separately)")
+
+        // A key that takes everything: one request, and no word of falling back.
+        let wide = Narrow()
+        let whole = await FilingAssistant.run(survey: survey, model: wide)
+        #expect(wide.asked.map(\.count) == [179] && whole.fellBackFrom == nil && whole.failedCalls == 0 && whole.proposals.count == 88)
+    }
+
+    @Test func afterOneLargeRequestFailedTheRestGoesSmallToo() async throws {
+        let home = try crowded()
+        // Three requests of 200 would do for these 599 items; the first fails for a reason of its own.
+        for number in 1...420 { try Data("note \(number)".utf8).write(to: home.home.appendingPathComponent("Desktop/Note \(number).txt")) }
+        let model = Narrow(failFirst: true)
+        let run = await FilingAssistant.run(survey: home.survey(), model: model)
+        #expect(model.asked[0].count == 200 && run.fellBackFrom == 200)
+        // Not one large request after it: a key that refused one will refuse the next.
+        #expect(model.asked.dropFirst().allSatisfy { $0.count <= 41 } && model.asked.count > 13)
+        #expect(run.failedCalls == 1 && run.filesNotAsked.isEmpty && run.unanswered == [] && run.proposals.count == 508)
+
+        // A small request that fails is only that: its items were not asked, and nothing is asked again.
+        let few = try Home()
+        let failing = Narrow(failFirst: true)
+        let small = await FilingAssistant.run(survey: few.survey(), model: failing)
+        #expect(failing.asked.count == 1 && small.fellBackFrom == nil && small.failedCalls == 1 && small.proposals.isEmpty)
+        #expect(small.filesNotAsked.count == 8)
+    }
+
+    @Test func stoppingDuringALargeRequestDoesNotAskAgainInSmallOnes() async throws {
+        let home = try crowded()
+        let model = Narrow(pause: .seconds(30))
+        let task = Task { await FilingAssistant.run(survey: home.survey(), model: model) }
+        while model.asked.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        task.cancel()
+        let run = await task.value
+        #expect(run.stopped && run.calls.count == 1 && run.calls[0].error == "stopped" && run.fellBackFrom == nil)
+        #expect(model.asked.count == 1 && run.filesNotAsked.isEmpty && run.proposals.isEmpty)
+    }
 }
