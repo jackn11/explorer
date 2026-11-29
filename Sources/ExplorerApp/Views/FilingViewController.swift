@@ -1770,14 +1770,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 self.lastFiling = nil
                 self.showBannerMessage(leftAsWas ?? "")
             } else {
+                // Something was done, and it is one step that can be undone, whether or not a suggestion was filed
+                // by it (an emptied folder moved to the Trash is such a step too): the banner says it, with Undo.
+                // (With no suggestion filed the banner stayed hidden, and nothing was said at all.)
                 let undoName = self.services.operations.undoManager.undoActionName
-                self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
+                self.lastFiling = (result.run, undoName)
                 self.bannerAction = .undo
-                var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
-                if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
-                if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
-                if let leftAsWas { line += " " + leftAsWas }
-                self.bannerLabel.stringValue = line
+                var parts: [String] = []
+                if !filedIDs.isEmpty { parts.append(filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items.") }
+                if !result.madeFolders.isEmpty { parts.append("Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s").") }
+                if emptied > 0 { parts.append("\(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash.") }
+                if let leftAsWas { parts.append(leftAsWas) }
+                self.bannerLabel.stringValue = parts.joined(separator: " ")
                 self.noteLabel.stringValue = ""
             }
             self.working = nil

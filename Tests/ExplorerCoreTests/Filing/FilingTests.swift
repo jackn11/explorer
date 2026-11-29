@@ -251,6 +251,32 @@ import Testing
         #expect(names(in: "Inbox") == ["notes.txt"])
     }
 
+    /// A folder made for an item that then cannot be moved into it does not stay behind empty: nothing was done,
+    /// and there is nothing to undo.
+    @Test func aFolderMadeForAnItemThatCouldNotBeMovedIsTakenAwayAgain() async throws {
+        defer { cleanUp() }
+        let (operations, told) = makeOperations()
+        let held = try file("Downloads/held.pdf")
+        #expect(chflags(held.path, UInt32(UF_IMMUTABLE)) == 0)
+        defer { _ = chflags(held.path, 0) }
+        let free = try file("Downloads/free.pdf")
+        let deep = folder.appendingPathComponent("Papers/2026/Spring", isDirectory: true)
+        let result = await operations.file([.init(item: held, kind: .move(into: deep, name: nil), proposal: "p1")])
+        #expect(result.filed.isEmpty && result.madeFolders.isEmpty && result.skipped.map(\.proposal) == ["p1"])
+        #expect(!exists("Papers") && names(in: "Downloads") == ["held.pdf", "free.pdf"])
+        #expect(!operations.undoManager.canUndo && told.changes.isEmpty)
+        // A folder something did go into stays, and only the one nothing went into is taken away.
+        let other = folder.appendingPathComponent("Papers/2026/Autumn", isDirectory: true)
+        let second = await operations.file([.init(item: held, kind: .move(into: deep, name: nil), proposal: "p1"),
+                                            .init(item: free, kind: .move(into: other, name: nil), proposal: "p2")])
+        #expect(second.filed.map(\.proposal) == ["p2"] && second.skipped.map(\.proposal) == ["p1"])
+        #expect(names(in: "Papers/2026") == ["Autumn"] && names(in: "Papers/2026/Autumn") == ["free.pdf"])
+        #expect(Set(second.madeFolders.map(\.lastPathComponent)) == ["Papers", "2026", "Autumn"])
+        operations.undoManager.undo()
+        await operations.idle()
+        #expect(told.failures.isEmpty && !exists("Papers") && names(in: "Downloads") == ["held.pdf", "free.pdf"])
+    }
+
     @Test func aFolderTheFilingMadeStaysWhenSomethingElseWasPutInIt() async throws {
         defer { cleanUp() }
         let (operations, told) = makeOperations()
