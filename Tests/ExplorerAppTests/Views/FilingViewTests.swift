@@ -199,8 +199,9 @@ extension UITests {
             let decided = await records.proposals.all()
             #expect(decided.first { $0.proposal.id == photoID }?.decided?.decision == .declined)
             #expect(await records.proposals.pending().isEmpty)
+            // Suggested again, it stays where it is, with what was suggested.
             let declinedAgain = await records.proposals.add([Proposal(by: "test model", item: photo, action: .move, to: bills, reason: "again")])
-            #expect(declinedAgain.isEmpty)
+            #expect(declinedAgain.map(\.action) == [.leave] && declinedAgain[0].declined?.to == bills.standardized.path)
 
             // The record has every change, with its reason.
             let changes = await records.changes.all()
@@ -212,6 +213,47 @@ extension UITests {
             await world.operations.idle()
             #expect(names(in: downloads) == ["invoice.pdf", "receipt.pdf", "photo.jpg", "Setup.dmg", "notes.txt"])
             #expect(!FileManager.default.fileExists(atPath: taxes.path))
+        }
+
+        @Test func anUntickHoldsOnTheNextPageAndTheSameSuggestionAgainIsLeftWhereItIs() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            let photo = scratch.makeFile("Downloads/photo.jpg")
+            await records.proposals.add([
+                Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: photo, action: .move, to: bills, reason: "wrong, as it happens"),
+            ])
+            await show(page)
+            let photoID = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "photo.jpg" }?.id)
+            page.setTicked([photoID], false)
+            await page.marking?.value
+            // The page is made anew each time it is shown: the photo stays unticked.
+            func newPage() async -> FilingViewController {
+                let fresh = FilingViewController(services: world.services)
+                fresh.loadViewIfNeeded()
+                await show(fresh)
+                return fresh
+            }
+            var next = await newPage()
+            #expect(next.tickedProposals().map(\.itemURL.lastPathComponent) == ["invoice.pdf"])
+
+            // Ticked and unticked again on that page, then suggested again by a run before anything was filed: it
+            // is with what stays where it is, and says where it was to go.
+            next.setTicked([photoID], true)
+            next.setTicked([photoID], false)
+            await next.marking?.value
+            await records.proposals.add([Proposal(by: "test model", item: photo, action: .move, to: bills, reason: "a bill?")])
+            next = await newPage()
+            let left = try #require(next.proposals.first { $0.itemURL.lastPathComponent == "photo.jpg" })
+            #expect(left.action == .leave && left.declined?.to == bills.standardized.path)
+            #expect(next.tickedProposals().map(\.itemURL.lastPathComponent) == ["invoice.pdf"])
+            next.setShowsLeft(true)
+            let row = try #require(next.reviewRows.firstIndex { if case .proposal(let id) = $0 { return id == left.id }; return false })
+            let why = try #require(next.reviewTable.tableColumns.first { $0.identifier.rawValue == "why" })
+            let cell = next.tableView(next.reviewTable, viewFor: why, row: row) as? NSTableCellView
+            #expect(cell?.textField?.stringValue == "Unticked before: Bills · a bill?")
+            #expect(next.fileButton.title == "File 1 Item")
         }
 
         @Test func aSuggestionForAnItemThatChangedSinceIsNeverFiled() async throws {

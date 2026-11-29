@@ -268,7 +268,7 @@ import Testing
 
     // MARK: Proposals
 
-    @Test func proposalsWaitUntilDecidedAndADeclinedOneIsNotProposedAgain() async throws {
+    @Test func proposalsWaitUntilDecidedAndADeclinedOneIsLeftWhereItIsWhenProposedAgain() async throws {
         defer { cleanUp() }
         let path = folder.appendingPathComponent("Proposals.jsonl")
         let store = ProposalStore(file: path)
@@ -285,9 +285,12 @@ import Testing
 
         await store.decide([added[0].id], .declined)
         #expect(await store.pending().map(\.reason) == ["can't tell"])
-        // The same proposal again: not added.
+        // The same proposal again: it stays where it is, and says what was suggested.
         let again = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "still a work report")])
-        #expect(again.isEmpty)
+        #expect(again.map(\.action) == [.leave] && again[0].to == nil)
+        #expect(again[0].declined == Proposal.Declined(action: .move, to: work.standardized.path))
+        #expect(await store.pending().map(\.reason) == ["can't tell", "still a work report"])
+        await store.decide([again[0].id], .filed)
         // A newer proposal for an item replaces the waiting one.
         let newer = await store.add([Proposal(by: "agent", item: photo, action: .move, to: folder.appendingPathComponent("Pictures"), reason: "a photo")])
         #expect(await store.pending().map(\.id) == newer.map(\.id))
@@ -302,5 +305,85 @@ import Testing
         // A proposal for an item that changed since is no longer current.
         try "changed".write(to: photo, atomically: true, encoding: .utf8)
         #expect(await store.pending().first?.isCurrent == false)
+    }
+
+    @Test func aSuggestionUntickedAndNotFiledIsLeftWhereItIsWhenMadeAgain() async throws {
+        defer { cleanUp() }
+        let path = folder.appendingPathComponent("Proposals.jsonl")
+        let store = ProposalStore(file: path)
+        let report = try file("Downloads/report.pdf")
+        let notes = try file("Downloads/notes.txt")
+        let old = try file("Downloads/old.zip")
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let first = await store.add([
+            Proposal(by: "model", item: report, action: .move, to: work, reason: "work report"),
+            Proposal(by: "model", item: notes, action: .move, to: work, reason: "work notes"),
+            Proposal(by: "model", item: old, action: .trash, reason: "an old download"),
+        ])
+        // The report and the download are unticked; the notes are unticked and ticked again. Only the last mark
+        // counts, and the marks are read back by another program.
+        await store.mark([first[0].id, first[1].id, first[2].id], ticked: false)
+        await store.mark([first[1].id], ticked: true)
+        #expect(await ProposalStore(file: path).untickedPending() == [first[0].id, first[2].id])
+
+        // A new run makes the same suggestions before anything was filed, the place written in another case.
+        let again = await store.add([
+            Proposal(by: "model", item: report, action: .move, to: folder.appendingPathComponent("work", isDirectory: true), reason: "a report"),
+            Proposal(by: "model", item: notes, action: .move, to: work, reason: "notes"),
+            Proposal(by: "model", item: old, action: .trash, reason: "old"),
+        ])
+        #expect(again.map(\.action) == [.leave, .move, .leave])
+        #expect(again[2].declined == Proposal.Declined(action: .trash, to: nil))
+        // They take the place of what was waiting, which is out of date.
+        #expect(await store.pending().map(\.id) == again.map(\.id))
+        #expect(await store.untickedPending().isEmpty)
+
+        // Another place for the report is a new suggestion, offered as any other.
+        let elsewhere = await store.add([Proposal(by: "model", item: report, action: .move, to: folder.appendingPathComponent("Reports"), reason: "a report")])
+        #expect(elsewhere.map(\.action) == [.move] && elsewhere[0].declined == nil)
+
+        // A file put at the same place since is another file: what was said of the old one does not hold for it.
+        try FileManager.default.removeItem(at: old)
+        try file("Downloads/old.zip", text: "a new download with the old name")
+        let newFile = await store.add([Proposal(by: "model", item: old, action: .trash, reason: "old")])
+        #expect(newFile.map(\.action) == [.trash])
+
+        // Something inside a loose folder that was turned down goes with its folder: no line of its own.
+        let trip = folder.appendingPathComponent("Downloads/Trip", isDirectory: true)
+        let map = try file("Downloads/Trip/map.pdf")
+        var inside = Proposal(by: "model", item: map, action: .move, to: work, reason: "a map")
+        inside.inside = trip.standardized.path
+        let insideFirst = await store.add([inside])
+        await store.mark(insideFirst.map(\.id), ticked: false)
+        inside.id = UUID().uuidString.lowercased()
+        #expect(await store.add([inside]).isEmpty)
+
+        // A folder suggested under another name is another suggestion.
+        var named = Proposal(by: "model", item: trip, action: .move, to: work, name: "Lisbon", reason: "a trip")
+        let namedFirst = await store.add([named])
+        await store.mark(namedFirst.map(\.id), ticked: false)
+        named.id = UUID().uuidString.lowercased()
+        #expect(await store.add([named]).first?.declined == Proposal.Declined(action: .move, to: work.standardized.path, name: "Lisbon"))
+        named.id = UUID().uuidString.lowercased()
+        named.name = "Lisbon 2026"
+        #expect(await store.add([named]).first?.action == .move)
+    }
+
+    @Test func whatWasSuggestedBeforeIsKnownByItemAndByFile() async throws {
+        defer { cleanUp() }
+        let store = ProposalStore()
+        let report = try file("Downloads/report.pdf")
+        let photo = try file("Downloads/photo.jpg")
+        let fresh = try file("Downloads/fresh.txt")
+        let trip = folder.appendingPathComponent("Downloads/Trip", isDirectory: true)
+        try FileManager.default.createDirectory(at: trip, withIntermediateDirectories: true)
+        await store.add([Proposal(by: "model", item: report, action: .leave, reason: "can't tell"),
+                         Proposal(by: "model", item: photo, action: .move, to: folder.appendingPathComponent("Pictures"), reason: "a photo"),
+                         Proposal(by: "model", item: trip, action: .leave, reason: "a trip")])
+        #expect(await store.suggestedBefore([report, photo, fresh, trip]) == [report.standardized.path, photo.standardized.path, trip.standardized.path])
+        // A new file with an old name has not been suggested.
+        try FileManager.default.removeItem(at: photo)
+        try file("Downloads/photo.jpg", text: "another picture")
+        #expect(await store.suggestedBefore([photo]).isEmpty)
     }
 }

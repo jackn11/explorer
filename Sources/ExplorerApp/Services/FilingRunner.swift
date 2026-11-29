@@ -75,9 +75,12 @@ public final class FilingRunner {
             }
             let survey = HomeSurvey.make(home: asking.home, extra: files, only: only, reading: asking.reading)
             if Task.isCancelled { return nil }
+            // What was never suggested before is asked about first. Read before the run: its own suggestions do not
+            // count.
+            let before = await store.suggestedBefore(survey.loose.map(survey.url(of:)) + survey.looseFolders.map { survey.url(of: $0.top) })
             // What the run has for the user is kept as it comes, so that the first suggestions can be looked at
             // (and filed) while the rest are asked about.
-            return await FilingAssistant.run(survey: survey, model: model, only: only, progress: { [weak self] progress in
+            return await FilingAssistant.run(survey: survey, model: model, only: only, suggestedBefore: before, progress: { [weak self] progress in
                 Task { @MainActor in self?.progressed(progress, model: model.name) }
             }, deliver: { delivery in
                 await store.take(delivery)
