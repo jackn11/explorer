@@ -201,7 +201,7 @@ public actor ProposalStore {
         file = nil
     }
 
-    /// Adds proposals. A proposal for an item and a place the user turned down before (`wasTurnedDown`) is added
+    /// Adds proposals. A proposal for an item and a place the user turned down before (`turnedDown`) is added
     /// as a `leave` one that says what was suggested (`declined`), or, for something inside a loose folder, not
     /// added (it goes with its folder, as what stays in a loose folder does); one for an item that already has a
     /// proposal waiting replaces it (the older is marked out of date). `insideAsked`: the
@@ -385,10 +385,12 @@ public actor ProposalStore {
     /// The file operation `run` was undone: what was decided in it no longer counts, and what was made in it is not
     /// waiting. Returns the proposals waiting again because of it, in their order; a run the records do not name
     /// is not written down.
+    /// Nil when nothing was undone (the records do not name the run, or it is undone already): an undo that
+    /// brings no proposal back is a change all the same (the Put Back's own proposal stops waiting).
     @discardableResult
-    public func undo(run: String, at time: Date = Date()) -> [String] {
+    public func undo(run: String, at time: Date = Date()) -> [String]? {
         refresh()
-        guard runs.contains(run), !undone.contains(run) else { return [] }
+        guard runs.contains(run), !undone.contains(run) else { return nil }
         let before = Set(pendingNow().map(\.id))
         let replay = Replay(run: run, time: time)
         write([Line(undo: replay)])
@@ -449,15 +451,9 @@ public actor ProposalStore {
     private func apply(undo replay: Replay) { undone.insert(replay.run) }
     private func apply(redo replay: Replay) { undone.remove(replay.run) }
 
-    /// True when the user turned down this item going to this place before (and it is still that item): declined
-    /// it when filing, or left it unticked (the last mark) and it was never filed. A place is the same whatever the
-    /// case it is written in.
-    private func wasTurnedDown(_ proposal: Proposal) -> Bool {
-        turnedDown(proposal) != nil
-    }
-
-    /// The decision by which the user turned this suggestion down before, or (left unticked, nothing decided) an
-    /// empty one; nil when it was not.
+    /// The decision by which the user turned this suggestion down before (and it is still that item): declined
+    /// when filing, or left unticked (the last mark, nothing decided: an empty decision) and never filed; nil
+    /// when it was not. A place is the same whatever the case it is written in.
     private func turnedDown(_ proposal: Proposal) -> Decided? {
         for old in proposals {
             let decided = decision(old.id)

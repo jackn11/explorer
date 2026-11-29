@@ -222,7 +222,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let root = FilingDropView(frame: NSRect(x: 0, y: 0, width: 900, height: 560))
         // Files dropped anywhere on the page are asked about at once.
         root.onDrop = { [weak self] urls in
-            guard let self, self.services.filing?.asking != nil, self.runner?.isRunning != true else { return false }
+            // Not while anything is asking, the user's run or Explorer's own (which holds the gate too): a drop
+            // taken then was never asked about, though the page said its suggestions would show.
+            guard let self, let asking = self.services.filing?.asking, !asking.gate.isTaken else { return false }
             self.suggest(for: urls)
             return true
         }
@@ -581,8 +583,15 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     public func close() {
         generation += 1
         loading?.cancel()
-        if let proposalsObserver { NotificationCenter.default.removeObserver(proposalsObserver) }
+        // A closed page hears of nothing any more, a run's end included: what a run came to is told once, and
+        // a closed page still alive at that moment took it from the page shown next.
+        for observer in [proposalsObserver, runObserver] {
+            if let observer { NotificationCenter.default.removeObserver(observer) }
+        }
         proposalsObserver = nil
+        runObserver = nil
+        suggesting?.cancel()
+        suggesting = nil
     }
 
     // MARK: Reading the records
@@ -1596,19 +1605,34 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                     await filing.proposals.filedToTrash(id, run: result.run)
                 }
             }
-            await filing.proposals.decide(result.skipped.compactMap(\.proposal), .outOfDate)
-            let undoName = self.services.operations.undoManager.undoActionName
-            self.lastFiling = trashedIDs.isEmpty ? nil : (result.run, undoName)
-            self.bannerAction = .undo
-            var line = trashedIDs.count == 1 ? "Moved 1 item to the Trash." : "Moved \(trashedIDs.count) items to the Trash."
-            if let skipped = result.skipped.first { line += " \(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \(skipped.sentence)" }
-            self.bannerLabel.stringValue = line
-            self.noteLabel.stringValue = ""
+            // Out of date is what is gone or has changed. An item the Trash refused (a locked file, a disk
+            // without a Trash) is as it was, and its suggestion waits.
+            await filing.proposals.decide(await self.noLongerCurrent(result.skipped.compactMap(\.proposal)), .outOfDate)
+            let left = result.skipped.first.map { "\(result.skipped.count) left as \(result.skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
+            if trashedIDs.isEmpty {
+                // Nothing to undo, so no banner: said where the lines without a button are.
+                self.lastFiling = nil
+                self.showBannerMessage(left ?? "")
+            } else {
+                self.lastFiling = (result.run, self.services.operations.undoManager.undoActionName)
+                self.bannerAction = .undo
+                let line = trashedIDs.count == 1 ? "Moved 1 item to the Trash." : "Moved \(trashedIDs.count) items to the Trash."
+                self.bannerLabel.stringValue = line + (left.map { " " + $0 } ?? "")
+                self.noteLabel.stringValue = ""
+            }
             for id in trashedIDs { self.choices[id] = nil }
             self.working = nil
             self.reload()
             await self.loading?.value
         }
+    }
+
+    /// Of these suggestions, the ones whose item is gone or is no longer the item that was asked about (read from
+    /// the disk, off the main thread).
+    private func noLongerCurrent(_ ids: [String]) async -> [String] {
+        let asked = ids.compactMap(proposal)
+        guard !asked.isEmpty else { return [] }
+        return await Task.detached { asked.filter { !$0.isCurrent }.map(\.id) }.value
     }
 
     private func chooseFolder(for ids: [String]) {
@@ -1706,18 +1730,30 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                     await filing.proposals.decide([id], .filed, run: run)
                 }
             }
-            await filing.proposals.decide(skipped.compactMap(\.proposal).filter { !counted.contains($0) } + stale, .outOfDate)
+            // Of what was left as it was, out of date is only what is gone or has changed: an item that could not
+            // be moved for another reason (its place refused it, the Trash did) is as it was, and its suggestion
+            // waits.
+            let gone = await self.noLongerCurrent(skipped.compactMap(\.proposal).filter { !counted.contains($0) })
+            await filing.proposals.decide(gone + stale, .outOfDate)
             await filing.proposals.decide(declined, .declined, run: run)
             await filing.proposals.decide(left, .filed, run: run)
-            let undoName = self.services.operations.undoManager.undoActionName
-            self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
-            self.bannerAction = .undo
-            var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
-            if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
-            if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
-            if !skipped.isEmpty { line += " \(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \(skipped[0].sentence)" }
-            self.bannerLabel.stringValue = line
-            self.noteLabel.stringValue = ""
+            let leftAsWas = skipped.first.map { "\(skipped.count) left as \(skipped.count == 1 ? "it was" : "they were"): \($0.sentence)" }
+            if filedIDs.isEmpty && result.madeFolders.isEmpty && emptied == 0 {
+                // Nothing was done, so there is nothing to undo and no banner: said where the lines without a
+                // button are. (The line was made and never shown: the banner hides when it has no filing.)
+                self.lastFiling = nil
+                self.showBannerMessage(leftAsWas ?? "")
+            } else {
+                let undoName = self.services.operations.undoManager.undoActionName
+                self.lastFiling = filedIDs.isEmpty ? nil : (result.run, undoName)
+                self.bannerAction = .undo
+                var line = filedIDs.count == 1 ? "Filed 1 item." : "Filed \(filedIDs.count) items."
+                if !result.madeFolders.isEmpty { line += " Made \(result.madeFolders.count) new folder\(result.madeFolders.count == 1 ? "" : "s")." }
+                if emptied > 0 { line += " \(emptied) emptied folder\(emptied == 1 ? "" : "s") moved to the Trash." }
+                if let leftAsWas { line += " " + leftAsWas }
+                self.bannerLabel.stringValue = line
+                self.noteLabel.stringValue = ""
+            }
             self.working = nil
             self.choices = [:]
             self.reload()

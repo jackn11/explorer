@@ -83,7 +83,11 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
     public func record(_ run: FilingRun, automatic: Bool, at time: Date = Date()) {
         let requests = run.calls.filter { $0.reply != nil }.count
         guard requests > 0 else { return }
-        let asked = run.looseFiles + (run.insideItems ?? 0)
+        // What was asked about is what the answered requests asked about. A run that was stopped, or whose later
+        // requests failed, set out to ask about more (its own totals count every loose item): counted whole, a
+        // model with no listed price was charged for all of it, and a priced one seemed far cheaper an item
+        // than it is.
+        let asked = Set(run.calls.filter { $0.reply != nil }.flatMap(\.files)).count
         let entry = Entry(time: time, model: run.model, cost: run.cost ?? Double(asked) * Self.usual(for: run.model),
                           estimated: run.cost == nil ? true : nil, requests: requests, items: run.looseFiles, asked: asked, automatic: automatic)
         lock.lock()

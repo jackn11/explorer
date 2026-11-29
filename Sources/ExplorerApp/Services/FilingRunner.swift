@@ -84,7 +84,8 @@ public final class FilingRunner {
                 Task { @MainActor in self?.progressed(progress, model: model.name) }
             }, deliver: { delivery in
                 await store.take(delivery)
-                NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store)
+                // On the main actor, where every other news of the store is given and its listeners expect it.
+                await MainActor.run { NotificationCenter.default.post(name: FilingAutopilot.proposalsChanged, object: store) }
             })
         }
         self.work = work

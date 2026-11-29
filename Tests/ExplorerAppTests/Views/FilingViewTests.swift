@@ -625,6 +625,75 @@ extension UITests {
             #expect(names(in: bills) == ["invoice.pdf"] && names(in: downloads).isEmpty)
         }
 
+        /// A Put Back undone from the Edit menu (not with the page's own button): the page hears of it, and the
+        /// item it listed under Leave Where They Are is gone from it. (The undo brings no suggestion back, and the
+        /// page was told only when one did.)
+        @Test func aPutBackUndoneFromTheEditMenuIsSeenOnThePage() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            await records.proposals.add([Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill like the others")])
+            await show(page)
+            page.fileTicked(nil)
+            await page.working?.value
+            page.setMode(.history)
+            #expect(await eventually { page.records.contains { $0.action == .move && $0.proposal != nil } })
+            let move = try #require(page.records.first { $0.action == .move && $0.proposal != nil })
+            let row = try #require(page.historyRows.firstIndex(of: .record(move.id)))
+            page.historyTable.selectRowIndexes([row], byExtendingSelection: false)
+            page.putBackSelected(nil)
+            await page.working?.value
+            page.setMode(.review)
+            #expect(await eventually { pageGroups(page) == ["Leave 1"] })
+
+            world.operations.undoManager.undo()
+            await world.operations.idle()
+            #expect(await eventually { page.proposals.isEmpty })
+            #expect(names(in: bills) == ["invoice.pdf"] && names(in: downloads).isEmpty)
+            #expect(await records.proposals.pending().isEmpty)
+        }
+
+        /// An item the Trash would not take is as it was: its suggestion goes on waiting, and the page says what
+        /// happened. (It was written down as out of date, like an item that is gone, and nothing was said: with
+        /// nothing moved there is no banner.) An item that is gone is out of date, as before.
+        @Test func anItemThatCouldNotBeMovedKeepsItsSuggestionAndThePageSaysSo() async throws {
+            let (world, page, scratch, records) = try setUp()
+            defer { withExtendedLifetime(world) {} }
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let old = scratch.makeFile("Downloads/old installer.dmg")
+            await records.proposals.add([Proposal(by: "test model", item: old, action: .trash, reason: "an old installer")])
+            await show(page)
+            // Nothing can be taken out of the folder: the Trash cannot take the file.
+            #expect(chmod(downloads.path, 0o555) == 0)
+            defer { chmod(downloads.path, 0o755) }
+            let said = "1 left as it was: “old installer.dmg” could not be moved to the Trash."
+
+            // Move to Trash from the menu or with Command-Delete.
+            page.reviewTable.selectRowIndexes([try row(of: page, file: "old installer.dmg")], byExtendingSelection: false)
+            page.trashSelected(nil)
+            await page.working?.value
+            #expect(names(in: downloads) == ["old installer.dmg"] && names(in: world.trash.folder).isEmpty)
+            #expect(await records.proposals.pending().count == 1 && page.proposals.count == 1)
+            #expect(page.banner.isHidden && page.noteLabel.stringValue == said)
+
+            // File, with its box ticked.
+            page.showBannerMessage("")
+            #expect(page.tickedProposals().count == 1)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(names(in: downloads) == ["old installer.dmg"])
+            #expect(await records.proposals.pending().count == 1 && page.proposals.count == 1)
+            #expect(page.banner.isHidden && page.noteLabel.stringValue == said)
+
+            // Gone in the meantime: that suggestion is out of date.
+            #expect(chmod(downloads.path, 0o755) == 0)
+            try FileManager.default.removeItem(at: old)
+            page.fileTicked(nil)
+            await page.working?.value
+            #expect(await records.proposals.pending().isEmpty)
+        }
+
         /// What comes out of one loose folder is on one page, with every group its items go to, and so is a group
         /// larger than a page. Suggestions that arrive while a page is shown join its groups and fill its room, but
         /// never take a row away from it; what does not fit waits.

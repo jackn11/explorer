@@ -4,7 +4,8 @@ import ExplorerSystem
 
 /// Suggest Places: the filing assistant asked from the Filing page. Pressed with a way of paying set up, it asks at
 /// once; only while none is (the first time, or when the Keychain refused the key) a sheet (`FilingAskSheet`) comes
-/// first, saying what is sent and to whom and taking how the asking is paid for. The same sheet, Payment and Model,
+/// first, taking how the asking is paid for (what is sent, and to whom, is said in the README; the sheet's own line
+/// about it was taken out). The same sheet, Payment and Model,
 /// is what the round button beside Suggest Places opens, for changing that later. The run reads the home off the main thread and asks about the
 /// loose files a batch at a time, with its progress and Stop on the page; its suggestions join To Review, and the
 /// run is kept whole (what was sent and what came back), which the banner's Show Record opens.
@@ -166,7 +167,8 @@ extension FilingViewController {
         guard suggesting == nil, let finishing = runner.finishing else { return }
         suggesting = Task { [weak self] in
             await finishing.value
-            guard let self else { return }
+            // (A page closed in the meantime leaves the run's ending to the page shown next.)
+            guard let self, !Task.isCancelled else { return }
             self.suggesting = nil
             self.progressBar.stopAnimation(nil)
             self.showEnding(of: runner)

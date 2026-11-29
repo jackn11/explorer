@@ -489,8 +489,9 @@ import Testing
         #expect(await store.untickedPending() == [ids[2]])
         // Undone twice, or a run the records do not name: nothing written, nothing changed.
         let size = try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? Int
-        #expect(await store.undo(run: "filing-1").isEmpty)
-        #expect(await store.undo(run: "a move by hand").isEmpty)
+        // Nothing is undone twice, nor for a run the records do not name: nil, which is not "undone, and nothing waits again".
+        #expect(await store.undo(run: "filing-1") == nil)
+        #expect(await store.undo(run: "a move by hand") == nil)
         #expect(try FileManager.default.attributesOfItem(atPath: path.path)[.size] as? Int == size)
 
         // Its redo decides them again as they were.
@@ -517,7 +518,7 @@ import Testing
         #expect(await store.all().first { $0.proposal.id == added[0].id }?.decided?.decision == .declined)
 
         // The Put Back undone: filed again, and nothing waits; done again, as it was.
-        #expect(await store.undo(run: "put-back-1").isEmpty)
+        #expect(await store.undo(run: "put-back-1") == [])
         #expect(await store.pending().isEmpty)
         #expect(await store.all().first { $0.proposal.id == added[0].id }?.decided?.decision == .filed)
         #expect(await store.redo(run: "put-back-1"))
