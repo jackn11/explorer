@@ -658,6 +658,9 @@ public final class SemanticIndex: @unchecked Sendable {
     /// The most documents the index takes: in folders with more, the ones opened or changed most recently.
     /// Twenty thousand documents of a few passages each is some hundreds of megabytes of vectors in memory.
     public static let maxDocuments = 20_000
+    /// When the files under some folders were last opened, as Spotlight keeps it. Asked only by a build that
+    /// has something to read or more documents than it takes (tests count the asking).
+    var lastOpened: @Sendable ([URL]) -> [String: TimeInterval] = { DocumentText.lastOpenedDates(under: $0) }
     private let embedding: any TextEmbedding
     /// Where the index is kept between launches; nil keeps it in memory only.
     private let folder: URL?
@@ -820,8 +823,24 @@ public final class SemanticIndex: @unchecked Sendable {
         // The documents opened or changed most recently first, and no more than `maxDocuments` of them: in
         // folders with an enormous number of files the oldest are left out, rather than the index (which is
         // kept in memory) and its builds growing without end.
-        let found = DocumentText.newestFirst(DocumentText.documents(under: roots).map { ($0, Stamp.of($0)) },
-                                             opened: DocumentText.lastOpenedDates(under: roots))
+        let walked = DocumentText.documents(under: roots).map { ($0, Stamp.of($0)) }
+        // Nothing new, nothing changed, nothing gone, and no more documents than the index takes: the index
+        // stays as it is, and the walk alone has told. The look ends here, before Spotlight is asked when
+        // each file was last opened (that only orders what is read, and chooses the documents when there are
+        // too many) and before anything that is kept is copied. Most looks are this one: the index looks
+        // after every change in its folders and every quarter of an hour.
+        if keeping, walked.count <= maxDocuments, walked.count == oldFiles.count, walked.allSatisfy({ places[$0.0.path]?.stamp == $0.1 }) {
+            lock.lock()
+            state.filesFound = 0
+            state.filesLeftOut = 0
+            state.isBuilding = false
+            state.changedOnly = false
+            let same = state
+            lock.unlock()
+            onProgress?(same)
+            return same
+        }
+        let found = DocumentText.newestFirst(walked, opened: lastOpened(roots))
         let leftOut = max(0, found.count - maxDocuments)
         for (url, stamp) in found.prefix(maxDocuments) {
             if let known = places[url.path], known.stamp == stamp {

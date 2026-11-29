@@ -23,6 +23,36 @@ import Testing
         }
     }
 
+    /// Counts how often something was asked, from any thread.
+    private final class Asked: @unchecked Sendable {
+        private let lock = NSLock()
+        private var asked = 0
+        var count: Int { lock.withLock { asked } }
+        func note() { lock.withLock { asked += 1 } }
+    }
+
+    /// With more documents than the index takes, which of them it keeps goes by when each was last opened: a
+    /// look that finds nothing changed still asks Spotlight, and keeps the same ones.
+    @Test func withMoreDocumentsThanItTakesALookStillAsksWhichWereOpenedLast() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let docs = folder.appendingPathComponent("shelf", isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        for name in ["choir.txt", "heron.txt", "oven.txt"] { try "notes on the \(name)".write(to: docs.appendingPathComponent(name), atomically: true, encoding: .utf8) }
+        let index = SemanticIndex(embedding: WordCounts(), folder: nil)
+        let asking = Asked()
+        let newest = docs.appendingPathComponent("oven.txt").path
+        index.lastOpened = { _ in
+            asking.note()
+            return [newest: Date().timeIntervalSinceReferenceDate + 1000]
+        }
+        let first = index.build(roots: [docs], maxDocuments: 2)
+        #expect(first.files == 2 && first.filesLeftOut == 1 && asking.count == 1)
+        let again = index.build(roots: [docs], maxDocuments: 2)
+        #expect(again.files == 2 && again.filesLeftOut == 1 && again.revision == first.revision)
+        #expect(asking.count == 2)
+    }
+
     private func scratch() throws -> URL {
         let folder = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
             .appendingPathComponent("explorer-tests-\(UUID().uuidString)", isDirectory: true)
@@ -149,12 +179,24 @@ import Testing
         let model = HeldCounts()
         model.letGo()
         let index = SemanticIndex(embedding: model, folder: store)
+        // (How often Spotlight is asked when each file was last opened.)
+        let asking = Asked()
+        index.lastOpened = { _ in
+            asking.note()
+            return [:]
+        }
         let first = await index.built(roots: [docs])
         #expect(first.files == 3 && first.passages == 3 && model.calls == 3 && !first.changedOnly)
-        // Nothing changed: nothing is read, and the index is as it was.
-        let same = await index.built(roots: [docs])
+        #expect(asking.count == 1)
+        // Nothing changed: nothing is read, and the index is as it was. The walk told, so Spotlight was not
+        // asked: its answer only orders what is to be read.
+        let heardSame = HeardStatuses()
+        let same = await index.built(roots: [docs]) { heardSame.add($0) }
         #expect(same.files == 3 && same.passages == 3 && same.seconds == first.seconds && !same.isBuilding && !same.changedOnly && model.calls == 3)
-        #expect(same.revision == first.revision)
+        #expect(same.revision == first.revision && same.filesFound == 0 && same.filesLeftOut == 0)
+        #expect(asking.count == 1)
+        // Whoever listens hears the look begin and end, as before.
+        #expect(heardSame.all.first?.isBuilding == true && heardSame.all.last == same)
         // One file changed, one new, one gone.
         try "the ivy now climbs past the kitchen window and wants a stake".write(to: docs.appendingPathComponent("ivy.txt"), atomically: true, encoding: .utf8)
         try "a palm by the stairs".write(to: docs.appendingPathComponent("palm.txt"), atomically: true, encoding: .utf8)
@@ -163,6 +205,8 @@ import Testing
         let after = await index.built(roots: [docs]) { heard.add($0) }
         #expect(after.files == 3 && after.passages == 3 && !after.isBuilding && !after.changedOnly)
         #expect(after.revision == first.revision + 1)
+        // Something to read: the order comes from Spotlight again.
+        #expect(asking.count == 2)
         #expect(model.calls == 5)
         #expect(heard.all.contains { $0.isBuilding && $0.changedOnly && $0.filesFound == 2 })
         // How long reading everything took is kept; it is not the fraction of a second this took.
