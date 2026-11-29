@@ -127,7 +127,7 @@ extension UITests {
             #expect(sheet.ownModelPopup.itemTitles == ["openai/gpt-6.2-sol: the most accurate (about 20¢ per 100 files)",
                                                        "openai/gpt-6-luna: cheaper (about 1¢ per 100 files)", "Another model…"])
             #expect(sheet.ownModelPopup.indexOfSelectedItem == 1 && sheet.modelText == "openai/gpt-6-luna")
-            #expect(sheet.sentLabel.stringValue == "OpenRouter and the model’s maker see your folder names and each file’s first words.")
+            #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(shown(sheet) == [.server, .key, .ownModel, .automatic] && sheet.suggestButton.isEnabled)
 
             sheet.ownModelPopup.selectItem(at: 2)
@@ -188,7 +188,7 @@ extension UITests {
             #expect(sheet.creditValue.stringValue == "None yet")
             #expect(sheet.creditButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } == ["Add $5", "Add $10", "Add $20"])
             #expect(sheet.creditModelPopup.itemTitles == ["Most accurate (about 30¢ per 100 files)", "Cheaper (about 2¢ per 100 files)"])
-            #expect(sheet.sentLabel.stringValue == "OpenRouter and the model’s maker see your folder names and each file’s first words.")
+            #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(!sheet.suggestButton.isEnabled && sheet.statusLabel.stringValue.isEmpty)
 
             // The other way is one click away, and back.

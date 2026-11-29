@@ -236,7 +236,8 @@ final class FilingAskSheet: NSViewController {
         }
         switch through?.host()?.lowercased() {
         case "api.openai.com"?: return "OpenAI sees" + what
-        case "openrouter.ai"?: return "OpenRouter and the model’s maker see" + what
+        // A router hands the request on to a company that runs the model, which is not always the one that made it.
+        case "openrouter.ai"?: return "OpenRouter and whoever runs the model see" + what
         case let host?: return host + " sees" + what
         case nil: return "The server you name sees" + what
         }
