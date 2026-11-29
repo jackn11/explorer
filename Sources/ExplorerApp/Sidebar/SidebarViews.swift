@@ -24,10 +24,18 @@ final class SidebarOutlineView: NSOutlineView {
         onDragLeft?()
     }
 
+    /// The drag ended, here or somewhere else. The system's list has no method of its own for this (it is one of
+    /// a drag destination's optional calls, which a subclass can pass on all the same): passed on, it raised an
+    /// exception in the middle of the system's own end of the drag, and that step was never finished. The
+    /// system then took a drag to be in progress for as long as Explorer stayed open, and no window showed the
+    /// resize arrows at its edges. So it is passed on only where there is something to pass it on to.
     override func draggingEnded(_ sender: any NSDraggingInfo) {
-        super.draggingEnded(sender)
+        if Self.systemListEndsDrags { super.draggingEnded(sender) }
         onDragLeft?()
     }
+
+    /// Whether the system's list answers the end of a drag itself (on macOS 26 and 27 it does not).
+    static let systemListEndsDrags = NSOutlineView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:)))
 
     private var clickModifiers: NSEvent.ModifierFlags = []
     /// Whether AppKit sent the action for the press being handled.
