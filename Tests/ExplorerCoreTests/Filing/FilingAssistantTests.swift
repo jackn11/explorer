@@ -600,6 +600,62 @@ import Testing
         #expect(await store.pending().isEmpty)
     }
 
+    @Test func aSuggestionTurnedDownBeforeArrivesLeftWhereItIsAndASecondLookCanReplaceIt() async throws {
+        let home = try Home()
+        let kept = home.home.appendingPathComponent("Work/shop_signage")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("signage".utf8).write(to: kept.appendingPathComponent("Old sign.pdf"))
+        let survey = home.survey()
+        let item = home.home.appendingPathComponent("Downloads/empty.txt")
+        let store = ProposalStore()
+        // From an earlier run, unticked by the user and not filed: the file into a new "Shop Signage".
+        let earlier = await store.add([Proposal(by: "m", item: item, action: .move, to: home.home.appendingPathComponent("Work/Shop Signage"), reason: "")])
+        await store.mark(earlier.map(\.id), ticked: false)
+        // The first answer says the same again: it is kept, as it comes, with what stays where it is.
+        let first = Given()
+        _ = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")],
+                                                                     [Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")]]),
+                                      only: ["Downloads/empty.txt"], deliver: { [first, store] in first.add($0); await store.take($0) })
+        var waiting = await store.pending()
+        #expect(first.all.count == 1 && waiting.map(\.action) == [.leave])
+        #expect(waiting[0].declined == Proposal.Declined(action: .move, to: home.home.appendingPathComponent("Work/Shop Signage").standardized.path))
+
+        // Asked again, the second look takes the kept folder: something not turned down, offered as any other.
+        let second = Given()
+        let run = await FilingAssistant.run(survey: survey, model: StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")],
+                                                                           [Self.answer("Downloads/empty.txt", "move", "Work/shop_signage")]]),
+                                            only: ["Downloads/empty.txt"], deliver: { [second, store] in second.add($0); await store.take($0) })
+        waiting = await store.pending()
+        #expect(second.all.count == 2 && waiting.map(\.id) == run.proposals.map(\.id))
+        #expect(waiting.map(\.action) == [.move] && waiting[0].to == kept.standardized.path && waiting[0].declined == nil)
+    }
+
+    @Test func whatWasNeverSuggestedBeforeIsAskedAboutFirst() async throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let units = FilingAssistant.units(of: survey, only: nil, pieceSize: 3)
+        let plain = units.map { $0.folder ?? $0.asked[0].path }
+        func whole(_ paths: [String]) -> Set<String> { Set(paths.map { home.home.appendingPathComponent($0).standardized.path }) }
+        // Nothing suggested before: the order is the survey's.
+        #expect(FilingAssistant.newFirst(units, suggestedBefore: [], home: survey.home).map { $0.folder ?? $0.asked[0].path } == plain)
+
+        // Only the notes and the trip are new: they come first, the trip's two pieces together, and the rest after
+        // them in the order they had.
+        let fresh: Set<String> = ["Desktop/notes.txt", "Downloads/Lisbon trip"]
+        let before = whole(plain.filter { !fresh.contains($0) })
+        let ordered = FilingAssistant.newFirst(units, suggestedBefore: before, home: survey.home).map { $0.folder ?? $0.asked[0].path }
+        #expect(ordered == plain.filter(fresh.contains) + plain.filter { !fresh.contains($0) })
+        #expect(Array(ordered.prefix(3)) == ["Desktop/notes.txt", "Downloads/Lisbon trip", "Downloads/Lisbon trip"])
+
+        // In a run, the first request asks about the new files, and asks about them first.
+        let singles = plain.filter { path in units.contains { $0.folder == nil && $0.asked[0].path == path } }
+        let newFiles: Set<String> = [singles[singles.count - 1], singles[singles.count - 3]]
+        let run = await FilingAssistant.run(survey: survey, model: StandIn([]), only: Set(singles), batchSize: 3,
+                                            suggestedBefore: whole(singles.filter { !newFiles.contains($0) }))
+        #expect(run.calls[0].files == singles.filter(newFiles.contains) + [singles.first { !newFiles.contains($0) }!])
+    }
+
     @Test func aLooseFoldersAnswersAreGivenOnceEveryRequestAboutItIsAnswered() async throws {
         let home = try Home()
         try addTrip(to: home)

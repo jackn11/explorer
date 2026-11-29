@@ -139,7 +139,8 @@ public struct FilingDelivery: Sendable, Equatable {
 /// the model measured with requests that large; a loose folder goes with everything in it, each file and folder
 /// inside an item of its own, in pieces when it holds more than a request takes; a new folder proposed in one
 /// request is listed for the next, so that what belongs together ends up together; every file of a request is
-/// given to the word search that picks the kept folders shown.
+/// given to the word search that picks the kept folders shown. What was never suggested before is asked about
+/// first, so the suggestions the user has not seen come first.
 ///
 /// **Fewer, larger requests cost less**: the folders two files have in common are shown once, not once a request.
 /// With gpt-6.2-sol one request for 199 loose files gave the answers of five requests of 40 for 60 to 75% of the
@@ -218,6 +219,19 @@ public enum FilingAssistant {
         return units
     }
 
+    /// The units with what was never suggested before first, so that the first request asks about the items the
+    /// user has not seen yet, and asks about them first. `suggestedBefore`: whole paths of the loose files and
+    /// loose folders that had a proposal before this run. A loose folder goes by the folder itself, and its pieces
+    /// stay together; otherwise the order is kept.
+    static func newFirst(_ units: [Unit], suggestedBefore: Set<String>, home: URL) -> [Unit] {
+        guard !suggestedBefore.isEmpty else { return units }
+        func seen(_ unit: Unit) -> Bool {
+            let path = unit.folder ?? unit.asked[0].path
+            return suggestedBefore.contains(HomeSurvey.url(of: path, home: home).standardized.path)
+        }
+        return units.filter { !seen($0) } + units.filter(seen)
+    }
+
     /// Units gathered into requests of `batchSize` items; a folder's piece is never split.
     static func batches(of units: [Unit], batchSize: Int) -> [[Unit]] {
         var batches: [[Unit]] = [], pending: [Unit] = [], size = 0
@@ -238,6 +252,9 @@ public enum FilingAssistant {
     /// `batchSize`, `pieceSize`: items a request asks about at most, and items of one loose folder in a request at
     /// most; what suits the model when nil.
     ///
+    /// `suggestedBefore`: whole paths of the loose files and loose folders that had a proposal before this run;
+    /// everything else is asked about first (`newFirst`).
+    ///
     /// `deliver` is given what the run has for the user as it comes: after every request, and while a request is
     /// being answered where the model writes its answer from the start (no oftener than every `deliverEvery`
     /// seconds). Whoever passes it adds nothing afterwards: everything in the run's `proposals` was given. A loose
@@ -245,6 +262,7 @@ public enum FilingAssistant {
     /// it may still come after the folder's own.
     public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int? = nil,
                            pieceSize: Int? = nil, id: String = UUID().uuidString.lowercased(),
+                           suggestedBefore: Set<String> = [],
                            progress: @Sendable (FilingProgress) -> Void = { _ in },
                            deliverEvery: TimeInterval = 1,
                            deliver: (@Sendable (FilingDelivery) async -> Void)? = nil) async -> FilingRun {
@@ -253,7 +271,7 @@ public enum FilingAssistant {
         let existing = Set(survey.order.map { $0.lowercased() })
         let kept = Dictionary(survey.order.map { ($0.lowercased(), $0) }, uniquingKeysWith: { first, _ in first })
         let batchSize = batchSize ?? requestSize(for: model.name)
-        let units = units(of: survey, only: only, pieceSize: pieceSize ?? batchSize)
+        let units = newFirst(units(of: survey, only: only, pieceSize: pieceSize ?? batchSize), suggestedBefore: suggestedBefore, home: survey.home)
         let folderAnswers = units.contains { $0.folder != nil }
         // Read while it is written only where that shows anything, and where someone is shown it.
         let asItComes = deliver != nil && takesLargeRequests(model.name)

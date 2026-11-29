@@ -29,6 +29,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         static let noHistory = "No changes yet."
         static let nothingFound = "Nothing matches."
         static let declineNote = "Unticked suggestions are not made again."
+        static let turnedDown = "Unticked before"
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -128,6 +129,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     /// Reading the records and the work this page started; tests wait for them.
     private(set) var loading: Task<Void, Never>?
     private(set) var working: Task<Void, Never>?
+    /// Writing down ticks and unticks, one after the other; tests wait for it.
+    private(set) var marking: Task<Void, Never>?
     private var generation = 0
 
     /// How many changes History shows at most (newest first).
@@ -524,6 +527,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let asked = generation
         loading = Task { [weak self] in
             let waiting = await filing.proposals.pending()
+            // Unticked by the user before, on this page or one shown earlier: it stays unticked.
+            let unticked = await filing.proposals.untickedPending()
             let changes = Array(await filing.changes.all().suffix(Self.historyLimit).reversed())
             let trashFolders = filing.trashFolders
             let facts = await Task.detached { () -> (current: [String: Bool], existing: Set<String>, whereabouts: [String: Whereabouts], inside: [String: [String]?]) in
@@ -553,7 +558,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
                 self.seen.insert(proposal.id)
                 // A flagged suggestion (the Trash for something that is no copy, a new folder that looks like a kept
                 // one) is the user's to tick.
-                if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true { self.ticked.insert(proposal.id) }
+                if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true, !unticked.contains(proposal.id) {
+                    self.ticked.insert(proposal.id)
+                }
             }
             // What is selected in To Review stays selected, by what it is: suggestions arrive while a run is under
             // way, and each arrival lays the rows out again (a table filled again forgets its selection).
@@ -1060,6 +1067,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             if proposal.contents == true { why += why.isEmpty ? "Its contents join this folder" : " · its contents join this folder" }
             // What to look at first, in orange: the suggestion is carried out only if its own box is ticked.
             if let flag = proposal.flag { why = flag + (why.isEmpty ? "" : " · " + why) }
+            // Suggested again after the user unticked it: it stays, and says what was suggested.
+            if let declined = proposal.declined { why = Self.turnedDown(declined) + (why.isEmpty ? "" : " · " + why) }
             let cell = text(why, color: proposal.flag == nil ? .secondaryLabelColor : .systemOrange)
             cell.textField?.toolTip = why + " — suggested by " + proposal.by
             return cell
@@ -1094,6 +1103,12 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         default:
             return nil
         }
+    }
+
+    /// The start of the Why of a suggestion made again after the user unticked it: where it was to go.
+    static func turnedDown(_ declined: Proposal.Declined) -> String {
+        let place = declined.action == .trash ? "Trash" : (declined.name ?? declined.toURL?.lastPathComponent ?? "")
+        return place.isEmpty ? Wording.turnedDown : Wording.turnedDown + ": " + place
     }
 
     /// What a change was, in Finder's words; an undo or a redo says so.
@@ -1193,10 +1208,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         setTicked(open, !allOn)
     }
 
-    /// Ticks or unticks proposals and shows it.
+    /// Ticks or unticks proposals and shows it. What changed is written down at once: an untick holds when the
+    /// page is shown again, and a suggestion the user unticked is not offered again (`ProposalStore.add`).
     func setTicked(_ ids: [String], _ on: Bool) {
+        var changed: [String] = []
         for id in ids where isCurrent(id) && proposal(id)?.action != .leave {
-            if on { ticked.insert(id) } else { ticked.remove(id) }
+            if on ? ticked.insert(id).inserted : ticked.remove(id) != nil { changed.append(id) }
+        }
+        if !changed.isEmpty, let filing = services.filing {
+            marking = Task { [previous = marking] in
+                await previous?.value
+                await filing.proposals.mark(changed, ticked: on)
+            }
         }
         let selected = reviewTable.selectedRowIndexes
         reviewTable.reloadData()
