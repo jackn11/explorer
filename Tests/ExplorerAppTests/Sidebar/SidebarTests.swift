@@ -633,6 +633,91 @@ extension UITests {
             #expect(pointers.count == heights.count + 1 && pointers.last == NSCursor.arrow && !rig.sidebar.showsNoEntryPointer)
         }
 
+        /// A drag held still while the list scrolls under it (near its top or its foot the list scrolls by itself,
+        /// and a turn of the wheel under a drag does it too): a drop goes to what lies under the pointer now. The
+        /// system's outline view goes by the pointer's position in the window, which has not changed, and kept the
+        /// row from before the scroll as the place of the drop, still highlighted: let go there, the files went
+        /// into that row, wherever it had got to.
+        @Test func aDropAfterTheListScrolledUnderTheDragGoesToWhatIsUnderThePointer() async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try ScratchFolder()
+            let file = scratch.url.appendingPathComponent("notes.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            var pointers: [NSCursor] = []
+            world.services.dragPointer = { pointers.append($0) }
+            let rig = try makeRig(world: world)
+            rig.sidebar.drops.modifiers = { [] }
+            // A window too low for the whole list, so that the list scrolls.
+            rig.window.setContentSize(NSSize(width: 220, height: 240))
+            rig.window.layoutIfNeeded()
+            let outline = rig.outline
+            let scroll = try #require(outline.enclosingScrollView)
+            let clip = scroll.contentView
+            // The last three rows: two tags, which take the files, and "All Tags…", which takes nothing.
+            let red = try #require(rig.row("Red")), work = try #require(rig.row("Work")), all = try #require(rig.row("All Tags…"))
+            let pitch = outline.rect(ofRow: work).minY - outline.rect(ofRow: red).minY
+            #expect(pitch > 0 && outline.rect(ofRow: all).minY - outline.rect(ofRow: work).minY == pitch)
+            outline.scrollRowToVisible(all)
+            let foot = clip.bounds.origin
+            /// Scrolls the list to so many rows above its foot.
+            func scrollTo(rowsAboveTheFoot rows: CGFloat) {
+                clip.scroll(to: NSPoint(x: foot.x, y: foot.y - rows * pitch))
+                scroll.reflectScrolledClipView(clip)
+            }
+            /// A drag that comes in over the middle of Red's row, the list two rows above its foot (Red its last row
+            /// in view), and stays where it is in the window from then on.
+            func comeIn(_ sequence: Int) throws -> FakeDraggingInfo {
+                scrollTo(rowsAboveTheFoot: 2)
+                let drag = FakeDraggingInfo(files: [file], sequence: sequence)
+                let rect = outline.rect(ofRow: red)
+                try #require(outline.visibleRect.contains(NSPoint(x: rect.midX, y: rect.midY)))
+                drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+                #expect(outline.draggingEntered(drag) == .generic)
+                // (Told of the drag once more where it is, as the system tells a list over and over: from then
+                // on the system's outline view takes a drag that has not moved to be over the same place.)
+                #expect(outline.draggingUpdated(drag) == .generic)
+                return drag
+            }
+            func isTarget(_ row: Int) -> Bool { outline.rowView(atRow: row, makeIfNecessary: false)?.isTargetForDropOperation ?? false }
+
+            // The list scrolls one row on under the drag: Work is under the pointer, is the row shown as the
+            // place of the drop, and gets the files.
+            var drag = try comeIn(1)
+            #expect(isTarget(red))
+            scrollTo(rowsAboveTheFoot: 1)
+            #expect(outline.draggingUpdated(drag) == .generic)
+            #expect(isTarget(work) && !isTarget(red))
+            #expect(outline.performDragOperation(drag))
+            #expect(rig.spy.tagged.map(\.tag) == ["Work"])
+
+            // Two rows on: "All Tags…" is under the pointer, which takes nothing. No row is the place of a drop,
+            // and the pointer says so.
+            drag = try comeIn(2)
+            scrollTo(rowsAboveTheFoot: 0)
+            #expect(outline.draggingUpdated(drag) == [])
+            #expect(!isTarget(red) && !isTarget(work) && !isTarget(all))
+            #expect(pointers.last == NSCursor.operationNotAllowed && rig.sidebar.showsNoEntryPointer)
+            outline.draggingExited(drag)
+
+            // Let go right after a scroll, before the list was told of the drag again: what is under the pointer
+            // gets the files, and where that takes nothing they are not dropped.
+            drag = try comeIn(3)
+            scrollTo(rowsAboveTheFoot: 1)
+            #expect(outline.performDragOperation(drag))
+            #expect(rig.spy.tagged.map(\.tag) == ["Work", "Work"])
+            drag = try comeIn(4)
+            scrollTo(rowsAboveTheFoot: 0)
+            #expect(!outline.performDragOperation(drag))
+            #expect(rig.spy.tagged.count == 2 && !isTarget(red))
+
+            // Nothing scrolled: as before, the row the drag came in over.
+            drag = try comeIn(5)
+            #expect(outline.draggingUpdated(drag) == .generic && isTarget(red))
+            #expect(outline.performDragOperation(drag))
+            #expect(rig.spy.tagged.map(\.tag) == ["Work", "Work", "Red"])
+        }
+
         // MARK: Changing the favourites (Finder's own list; a stand-in here)
 
         /// Adding a favourite changes Finder's own sidebar, so the user is asked once. "Cancel" changes

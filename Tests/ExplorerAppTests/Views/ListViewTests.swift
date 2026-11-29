@@ -69,6 +69,51 @@ extension UITests {
             #expect(outline.springLoadingUpdated(drag) == [])
         }
 
+        /// The list scrolls under a drag held still (near its top or its foot it scrolls by itself): the folder
+        /// shown as the place of the drop is the one under the pointer now. The system's outline view kept the
+        /// folder from before the scroll, and the files let go there went into it (`DropFollowingOutlineView`).
+        @Test func theFolderADropGoesIntoFollowsTheListAsItScrollsUnderTheDrag() async throws {
+            defer { HiddenWindows.closeAll() }
+            // Folders that are on the disk, since what takes a drop is read from the disk; a window too low for
+            // the five of them, so that the list scrolls.
+            let scratch = try ScratchFolder()
+            let shown = scratch.url.appendingPathComponent("Shown", isDirectory: true)
+            let names = ["Alpha", "Beta", "Delta", "Gamma", "Omega"]
+            for name in names { try FileManager.default.createDirectory(at: shown.appendingPathComponent(name), withIntermediateDirectories: true) }
+            let file = scratch.url.appendingPathComponent("x.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            world.places.roots = [Fixtures.folder(shown.path)]
+            world.sources.folders[Fixtures.folder(shown.path)] = names.enumerated().map { number, name in
+                .fixture(shown.appendingPathComponent(name).path, isDirectory: true, file: UInt64(number + 1))
+            }
+            let rig = try ViewRigs.list(world, size: NSSize(width: 900, height: 100))
+            await show(rig, shown.path)
+            rig.content.drops.modifiers = { [] }
+            let outline = rig.content.outline
+            let scroll = try #require(outline.enclosingScrollView)
+            let clip = scroll.contentView
+            let alpha = outline.row(forItem: try #require(node(rig, named: "Alpha")))
+            let beta = outline.row(forItem: try #require(node(rig, named: "Beta")))
+            let pitch = outline.rect(ofRow: beta).minY - outline.rect(ofRow: alpha).minY
+            let top = clip.bounds.origin
+            func isTarget(_ row: Int) -> Bool { outline.rowView(atRow: row, makeIfNecessary: false)?.isTargetForDropOperation ?? false }
+            // Held over Alpha, and told of it twice, as the system tells a list over and over.
+            let drag = FakeDraggingInfo(files: [file], sequence: 41)
+            let rect = outline.rect(ofRow: alpha)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.minX + 40, y: rect.midY), to: nil)
+            let over = outline.draggingEntered(drag)
+            try #require(!over.isEmpty && outline.draggingUpdated(drag) == over && isTarget(alpha))
+            // One row on: Beta is under the pointer.
+            clip.scroll(to: NSPoint(x: top.x, y: top.y + pitch))
+            scroll.reflectScrolledClipView(clip)
+            try #require(clip.bounds.origin.y == top.y + pitch)
+            #expect(outline.draggingUpdated(drag) == over)
+            #expect(isTarget(beta) && !isTarget(alpha))
+            outline.draggingExited(drag)
+            #expect(!isTarget(beta) && !isTarget(alpha))
+        }
+
         // MARK: Columns
 
         @Test func theColumnsAreFindersWithFourShownAtFirst() async throws {

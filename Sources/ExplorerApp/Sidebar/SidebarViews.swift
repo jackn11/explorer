@@ -2,7 +2,7 @@ import AppKit
 
 /// The sidebar's outline view. It never takes the keyboard (a click in Finder's sidebar leaves the keyboard
 /// with the files), and it reports each click on a row with the modifier keys that were held.
-final class SidebarOutlineView: NSOutlineView {
+final class SidebarOutlineView: DropFollowingOutlineView {
     /// Places spring open under a drag (`SpringLoading.swift`).
     let spring = SpringLoader()
     /// Called for a click on a row: the row, and the modifier keys held when the mouse went down.
