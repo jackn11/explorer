@@ -1261,6 +1261,22 @@ import Foundation
         public var run: String = ""
     }
 
+    /// The items a filing is about to move out of iCloud whose contents are not on this Mac: those that go to a
+    /// place outside iCloud. The Trash is no such place (an item in iCloud goes to iCloud's own), and within iCloud
+    /// nothing has to be downloaded for a move.
+    nonisolated static func leavingCloud(_ placements: [Placement], isAway: (URL) -> Bool = CloudItems.isAway,
+                                         isInCloud: (URL) -> Bool = CloudItems.isInCloud) -> [URL] {
+        placements.compactMap { placement in
+            let place: URL
+            switch placement.kind {
+            case .move(let into, _): place = into
+            case .join(let folder): place = folder
+            case .trash, .trashIfEmpty: return nil
+            }
+            return isAway(placement.item) && !isInCloud(place) ? placement.item : nil
+        }
+    }
+
     /// Files items as one step on the undo list ("File 12 Items"): each into its folder, making the folders
     /// that are not there yet, or to the Trash. Nothing is replaced: a name that is taken in the folder gets
     /// the next free one ("report 2.pdf"). An item that is no longer there, or is not the one expected, is
@@ -1278,6 +1294,9 @@ import Foundation
         }
         let done: Done = await workNoThrow {
             var done = Done()
+            // What is about to leave iCloud and is not on this Mac is sent for together, before anything moves
+            // (`CloudItems`: moved as they were, each was downloaded in its turn).
+            CloudItems.sendFor(Self.leavingCloud(placements))
             for (index, placement) in placements.enumerated() {
                 let url = placement.item
                 let name = FileNames.shown(url.lastPathComponent)

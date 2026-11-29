@@ -50,6 +50,41 @@ import Testing
         FileManager.default.fileExists(atPath: folder.appendingPathComponent(relative).path)
     }
 
+    /// What a filing sends for before it moves anything: the items in iCloud whose contents are not on this Mac
+    /// and that are about to leave iCloud. Not what stays in iCloud (a move within it downloads nothing), not what
+    /// goes to the Trash (iCloud has its own), not what is on this Mac already. (Moved as they were, each was
+    /// downloaded in its turn, most of a second for the smallest: a handful of them was a filing of many seconds.)
+    /// Nothing in a scratch folder is in iCloud, so here the answers are given.
+    @Test func whatIsAboutToLeaveICloudAndIsNotOnThisMacIsSentForFirst() throws {
+        defer { cleanUp() }
+        let cloud = folder.appendingPathComponent("Cloud", isDirectory: true)
+        let documents = folder.appendingPathComponent("Documents", isDirectory: true)
+        func inCloud(_ url: URL) -> Bool { url.path.hasPrefix(cloud.path + "/") || url.path == cloud.path }
+        let away: Set<String> = ["letter.pdf", "scan.pdf", "old copy.pdf", "Trip"]
+        func isAway(_ url: URL) -> Bool { inCloud(url) && away.contains(url.lastPathComponent) }
+        let placements: [FileOperations.Placement] = [
+            // Out of iCloud, not on this Mac: sent for.
+            .init(item: cloud.appendingPathComponent("letter.pdf"), kind: .move(into: documents.appendingPathComponent("Letters"), name: nil)),
+            // On this Mac already.
+            .init(item: cloud.appendingPathComponent("notes.txt"), kind: .move(into: documents, name: nil)),
+            // Stays in iCloud.
+            .init(item: cloud.appendingPathComponent("scan.pdf"), kind: .move(into: cloud.appendingPathComponent("Scans"), name: nil)),
+            // To the Trash.
+            .init(item: cloud.appendingPathComponent("old copy.pdf"), kind: .trash),
+            // Not in iCloud at all.
+            .init(item: folder.appendingPathComponent("Downloads/bill.pdf"), kind: .move(into: cloud.appendingPathComponent("Bills"), name: nil)),
+            // A folder not on this Mac that joins a place outside iCloud.
+            .init(item: cloud.appendingPathComponent("Trip"), kind: .join(folder: documents.appendingPathComponent("Trip"))),
+        ]
+        let sentFor = FileOperations.leavingCloud(placements, isAway: isAway, isInCloud: inCloud)
+        #expect(sentFor.map(\.lastPathComponent) == ["letter.pdf", "Trip"])
+        // What the app asks of the system: nothing in a scratch folder is in iCloud, and nothing is sent for.
+        let here = try file("Downloads/bill.pdf")
+        #expect(!CloudItems.isAway(here) && !CloudItems.isInCloud(here.deletingLastPathComponent()))
+        #expect(!CloudItems.isInCloud(folder.appendingPathComponent("Not/There/Yet", isDirectory: true)))
+        #expect(FileOperations.leavingCloud([.init(item: here, kind: .move(into: documents, name: nil))]).isEmpty)
+    }
+
     @Test func itemsAreFiledIntoFoldersOldAndNewAsOneStepThatUndoTakesBack() async throws {
         defer { cleanUp() }
         let (operations, told) = makeOperations()
