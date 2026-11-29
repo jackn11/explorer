@@ -1,0 +1,246 @@
+import ExplorerCore
+import ExplorerSystem
+import Foundation
+import Testing
+@testable import ExplorerApp
+
+/// Suggest Places without pressing it, and files dropped on the Filing page: a scratch home, a stand-in model,
+/// records in memory.
+@Suite struct FilingAutopilotTests {
+    /// Answers "leave" for every loose file in each request, and keeps the requests; can be made to fail.
+    nonisolated final class Model: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        var asked: [String] = []
+        var fails = false
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            asked.append(request)
+            if fails { throw OpenAIFiling.Failure.refused(status: 401, detail: "Incorrect API key") }
+            let files = Self.files(in: request).map { ["file": $0, "action": "leave", "to": "", "reason": "unclear"] }
+            return FilingReply(text: String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self), model: name)
+        }
+
+        /// The loose files a request names.
+        static func files(in request: String) -> [String] {
+            guard let range = request.range(of: "LOOSE FILES\n") else { return [] }
+            return request[range.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init)
+        }
+    }
+
+    final class Home {
+        let url: URL
+        let start = Date(timeIntervalSince1970: 1_800_000_000)
+        init() throws {
+            url = FileManager.default.temporaryDirectory.appendingPathComponent("filing-autopilot-\(UUID().uuidString)", isDirectory: true)
+            for folder in ["Downloads", "Desktop", "Documents/Bills", "Documents/Misc"] {
+                try FileManager.default.createDirectory(at: url.appendingPathComponent(folder), withIntermediateDirectories: true)
+            }
+            try make("Documents/Bills/Gas.pdf", "gas bill", age: 900)
+            try make("Downloads/Water.pdf", "water bill", age: 600)
+            try make("Desktop/notes.txt", "notes", age: 600)
+            try make("Downloads/new.pdf", "just arrived", age: 30)
+            try make("Downloads/film.mov.crdownload", "half", age: 600)
+            try FileManager.default.createDirectory(at: url.appendingPathComponent("Downloads/Trip photos"), withIntermediateDirectories: true)
+            try make("Downloads/Trip photos/IMG_1.jpg", "photo", age: 900)
+            try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(-900)],
+                                                  ofItemAtPath: url.appendingPathComponent("Downloads/Trip photos").path)
+        }
+        deinit { try? FileManager.default.removeItem(at: url) }
+
+        @discardableResult
+        func make(_ path: String, _ text: String, age: Double) throws -> URL {
+            let file = url.appendingPathComponent(path)
+            try Data(text.utf8).write(to: file)
+            try FileManager.default.setAttributes([.modificationDate: start.addingTimeInterval(-age)], ofItemAtPath: file.path)
+            return file
+        }
+    }
+
+    private func setUp(_ home: Home, key: String? = "sk-test", automatic: Bool = true, limit: Double = 0, askedFile: URL? = nil,
+                       model: Model = Model()) -> (FilingAutopilot, Model, FilingRecords) {
+        var records = FilingRecords.inMemory()
+        records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: .inMemory(key: key, automatic: automatic),
+                                      model: { _ in model })
+        records.asking!.money = .inMemory(limit: limit)
+        return (FilingAutopilot(filing: records, asking: records.asking!, askedFile: askedFile), model, records)
+    }
+
+    private let minute: TimeInterval = 60
+
+    @Test func newItemsAreGatheredThenAskedAboutOnce() async throws {
+        let home = try Home()
+        let (autopilot, model, records) = setUp(home)
+        // The first looks only notice what is there: nothing is asked while new things may still be coming.
+        #expect(await autopilot.check(now: home.start) == nil)
+        #expect(await autopilot.check(now: home.start + 5 * minute) == nil)
+        #expect(model.asked.isEmpty)
+        // Ten quiet minutes on, everything settled is asked about in one request: the files, and the folder with
+        // what is in it. The download still arriving is not.
+        let run = try #require(await autopilot.check(now: home.start + 10 * minute))
+        #expect(model.asked.count == 1 && run.automatic == true)
+        #expect(Model.files(in: model.asked[0]) == ["Downloads/new.pdf", "Desktop/notes.txt", "Downloads/Water.pdf",
+                                                    "Downloads/Trip photos/", "Downloads/Trip photos/IMG_1.jpg"])
+        #expect(run.proposals.count == 4)
+        #expect(await records.proposals.pending().count == 4)
+        // Nothing new: nothing is asked.
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
+        #expect(model.asked.count == 1)
+        // A file that arrives later is noticed, waits out its ten minutes, and is asked about alone.
+        try home.make("Downloads/late.pdf", "arrived later", age: -12 * minute)
+        #expect(await autopilot.check(now: home.start + 13 * minute) == nil)
+        #expect(await autopilot.check(now: home.start + 16 * minute) == nil)
+        _ = await autopilot.check(now: home.start + 23.5 * minute)
+        #expect(model.asked.count == 2)
+        #expect(Model.files(in: model.asked[1]) == ["Downloads/late.pdf"])
+        // A file changed since it was asked about is new again.
+        try home.make("Downloads/Water.pdf", "water bill, corrected", age: -30 * minute)
+        #expect(await autopilot.check(now: home.start + 33 * minute) == nil)
+        _ = await autopilot.check(now: home.start + 44 * minute)
+        #expect(model.asked.count == 3)
+        #expect(Model.files(in: model.asked[2]) == ["Downloads/Water.pdf"])
+    }
+
+    @Test func aSteadyTrickleIsAskedAboutAfterHalfAnHour() async throws {
+        let home = try Home()
+        let (autopilot, model, _) = setUp(home)
+        // Something new every eight minutes: never ten quiet ones.
+        for step in 0..<4 {
+            try home.make("Downloads/trickle \(step).pdf", "one of a trickle", age: -Double(step) * 8 * minute)
+            #expect(await autopilot.check(now: home.start + (Double(step) * 8 + 1) * minute) == nil)
+        }
+        #expect(model.asked.isEmpty)
+        // Half an hour after the first was noticed, what is settled is asked about all the same.
+        _ = await autopilot.check(now: home.start + 31 * minute)
+        #expect(model.asked.count == 1)
+        #expect(Model.files(in: model.asked[0]).filter { $0.contains("trickle") }.count == 4)
+    }
+
+    @Test func nothingIsSentWithoutAKeyOrWithTheBoxUnticked() async throws {
+        let home = try Home()
+        let (noKey, model, _) = setUp(home, key: nil)
+        let (unticked, other, _) = setUp(home, automatic: false)
+        for minutes in [0.0, 10, 40] {
+            #expect(await noKey.check(now: home.start + minutes * minute) == nil)
+            #expect(await unticked.check(now: home.start + minutes * minute) == nil)
+        }
+        #expect(model.asked.isEmpty && other.asked.isEmpty)
+    }
+
+    @Test func aFailurePausesTheAskingForHalfAnHour() async throws {
+        let home = try Home()
+        let (autopilot, model, _) = setUp(home)
+        model.fails = true
+        #expect(await autopilot.check(now: home.start) == nil)
+        let run = try #require(await autopilot.check(now: home.start + 10 * minute))
+        #expect(run.failedCalls == 1)
+        #expect(autopilot.lastFailure?.contains("401") == true)
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
+        #expect(model.asked.count == 1)
+        // After the pause, what the failed request asked about is asked about again.
+        model.fails = false
+        _ = await autopilot.check(now: home.start + 41 * minute)
+        #expect(model.asked.count == 2)
+        #expect(autopilot.lastFailure == nil)
+    }
+
+    @Test func aRunOnThePageAndOneInTheBackgroundNeverAskAtOnce() async throws {
+        let home = try Home()
+        let (autopilot, model, records) = setUp(home)
+        #expect(await autopilot.check(now: home.start) == nil)
+        #expect(records.asking!.gate.take())
+        #expect(await autopilot.check(now: home.start + 10 * minute) == nil)
+        records.asking!.gate.release()
+        #expect(await autopilot.check(now: home.start + 11 * minute) != nil)
+        #expect(model.asked.count == 1)
+    }
+
+    @Test func whatWasAskedAboutIsRememberedAcrossRestarts() async throws {
+        let home = try Home()
+        let file = home.url.appendingPathComponent("Library/Filing Asked.json")
+        let model = Model()
+        let (first, _, _) = setUp(home, askedFile: file, model: model)
+        _ = await first.check(now: home.start)
+        _ = await first.check(now: home.start + 10 * minute)
+        #expect(model.asked.count == 1 && FileManager.default.fileExists(atPath: file.path))
+        // Explorer starts again (new records in this test, so only the file remembers): nothing is asked twice.
+        let (second, _, _) = setUp(home, askedFile: file, model: model)
+        #expect(second.asked.count == 4)
+        _ = await second.check(now: home.start + 12 * minute)
+        _ = await second.check(now: home.start + 30 * minute)
+        #expect(model.asked.count == 1)
+        // Without the file it would be.
+        let (forgetful, _, _) = setUp(home, model: model)
+        _ = await forgetful.check(now: home.start + 12 * minute)
+        _ = await forgetful.check(now: home.start + 30 * minute)
+        #expect(model.asked.count == 2)
+    }
+
+    @Test func theMonthsLimitStopsWhatExplorerAsksByItself() async throws {
+        let home = try Home()
+        // The stand-in has no listed price: a request counts as the usual 7 cents. The limit takes one request.
+        let (autopilot, model, records) = setUp(home, limit: 0.07)
+        let money = records.asking!.money
+        _ = await autopilot.check(now: home.start)
+        _ = await autopilot.check(now: home.start + 10 * minute)
+        #expect(model.asked.count == 1)
+        #expect(abs(money.spent(inMonthOf: home.start + 10 * minute, automaticOnly: true) - 0.07) < 0.0001 && money.note == nil)
+        // The limit is reached: the next new file is noticed and not asked about, and the page is told why.
+        try home.make("Downloads/late.pdf", "arrived later", age: -12 * minute)
+        _ = await autopilot.check(now: home.start + 13 * minute)
+        #expect(await autopilot.check(now: home.start + 24 * minute) == nil)
+        #expect(model.asked.count == 1)
+        #expect(money.note == "Automatic suggestions are paused: this month’s limit of $0.07 is reached.")
+        // A higher limit lets it go on.
+        money.limit = 1
+        _ = await autopilot.check(now: home.start + 25 * minute)
+        #expect(model.asked.count == 2 && money.note == nil)
+    }
+
+    @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
+        let home = try Home()
+        // 600 files in one folder: 16 requests at 7 cents, more than the dollar Explorer spends on one run by itself.
+        let big = home.url.appendingPathComponent("Downloads/Camera roll")
+        try FileManager.default.createDirectory(at: big, withIntermediateDirectories: true)
+        for number in 0..<600 { try home.make("Downloads/Camera roll/IMG_\(number).jpg", "p", age: 900) }
+        try FileManager.default.setAttributes([.modificationDate: home.start.addingTimeInterval(-900)], ofItemAtPath: big.path)
+        let (autopilot, model, records) = setUp(home)
+        _ = await autopilot.check(now: home.start)
+        let run = try #require(await autopilot.check(now: home.start + 10 * minute))
+        // Everything else was asked about; the large folder waits, and the page says so.
+        #expect(model.asked.count == 1 && !model.asked[0].contains("Camera roll") && model.asked[0].contains("Downloads/Water.pdf"))
+        #expect(run.proposals.count == 4)
+        #expect(records.asking!.money.note == "A new folder is waiting: looking at it costs about $1.12, more than Explorer spends by itself. Suggest Places asks about it.")
+        // It is not counted again every minute, and never asked about by itself.
+        #expect(await autopilot.check(now: home.start + 11 * minute) == nil)
+        #expect(await autopilot.check(now: home.start + 45 * minute) == nil)
+        #expect(model.asked.count == 1)
+    }
+
+    @Test func aFileDroppedOnThePageIsAskedAboutWhereverItIs() async throws {
+        let home = try Home()
+        let (_, model, records) = setUp(home, automatic: false)
+        let dropped = try home.make("Documents/Misc/Electricity.pdf", "electricity bill", age: 5)
+        let world = TestWorld()
+        world.services.useFiling(records)
+        let page = FilingViewController(services: world.services)
+        page.loadViewIfNeeded()
+        page.suggest(for: [dropped])
+        await page.suggesting?.value
+        #expect(model.asked.count == 1)
+        #expect(Model.files(in: model.asked[0]) == ["Documents/Misc/Electricity.pdf"])
+        #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["Electricity.pdf"])
+        #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file; 1 best left where it is."))
+        // What a run the user started cost is written down too, apart from what Explorer spends by itself.
+        #expect(abs(records.asking!.money.spent() - 0.07) < 0.0001 && records.asking!.money.spent(automaticOnly: true) == 0)
+
+        // A folder is asked about with everything in it.
+        page.suggest(for: [home.url.appendingPathComponent("Documents/Misc")])
+        await page.suggesting?.value
+        #expect(model.asked.count == 2)
+        #expect(model.asked[1].contains(FilingPrompt.formatFolders))
+        #expect(Model.files(in: model.asked[1]) == ["Documents/Misc/", "Documents/Misc/Electricity.pdf"])
+        #expect(model.asked[1].contains("; a folder holding 1 file\nDocuments/Misc/Electricity.pdf\n"))
+        #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 item; 1 best left where it is."))
+    }
+}

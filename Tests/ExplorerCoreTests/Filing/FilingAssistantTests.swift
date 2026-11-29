@@ -1,0 +1,377 @@
+import Foundation
+import Testing
+@testable import ExplorerCore
+
+/// The filing assistant on a made-up home in a scratch folder, with a stand-in model: what it is shown, and
+/// what of its answers becomes proposals.
+@Suite struct FilingAssistantTests {
+    /// A small home: two clients' folders, a bills folder, and loose files in Downloads and on the Desktop.
+    final class Home {
+        let root: URL
+        let home: URL
+        init() throws {
+            root = FileManager.default.temporaryDirectory.appendingPathComponent("filing-assistant-\(UUID().uuidString)", isDirectory: true)
+            home = root.appendingPathComponent("alex", isDirectory: true)
+            let day = Date(timeIntervalSince1970: 1_790_000_000)
+            func make(_ path: String, _ text: String?, data: Data? = nil, age: Double = 0) throws {
+                let url = home.appendingPathComponent(path)
+                try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+                try (data ?? Data((text ?? "").utf8)).write(to: url)
+                try FileManager.default.setAttributes([.modificationDate: day.addingTimeInterval(age)], ofItemAtPath: url.path)
+            }
+            try make("Clients/Birch Dental/Invoices/Invoice 101 Birch Dental.pdf", "Invoice 101 for Birch Dental, logo work", age: -300)
+            try make("Clients/Birch Dental/Invoices/Invoice 102 Birch Dental.pdf", "Invoice 102 for Birch Dental, signage", age: -200)
+            try make("Clients/Willow Press/Projects/mural/brief.pdf", "Willow Press mural brief", age: -100)
+            try make("Home/Bills/Water bill 2026-09.pdf", "Water bill for September", age: -50)
+            try make("Library/Caches/thing.txt", "not filing")
+            try make(".hidden/secret.txt", "hidden")
+            try make("Downloads/Invoice 103 Birch Dental.pdf", "Invoice 103 for Birch Dental, brochure")
+            try make("Downloads/Water bill 2026-10.pdf", "Water bill for October")
+            try make("Downloads/Water bill 2026-09 (1).pdf", "Water bill for September")
+            try make("Downloads/empty.txt", "")
+            try make("Downloads/scan0042.pdf", nil, data: Data([0, 1, 2, 3]))
+            try make("Desktop/notes.txt", "  some\n\n  jottings  ")
+            try make("Downloads/Subfolder/inside.txt", "a folder among the loose files")
+        }
+        deinit { try? FileManager.default.removeItem(at: root) }
+
+        func survey() -> HomeSurvey { HomeSurvey.make(home: home, reading: .bytes) }
+    }
+
+    /// A model that answers from a list, one reply per request, and keeps what it was asked.
+    final class StandIn: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+        var replies: [[[String: String]]]
+        var asked: [String] = []
+        let pause: Duration
+        init(_ replies: [[[String: String]]], pause: Duration = .zero) {
+            self.replies = replies
+            self.pause = pause
+        }
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            asked.append(request)
+            if pause > .zero { try await Task.sleep(for: pause) }
+            let files = replies.isEmpty ? [] : replies.removeFirst()
+            let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+            return FilingReply(text: text, model: name, inputTokens: 1_000_000, cachedTokens: 0, outputTokens: 100_000)
+        }
+    }
+
+    static func answer(_ file: String, _ action: String, _ to: String = "", _ reason: String = "why") -> [String: String] {
+        ["file": file, "action": action, "to": to, "reason": reason]
+    }
+
+    @Test func wordsAreTheLabsWords() {
+        #expect(FolderShortlist.words("Invoice 18946 Fallow-Outfitters.pdf, the NEW one") == ["invoice", "18946", "fallow", "outfitters", "one"])
+        #expect(FolderShortlist.words("Ünïcode café ab") == ["code", "caf"])
+    }
+
+    @Test func theSurveyReadsKeptFoldersAndLooseFilesOnly() throws {
+        let home = try Home()
+        let survey = home.survey()
+        #expect(survey.order == ["Clients", "Clients/Birch Dental", "Clients/Birch Dental/Invoices", "Clients/Willow Press",
+                                 "Clients/Willow Press/Projects", "Clients/Willow Press/Projects/mural", "Home", "Home/Bills"])
+        // The single files: Desktop before Downloads, then in order of name without regard to case.
+        #expect(survey.loose.map(\.path) == ["Downloads/empty.txt", "Downloads/Invoice 103 Birch Dental.pdf", "Desktop/notes.txt",
+                                            "Downloads/scan0042.pdf", "Downloads/Water bill 2026-09 (1).pdf", "Downloads/Water bill 2026-10.pdf"])
+        // The folder in Downloads is loose too, with what is in it.
+        #expect(survey.looseFolders.map(\.top.path) == ["Downloads/Subfolder"])
+        #expect(survey.looseFolders[0].items.map(\.path) == ["Downloads/Subfolder/inside.txt"])
+        #expect(survey.looseFolders[0].top.files == 1 && survey.looseFolders[0].items[0].inside == "Downloads/Subfolder")
+        let byName = Dictionary(uniqueKeysWithValues: survey.loose.map { ($0.name, $0) })
+        #expect(byName["Water bill 2026-09 (1).pdf"]?.identicalTo == "Home/Bills/Water bill 2026-09.pdf")
+        #expect(byName["Water bill 2026-10.pdf"]?.identicalTo == nil)
+        #expect(byName["scan0042.pdf"]?.unreadable == true)
+        #expect(byName["empty.txt"]?.unreadable == false)
+        #expect(byName["notes.txt"]?.text == "some jottings")
+    }
+
+    @Test func thePromptIsTheLabsPrompt() throws {
+        let home = try Home()
+        let survey = home.survey()
+        let text = FilingPrompt.text(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey), proposed: ["Clients/Oak Cafe"])
+        #expect(text.hasPrefix(FilingPrompt.bare + "\n\n" + FilingPrompt.rules + "\n\n" + FilingPrompt.format + "\n\nTHE TOP OF THE HOME FOLDER"))
+        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 5)
+        #expect(text.contains("\nClients/  (no files of its own, 2 folders in it)\n"))
+        #expect(text.contains("\nHome/Bills/  (1 file, newest: Water bill 2026-09.pdf)\n"))
+        #expect(text.contains("\nClients/Birch Dental/Invoices/  (2 files)\n    Invoice 102 Birch Dental.pdf\n    Invoice 101 Birch Dental.pdf\n"))
+        #expect(text.contains("\nNEW FOLDERS ALREADY PROPOSED FOR EARLIER FILES (use one of these when a file belongs in it)\nClients/Oak Cafe\n\nLOOSE FILES\n"))
+        #expect(text.contains("\nDownloads/Water bill 2026-09 (1).pdf\n    changed "))
+        #expect(text.contains("\n    identical to the filed file Home/Bills/Water bill 2026-09.pdf\n"))
+        #expect(text.contains("; empty file\n"))
+        #expect(text.contains("; nothing in it could be read (a scan or a picture)\n"))
+        #expect(text.hasSuffix("    says: Water bill for October"))
+        #expect(!text.contains("Library") && !text.contains("hidden") && !text.contains("Subfolder"))
+    }
+
+    @Test func answersBecomeProposalsAfterTheProgramsOwnChecks() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let model = StandIn([
+            [Self.answer("Downloads/empty.txt", "trash", "", "empty"),
+             Self.answer("Downloads/Invoice 103 Birch Dental.pdf", "move", "clients/birch dental/invoices/", "invoice"),
+             Self.answer("Downloads/notes.txt", "move", "Clients/Oak Cafe/Notes", "a new client")],
+            [Self.answer("Downloads/scan0042.pdf", "move", "Downloads/Scans", "scans"),
+             Self.answer("Downloads/Water bill 2026-09 (1).pdf", "trash", "", "a copy"),
+             Self.answer("Downloads/Water bill 2026-10.pdf", "move", "../Bills", "bill"),
+             Self.answer("Downloads/nothing.pdf", "leave", "", "?")],
+        ])
+        let run = await FilingAssistant.run(survey: survey, model: model, batchSize: 3)
+        // Two requests for the six files, one for the folder; it got no answer, so it is asked about once more.
+        #expect(model.asked.count == 4)
+        #expect(run.secondLook == 1 && model.asked[3].contains("\nDownloads/Subfolder/\n") && !model.asked[3].contains("empty.txt"))
+        // The new folder of the first batch is listed for the second.
+        #expect(!model.asked[0].contains("NEW FOLDERS ALREADY PROPOSED"))
+        #expect(model.asked[1].contains("NEW FOLDERS ALREADY PROPOSED FOR EARLIER FILES (use one of these when a file belongs in it)\nClients/Oak Cafe/Notes\n"))
+        let byName = Dictionary(uniqueKeysWithValues: run.proposals.map { ($0.itemURL.lastPathComponent, $0) })
+        // The Trash for a file that is no copy is shown flagged, for the user to tick; a kept folder written in
+        // another case is that folder.
+        #expect(byName["empty.txt"]?.action == .trash && byName["empty.txt"]?.flag == "Not a copy of anything you keep")
+        #expect(byName["Water bill 2026-09 (1).pdf"]?.flag == nil)
+        #expect(byName["Invoice 103 Birch Dental.pdf"]?.to == home.home.appendingPathComponent("Clients/Birch Dental/Invoices").standardized.path)
+        // Desktop/notes.txt was answered as Downloads/notes.txt: the only loose file of that name.
+        #expect(byName["notes.txt"]?.to == home.home.appendingPathComponent("Clients/Oak Cafe/Notes").standardized.path)
+        #expect(byName["Water bill 2026-09 (1).pdf"]?.action == .trash)
+        #expect(byName["scan0042.pdf"] == nil && byName["Water bill 2026-10.pdf"] == nil)
+        #expect(run.proposals.allSatisfy { $0.by == "stand-in" && $0.batch == run.id })
+        #expect(Set(run.setAside.map(\.why)) == ["Not a folder files can be filed in", "Nothing asked about has that name"])
+        #expect(run.setAside.count == 3)
+        #expect(run.looseFiles == 7 && run.insideItems == 1 && run.unanswered == [])
+        // Four requests of a million tokens in and 100,000 out, at $2 and $10 a million.
+        #expect(abs((run.cost ?? 0) - 12.0) < 0.0001)
+        #expect(!run.stopped && run.failedCalls == 0)
+    }
+
+    @Test func droppedFilesAreLooseWhereverTheyAre() throws {
+        let home = try Home()
+        let outside = home.root.appendingPathComponent("Elsewhere/Invoice 104 Birch Dental.pdf")
+        try FileManager.default.createDirectory(at: outside.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("Invoice 104 for Birch Dental".utf8).write(to: outside)
+        let kept = home.home.appendingPathComponent("Home/Bills/Water bill 2026-09.pdf")
+        let survey = HomeSurvey.make(home: home.home, extra: [kept, outside, home.home.appendingPathComponent("Home")], reading: .bytes)
+        let byPath = Dictionary(uniqueKeysWithValues: survey.loose.map { ($0.path, $0) })
+        // Inside the home: its path from the home, and not a copy of itself (its twin in Downloads still is one).
+        #expect(byPath["Home/Bills/Water bill 2026-09.pdf"]?.identicalTo == nil)
+        #expect(byPath["Downloads/Water bill 2026-09 (1).pdf"]?.identicalTo == "Home/Bills/Water bill 2026-09.pdf")
+        // Outside it: its whole path.
+        #expect(byPath[outside.standardized.path]?.text == "Invoice 104 for Birch Dental")
+        #expect(survey.loose.count == 8)
+        #expect(survey.url(of: byPath[outside.standardized.path]!) == outside.standardized)
+        // A dropped folder is loose with what is in it, and no copy of itself.
+        let dropped = try #require(survey.looseFolders.first { $0.top.path == "Home" })
+        #expect(dropped.top.files == 1 && dropped.top.identicalTo == nil)
+        #expect(dropped.items.map(\.path) == ["Home/Bills", "Home/Bills/Water bill 2026-09.pdf"])
+        #expect(dropped.items[1].identicalTo == nil)
+    }
+
+    /// A trip's folder in Downloads: two files, a folder with a file in it, a hidden file.
+    private func addTrip(to home: Home) throws {
+        let trip = home.home.appendingPathComponent("Downloads/Lisbon trip")
+        try FileManager.default.createDirectory(at: trip.appendingPathComponent("Day 2"), withIntermediateDirectories: true)
+        for (name, text) in [("Hotel booking.pdf", "Hotel booking, Lisbon"), ("Map.pdf", "Map of Lisbon"), ("Day 2/Tram.jpg", "Picture: a tram"),
+                             (".hidden", "x")] {
+            try Data(text.utf8).write(to: trip.appendingPathComponent(name))
+        }
+    }
+
+    @Test func aLooseFolderIsListedWithEverythingInIt() throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let folder = try #require(survey.looseFolders.first { $0.top.path == "Downloads/Lisbon trip" })
+        // Its files in order of name, then each folder in it with what that holds; hidden files are not shown.
+        #expect(folder.items.map(\.path) == ["Downloads/Lisbon trip/Hotel booking.pdf", "Downloads/Lisbon trip/Map.pdf",
+                                            "Downloads/Lisbon trip/Day 2", "Downloads/Lisbon trip/Day 2/Tram.jpg"])
+        #expect(folder.top.isFolder && folder.top.files == 3 && folder.top.text == "Day 2 Hotel booking.pdf Map.pdf")
+        #expect(folder.items[2].isFolder && folder.items[2].files == 1 && folder.items[3].text == "Picture: a tram")
+        #expect(folder.items.allSatisfy { $0.inside == "Downloads/Lisbon trip" })
+
+        let units = FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 40)
+        #expect(units.count == 1 && units[0].asked.count == 5 && units[0].search.map(\.name) == ["Lisbon trip", "Hotel booking.pdf", "Map.pdf", "Tram.jpg"])
+        let day = FilingPrompt.day(folder.top.modified)
+        #expect(units[0].lines.prefix(4) == ["Downloads/Lisbon trip/", "    changed \(day); a folder holding 3 files",
+                                             "Downloads/Lisbon trip/Hotel booking.pdf", "    changed \(day)"])
+        #expect(units[0].lines.contains("Downloads/Lisbon trip/Day 2/") && units[0].lines.contains("    says: Picture: a tram"))
+        // In pieces when it holds more than a request takes: each headed by the folder, saying how much follows.
+        let pieces = FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 3)
+        #expect(pieces.map(\.asked.count) == [4, 2] && pieces.map(\.counted) == [4, 1])
+        #expect(pieces[1].lines[2] == "    below: 1 of the 4 files and folders in it (the rest are asked about separately)")
+        // A request with a folder in it says how a folder is answered for; one of single files does not.
+        let shortlist = FolderShortlist(survey)
+        let withFolder = FilingPrompt.text(lines: "LOOSE FILES", search: units[0].search, survey: survey, shortlist: shortlist, proposed: [], folderAnswers: true)
+        #expect(withFolder.hasPrefix(FilingPrompt.bare + "\n\n" + FilingPrompt.rules + "\n\n" + FilingPrompt.formatFolders + "\n\nTHE TOP"))
+        #expect(FilingPrompt.formatFolders.contains("An answer for a folder is for everything in it"))
+    }
+
+    @Test func aFolderAnswerMovesItJoinsItOrLeavesIt() async throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        func run(_ answers: [[String: String]]) async -> FilingRun {
+            await FilingAssistant.run(survey: survey, model: StandIn([answers, answers]), only: ["Downloads/Lisbon trip"])
+        }
+        // To a path that is not there: the folder goes into the folder above it, under the name the path ends in.
+        var result = await run([Self.answer("Downloads/Lisbon trip/", "move", "Travel/2026/Lisbon")])
+        var proposal = try #require(result.proposals.first)
+        #expect(result.proposals.count == 1 && proposal.action == .move && proposal.contents == nil && proposal.name == "Lisbon")
+        #expect(proposal.to == home.home.appendingPathComponent("Travel/2026").standardized.path && proposal.inside == nil)
+        // To a kept folder: what is in it joins that folder.
+        result = await run([Self.answer("Downloads/Lisbon trip", "move", "home/bills")])
+        proposal = try #require(result.proposals.first)
+        #expect(proposal.contents == true && proposal.name == nil && proposal.to == home.home.appendingPathComponent("Home/Bills").standardized.path)
+        // Something in it that goes elsewhere is a proposal of its own; what only repeats the folder's answer, or
+        // stays in the folder, is none.
+        result = await run([Self.answer("Downloads/Lisbon trip", "move", "Travel/Lisbon"),
+                            Self.answer("Downloads/Lisbon trip/Map.pdf", "move", "Travel/Lisbon"),
+                            Self.answer("Downloads/Lisbon trip/Day 2/Tram.jpg", "move", "Travel/Lisbon/Day 2"),
+                            Self.answer("Downloads/Lisbon trip/Day 2", "leave"),
+                            Self.answer("Downloads/Lisbon trip/Hotel booking.pdf", "move", "Home/Bills")])
+        #expect(result.proposals.map(\.itemURL.lastPathComponent) == ["Lisbon trip", "Hotel booking.pdf"])
+        #expect(result.proposals[1].inside == home.home.appendingPathComponent("Downloads/Lisbon trip").standardized.path)
+        #expect(result.setAside.isEmpty)
+        // A folder left where it is: a file in it can still go somewhere.
+        result = await run([Self.answer("Downloads/Lisbon trip", "leave"), Self.answer("Downloads/Lisbon trip/Map.pdf", "move", "Home/Bills")])
+        #expect(result.proposals.map(\.action) == [.leave, .move])
+        // The Trash for a folder that is no copy is shown flagged; a folder never goes inside itself.
+        result = await run([Self.answer("Downloads/Lisbon trip", "trash")])
+        #expect(result.proposals.map(\.flag) == ["Not a copy of anything you keep"])
+        result = await run([Self.answer("Downloads/Lisbon trip", "move", "Downloads/Lisbon trip/Day 2")])
+        #expect(result.proposals.isEmpty && result.setAside.map(\.why) == ["Not a folder files can be filed in"])
+    }
+
+    @Test func anExactCopyOfAKeptFolderIsMarkedAndMayGoToTheTrash() async throws {
+        let home = try Home()
+        let copy = home.home.appendingPathComponent("Downloads/Invoices copy")
+        try FileManager.default.createDirectory(at: copy, withIntermediateDirectories: true)
+        for (name, text) in [("Invoice 101 Birch Dental.pdf", "Invoice 101 for Birch Dental, logo work"), ("Invoice 102 Birch Dental.pdf", "Invoice 102 for Birch Dental, signage")] {
+            try Data(text.utf8).write(to: copy.appendingPathComponent(name))
+        }
+        // Nearly a copy: one file differs.
+        let near = home.home.appendingPathComponent("Downloads/Invoices near")
+        try FileManager.default.createDirectory(at: near, withIntermediateDirectories: true)
+        for (name, text) in [("Invoice 101 Birch Dental.pdf", "Invoice 101 for Birch Dental, logo work"), ("Invoice 102 Birch Dental.pdf", "Invoice 102 for Birch Dental, SIGNAGE")] {
+            try Data(text.utf8).write(to: near.appendingPathComponent(name))
+        }
+        let survey = home.survey()
+        let tops = Dictionary(uniqueKeysWithValues: survey.looseFolders.map { ($0.top.name, $0.top) })
+        #expect(tops["Invoices copy"]?.identicalTo == "Clients/Birch Dental/Invoices")
+        #expect(tops["Invoices near"]?.identicalTo == nil && tops["Subfolder"]?.identicalTo == nil)
+        #expect(FilingPrompt.lines(forFolder: tops["Invoices copy"]!)[2] == "    identical to the filed folder Clients/Birch Dental/Invoices")
+        let answers = [Self.answer("Downloads/Invoices copy", "trash"), Self.answer("Downloads/Invoices copy/Invoice 101 Birch Dental.pdf", "trash")]
+        let run = await FilingAssistant.run(survey: survey, model: StandIn([answers]), only: ["Downloads/Invoices copy"])
+        // The folder goes whole; the file in it needs no line of its own.
+        #expect(run.proposals.count == 1 && run.proposals[0].action == .trash && run.proposals[0].flag == nil)
+    }
+
+    @Test func aReplyThatLeavesFilesOutIsAskedAgainOnce() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let only: Set<String> = ["Downloads/empty.txt", "Downloads/scan0042.pdf", "Downloads/Water bill 2026-10.pdf"]
+        // The first reply answers one of three and stops; the second look answers one more.
+        let model = StandIn([[Self.answer("Downloads/empty.txt", "leave")], [Self.answer("Downloads/Water bill 2026-10.pdf", "move", "Home/Bills")]])
+        let run = await FilingAssistant.run(survey: survey, model: model, only: only)
+        #expect(model.asked.count == 2 && run.secondLook == 1)
+        #expect(!model.asked[1].contains("Downloads/empty.txt") && model.asked[1].contains("Downloads/scan0042.pdf") && model.asked[1].contains("Water bill 2026-10.pdf"))
+        #expect(run.proposals.map(\.itemURL.lastPathComponent) == ["empty.txt", "Water bill 2026-10.pdf"])
+        // What still has no answer is said, not passed over.
+        #expect(run.unanswered == ["Downloads/scan0042.pdf"])
+        #expect(run.setAside.map(\.why) == ["No answer from the model, though asked twice"])
+        // A reply that is whole is not asked about again.
+        let whole = StandIn([only.sorted().map { Self.answer($0, "leave") }])
+        let second = await FilingAssistant.run(survey: survey, model: whole, only: only)
+        #expect(whole.asked.count == 1 && second.secondLook == 0 && second.unanswered == [])
+    }
+
+    @Test func aPlaceThatLooksLikeAKeptFolderIsAskedAboutAgainWithThatFolderShown() async throws {
+        let home = try Home()
+        let kept = home.home.appendingPathComponent("Work/shop_signage")
+        try FileManager.default.createDirectory(at: kept, withIntermediateDirectories: true)
+        try Data("signage".utf8).write(to: kept.appendingPathComponent("Old sign.pdf"))
+        let survey = home.survey()
+        let only: Set<String> = ["Downloads/empty.txt"]
+        #expect(FilingAssistant.alikeKey("Shop-Signage.2") == "shopsignage2")
+        // The model writes the name its own way; shown the folder, it takes it.
+        var model = StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")], [Self.answer("Downloads/empty.txt", "move", "Work/shop_signage")]])
+        var run = await FilingAssistant.run(survey: survey, model: model, only: only)
+        #expect(model.asked.count == 2 && model.asked[1].contains("\nWork/shop_signage/  (1 file)\n"))
+        #expect(run.proposals.map(\.to) == [kept.standardized.path] && run.proposals[0].flag == nil)
+        // It insists on a new folder: proposed as it said, flagged for the user.
+        model = StandIn([[Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")], [Self.answer("Downloads/empty.txt", "move", "Work/Shop Signage")]])
+        run = await FilingAssistant.run(survey: survey, model: model, only: only)
+        #expect(run.proposals.map(\.to) == [home.home.appendingPathComponent("Work/Shop Signage").standardized.path])
+        #expect(run.proposals[0].flag == "Looks like the folder “shop_signage” that is already there")
+        // A name that differs only in capitals is that folder (it is the same folder to the Mac): nothing to ask.
+        model = StandIn([[Self.answer("Downloads/empty.txt", "move", "work/SHOP_SIGNAGE")]])
+        run = await FilingAssistant.run(survey: survey, model: model, only: only)
+        #expect(model.asked.count == 1 && run.proposals.map(\.to) == [kept.standardized.path])
+    }
+
+    @Test func aNewAnswerForAFolderReplacesWhatWasWaitingForThingsInIt() async throws {
+        let store = ProposalStore()
+        let folder = URL(fileURLWithPath: "/tmp/filing-none/Downloads/Trip", isDirectory: true)
+        var inside = Proposal(by: "m", item: folder.appendingPathComponent("a.pdf"), action: .move, to: URL(fileURLWithPath: "/tmp/filing-none/Bills"), reason: "")
+        inside.inside = folder.standardized.path
+        let single = Proposal(by: "m", item: URL(fileURLWithPath: "/tmp/filing-none/Downloads/b.pdf"), action: .leave, reason: "")
+        await store.add([inside, single])
+        // The folder is asked about again and now goes whole: the old line for the file in it is out of date.
+        let whole = Proposal(by: "m", item: folder, action: .move, to: URL(fileURLWithPath: "/tmp/filing-none/Travel"), reason: "")
+        await store.add([whole], insideAsked: [folder.standardized.path])
+        #expect(await store.pending().map(\.id) == [single.id, whole.id])
+        #expect(await store.all().first { $0.proposal.id == inside.id }?.decided?.decision == .outOfDate)
+    }
+
+    @Test func stoppingEndsTheRunBetweenRequests() async throws {
+        let home = try Home()
+        let survey = home.survey()
+        let model = StandIn([], pause: .milliseconds(200))
+        let task = Task { await FilingAssistant.run(survey: survey, model: model, batchSize: 1) }
+        task.cancel()
+        let run = await task.value
+        #expect(run.stopped)
+        #expect(run.calls.count < survey.loose.count)
+    }
+
+    @Test func aRunIsKeptWholeInAFileOfItsOwn() async throws {
+        let home = try Home()
+        let folder = home.root.appendingPathComponent("Filing Runs", isDirectory: true)
+        let store = FilingRunStore(folder: folder)
+        let run = await FilingAssistant.run(survey: home.survey(), model: StandIn([[Self.answer("Downloads/empty.txt", "leave")]]))
+        let file = try #require(await store.keep(run))
+        #expect(store.file(of: run) == file)
+        let read = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any]
+        let calls = read?["calls"] as? [[String: Any]]
+        #expect((calls?.first?["request"] as? String)?.hasPrefix(FilingPrompt.bare) == true)
+        #expect(((calls?.first?["reply"] as? [String: Any])?["text"] as? String)?.contains("empty.txt") == true)
+    }
+
+    @Test func oldRunRecordsLoseTheTextOfTheirRequestsAndKeepTheRest() async throws {
+        let home = try Home()
+        let folder = home.root.appendingPathComponent("Filing Runs", isDirectory: true)
+        let store = FilingRunStore(folder: folder)
+        let run = await FilingAssistant.run(survey: home.survey(), model: StandIn([[Self.answer("Downloads/empty.txt", "leave")]]), only: ["Downloads/empty.txt"])
+        let file = try #require(await store.keep(run))
+        let whole = try Data(contentsOf: file).count
+        // Not yet: it is new.
+        #expect(await store.tidy() == 0)
+        // Thirty days on, the requests' text goes; the answers, the proposals and the file's date stay.
+        let later = Date().addingTimeInterval(31 * 24 * 3600)
+        let changed = try #require(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate)
+        #expect(await store.tidy(now: later) == 1)
+        let decoder = JSONDecoder()
+        decoder.dateDecodingStrategy = .iso8601
+        let slim = try decoder.decode(FilingRun.self, from: Data(contentsOf: file))
+        #expect(slim.calls.map(\.request) == [""] && slim.requestsDropped != nil)
+        #expect(slim.calls[0].reply?.text.contains("empty.txt") == true && slim.proposals.count == 1 && slim.calls[0].files == ["Downloads/empty.txt"])
+        #expect(try Data(contentsOf: file).count < whole - run.calls[0].request.utf8.count / 2)
+        #expect(try file.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate == changed)
+        // Once is enough.
+        #expect(await store.tidy(now: later) == 0)
+        // Records that together take too much room are slimmed early, the oldest first.
+        let other = await FilingAssistant.run(survey: home.survey(), model: StandIn([[Self.answer("Downloads/empty.txt", "leave")]]), only: ["Downloads/empty.txt"])
+        let second = try #require(await store.keep(other))
+        #expect(await store.tidy(mostBytes: 1_000) == 1)
+        #expect(try decoder.decode(FilingRun.self, from: Data(contentsOf: second)).requestsDropped != nil)
+    }
+}

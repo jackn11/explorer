@@ -277,6 +277,7 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
         case .airDrop: return "AirDrop"
         case .network: return "Network"
         case .semanticSearch: return "Semantic Search"
+        case .filing: return "Filing"
         case .savedSearch(let url): return url.deletingPathExtension().lastPathComponent
         case .tag(let name): return name
         case .search(let text, _, _): return text.isEmpty ? "Search" : text

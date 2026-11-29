@@ -1,0 +1,235 @@
+import Foundation
+
+/// A suggestion of where one item belongs, from whoever made it (a model, an agent, Explorer itself), for
+/// the user to look at before anything moves. Nothing is ever moved because it was proposed: the user
+/// ticks what is filed (`FileOperations.file`).
+public struct Proposal: Codable, Sendable, Equatable, Identifiable {
+    public enum Action: String, Codable, Sendable {
+        /// Into the folder `to` (made when it does not exist yet).
+        case move
+        /// To the Trash (an exact copy of a file that is kept, an installer that was used).
+        case trash
+        /// Where it is: nothing to do.
+        case leave
+    }
+
+    public var id: String
+    public var made: Date
+    /// Who proposed it: a model's or an agent's name, or "explorer".
+    public var by: String
+    /// Proposals asked for together (one request to a model) share a batch.
+    public var batch: String?
+    /// The item, as it was when proposed: its path, what identifies it, and when it was last changed. A
+    /// proposal for an item that has moved or changed since is out of date and never filed.
+    public var item: String
+    public var volume: String?
+    public var file: UInt64?
+    public var modified: Date?
+    public var action: Action
+    /// The folder it goes into, for a move.
+    public var to: String?
+    /// A new name, only when one was proposed (names are otherwise kept).
+    public var name: String?
+    public var reason: String
+    /// For a folder: what is in it joins the folder `to`, which is already there (subfolders of the same name
+    /// joining too); the folder itself, emptied, goes to the Trash in the same step.
+    public var contents: Bool?
+    /// Something to look at before this is filed, said in To Review ("Not a copy of anything you keep"). A
+    /// flagged proposal starts unticked and is never ticked with its group.
+    public var flag: String?
+    /// For an item inside a loose folder: that folder's path. Such an item is filed before its folder is.
+    public var inside: String?
+
+    public init(id: String = UUID().uuidString.lowercased(), made: Date = Date(), by: String, batch: String? = nil,
+                item: URL, action: Action, to: URL? = nil, name: String? = nil, reason: String) {
+        self.id = id
+        self.made = made
+        self.by = by
+        self.batch = batch
+        self.item = item.standardized.path
+        self.action = action
+        self.to = to?.standardized.path
+        self.name = name
+        self.reason = reason
+        if let read = ChangedItem.read(item) {
+            volume = read.identity?.volume
+            file = read.identity?.file
+        }
+        modified = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+    }
+
+    public var itemURL: URL { URL(fileURLWithPath: item) }
+    public var toURL: URL? { to.map { URL(fileURLWithPath: $0, isDirectory: true) } }
+
+    public var identity: FileIdentity? {
+        guard let volume, let file else { return nil }
+        return FileIdentity(volume: volume, file: file)
+    }
+
+    /// Where the item would be after the move: the folder, and its own name or the proposed one. For a folder
+    /// whose contents join another, that folder.
+    public var destination: URL? {
+        guard action == .move, let folder = toURL else { return nil }
+        if contents == true { return folder }
+        return folder.appendingPathComponent(name ?? itemURL.lastPathComponent, isDirectory: itemURL.hasDirectoryPath)
+    }
+
+    /// True when the item is still at its place and is the one that was proposed about, unchanged.
+    public var isCurrent: Bool {
+        guard let now = ChangedItem.read(itemURL) else { return false }
+        if let identity, now.identity != identity { return false }
+        // A folder's date changes whenever something is put into it or taken out; it is still that folder.
+        let isFolder = (try? itemURL.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey])).map { $0.isDirectory == true && $0.isPackage != true } ?? false
+        if let modified, !isFolder {
+            let current = (try? itemURL.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate
+            if let current, abs(current.timeIntervalSince(modified)) > 1 { return false }
+        }
+        return true
+    }
+}
+
+/// What became of a proposal.
+public enum ProposalDecision: String, Codable, Sendable {
+    /// Filed as proposed (or as the user changed it).
+    case filed
+    /// The user left it unticked: not proposed again for that item and that place.
+    case declined
+    /// The item moved or changed before it was decided.
+    case outOfDate
+}
+
+/// The proposals waiting for the user and what became of the earlier ones: one file of JSON lines
+/// (`Proposals.jsonl`) beside the record of changes, appended and never rewritten, so what was proposed,
+/// by whom, and what the user decided stays readable. Kept in memory only for tests.
+public actor ProposalStore {
+    /// One line of the file: a proposal, or a decision about one.
+    struct Line: Codable {
+        var proposal: Proposal?
+        var decision: Decided?
+    }
+
+    public struct Decided: Codable, Sendable, Equatable {
+        public var id: String
+        public var decision: ProposalDecision
+        public var time: Date
+        /// For a filing that changed the place or the name before filing: what was filed.
+        public var to: String?
+        public var name: String?
+    }
+
+    public let file: URL?
+    private var proposals: [Proposal] = []
+    private var known: Set<String> = []
+    private var decisions: [String: Decided] = [:]
+    private var readUpTo: UInt64 = 0
+
+    public init(file: URL?) {
+        self.file = file
+    }
+
+    public init() {
+        file = nil
+    }
+
+    /// Adds proposals. A proposal for an item and a place the user declined before is not added; one for an
+    /// item that already has a proposal waiting replaces it (the older is marked out of date). `insideAsked`: the
+    /// loose folders these proposals come from asking about anew; what was waiting for things inside them is out
+    /// of date too (the new answer for the folder says where they go, or new proposals do).
+    @discardableResult
+    public func add(_ new: [Proposal], insideAsked: Set<String> = []) -> [Proposal] {
+        refresh()
+        var added: [Proposal] = []
+        var replaced: [String] = []
+        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true { replaced.append(waiting.id) }
+        for proposal in new {
+            if wasDeclined(proposal) { continue }
+            for waiting in pendingNow() where waiting.item == proposal.item && !replaced.contains(waiting.id) {
+                replaced.append(waiting.id)
+            }
+            added.append(proposal)
+        }
+        write(added.map { Line(proposal: $0) })
+        keep(added)
+        if !replaced.isEmpty { decide(replaced, .outOfDate) }
+        return added
+    }
+
+    /// Notes what became of proposals.
+    public func decide(_ ids: [String], _ decision: ProposalDecision, at time: Date = Date()) {
+        refresh()
+        let made = ids.map { Decided(id: $0, decision: decision, time: time) }
+        write(made.map { Line(decision: $0) })
+        for decided in made { decisions[decided.id] = decided }
+    }
+
+    /// Notes that a proposal was filed somewhere else or under another name than proposed.
+    public func filed(_ id: String, to folder: URL, name: String?, at time: Date = Date()) {
+        refresh()
+        let decided = Decided(id: id, decision: .filed, time: time, to: folder.standardized.path, name: name)
+        write([Line(decision: decided)])
+        decisions[id] = decided
+    }
+
+    /// The proposals not decided yet, oldest first (`leave` ones included: they say what was looked at).
+    public func pending() -> [Proposal] {
+        refresh()
+        return pendingNow()
+    }
+
+    /// Every proposal with what became of it, oldest first.
+    public func all() -> [(proposal: Proposal, decided: Decided?)] {
+        refresh()
+        return proposals.map { ($0, decisions[$0.id]) }
+    }
+
+    private func keep(_ new: [Proposal]) {
+        for proposal in new where known.insert(proposal.id).inserted {
+            proposals.append(proposal)
+        }
+    }
+
+    private func pendingNow() -> [Proposal] {
+        proposals.filter { decisions[$0.id] == nil }
+    }
+
+    /// True when the user declined this item going to this place before (and it is still that item).
+    private func wasDeclined(_ proposal: Proposal) -> Bool {
+        proposals.contains { old in
+            decisions[old.id]?.decision == .declined && old.item == proposal.item && old.action == proposal.action
+                && old.to == proposal.to && (old.identity == nil || old.identity == proposal.identity)
+        }
+    }
+
+    // MARK: The file
+
+    private func write(_ lines: [Line]) {
+        guard let file, !lines.isEmpty else { return }
+        let encoder = ChangeLog.encoder
+        var data = Data()
+        for line in lines {
+            guard let encoded = try? encoder.encode(line) else { continue }
+            data.append(encoded)
+            data.append(0x0A)
+        }
+        // Read back with the rest on the next refresh, and skipped by id.
+        _ = ChangeLog.appendLocked(data, to: file)
+    }
+
+    /// Takes up lines another program appended (an agent proposing through a tool).
+    public func refresh() {
+        guard let file, let handle = try? FileHandle(forReadingFrom: file) else { return }
+        defer { try? handle.close() }
+        let end = (try? handle.seekToEnd()) ?? 0
+        guard end > readUpTo else { return }
+        try? handle.seek(toOffset: readUpTo)
+        guard let data = try? handle.readToEnd(), let lastNewline = data.lastIndex(of: 0x0A) else { return }
+        let whole = data[data.startIndex...lastNewline]
+        let decoder = ChangeLog.decoder
+        for raw in whole.split(separator: 0x0A, omittingEmptySubsequences: true) {
+            guard let line = try? decoder.decode(Line.self, from: Data(raw)) else { continue }
+            if let proposal = line.proposal { keep([proposal]) }
+            if let decided = line.decision { decisions[decided.id] = decided }
+        }
+        readUpTo += UInt64(whole.count)
+    }
+}

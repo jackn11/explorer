@@ -18,6 +18,9 @@ import Foundation
     public var onUndoFailure: ((String) -> Void)?
     /// Told where the items of each Move to Trash went (the app keeps a journal of it for Put Back).
     public var onTrashed: (([(original: URL, inTrash: URL)]) -> Void)?
+    /// Told of every change to where an item is or what it is called, as it is made: by a command, and by an
+    /// undo or a redo of one (which say so). The app writes them down (`ChangeLog`).
+    public var onChanged: (([FileChange]) -> Void)?
 
     private let queue = DispatchQueue(label: "com.jacknaimer.explorer.operations", qos: .userInitiated)
     /// How many changes, undos and redos are under way.
@@ -107,7 +110,9 @@ import Foundation
             try FileChanges.move(url, to: destination)
             return ChangedItem.read(destination) ?? ChangedItem(url: destination, identity: nil, created: nil)
         }
-        record(Step(name: "Rename", undo: { [weak self] in
+        let run = FileChange.newRun()
+        tell([FileChange(action: .rename, from: url, to: destination, item: moved, run: run)])
+        record(Step(name: "Rename", run: run, undo: { [weak self] in
             await self?.moveBack([(from: url, item: moved)]) ?? false
         }, redo: { [weak self] in
             await self?.moveAgain([(from: url, to: destination)]) ?? false
@@ -141,7 +146,9 @@ import Foundation
         let done = result.done
         if !done.isEmpty {
             let redo = done.map { (from: $0.from, to: $0.item.url) }
-            record(Step(name: done.count == 1 ? "Rename" : "Rename \(done.count) Items", undo: { [weak self] in
+            let run = FileChange.newRun()
+            tell(done.map { FileChange(action: .rename, from: $0.from, to: $0.item.url, item: $0.item, run: run) })
+            record(Step(name: done.count == 1 ? "Rename" : "Rename \(done.count) Items", run: run, undo: { [weak self] in
                 await self?.moveBack(done) ?? false
             }, redo: { [weak self] in
                 await self?.moveAgain(redo) ?? false
@@ -161,7 +168,9 @@ import Foundation
         let made = try await work { () throws(FileChangeError) -> ChangedItem in
             try Self.makeFolder(named: FileNames.untitledFolder, in: folder)
         }
-        recordCreation(of: made, name: "New Folder")
+        let run = FileChange.newRun()
+        tell([FileChange(action: .newFolder, from: nil, to: made.url, item: made, run: run)])
+        recordCreation(of: made, name: "New Folder", run: run)
         return made.url
     }
 
@@ -193,7 +202,10 @@ import Foundation
         // Undoing puts the items back and moves the (then empty) folder to the Trash; doing it again
         // takes that same folder back out and fills it.
         let inTrash = Holder<Trashed>()
-        record(Step(name: name, undo: { [weak self] in
+        let run = FileChange.newRun()
+        tell([FileChange(action: .newFolder, from: nil, to: made.url, item: made, run: run)]
+             + moved.map { FileChange(action: .move, from: $0.from, to: $0.item.url, item: $0.item, run: run) })
+        record(Step(name: name, run: run, undo: { [weak self] in
             guard let self, await self.moveBack(moved) else { return false }
             guard let trashed = await self.trashReturningPlace(made) else { return false }
             inTrash.value = trashed
@@ -224,9 +236,9 @@ import Foundation
 
     /// A folder that was just made: undoing moves it to the Trash (nothing is ever deleted outright),
     /// doing it again takes it back out.
-    private func recordCreation(of made: ChangedItem, name: String) {
+    private func recordCreation(of made: ChangedItem, name: String, run: String = FileChange.newRun()) {
         let inTrash = Holder<Trashed>()
-        record(Step(name: name, undo: { [weak self] in
+        record(Step(name: name, run: run, undo: { [weak self] in
             guard let self else { return false }
             guard let trashed = await self.trashReturningPlace(made) else { return false }
             inTrash.value = trashed
@@ -642,7 +654,10 @@ import Foundation
             carriedNow.value = carried
             let displaced = Holder<[Trashed]>()
             displaced.value = replaced
-            record(Step(name: Self.actionName("Move", of: done.map(\.from) + carried.map(\.from)), undo: { [weak self] in
+            let run = FileChange.newRun()
+            tell(replaced.map { FileChange(action: .trash, from: $0.original, to: $0.inTrash.url, item: $0.inTrash, run: run) }
+                 + (done + carried).map { FileChange(action: .move, from: $0.from, to: $0.item.url, item: $0.item, run: run) })
+            record(Step(name: Self.actionName("Move", of: done.map(\.from) + carried.map(\.from)), run: run, undo: { [weak self] in
                 guard let self, await self.moveBack(done) else { return false }
                 guard await self.carryBack(carriedNow.value ?? []) else { return false }
                 return await self.takeOutOfTrash(displaced.value ?? [])
@@ -771,7 +786,9 @@ import Foundation
             onTrashed?(result.done.map { (original: $0.original, inTrash: $0.inTrash.url) })
             let places = Holder<[Trashed]>()
             places.value = result.done
-            record(Step(name: Self.actionName("Move", of: result.done.map(\.original)), undo: { [weak self] in
+            let run = FileChange.newRun()
+            tell(result.done.map { FileChange(action: .trash, from: $0.original, to: $0.inTrash.url, item: $0.inTrash, run: run) })
+            record(Step(name: Self.actionName("Move", of: result.done.map(\.original)), run: run, undo: { [weak self] in
                 guard let self else { return false }
                 // Newest first, so a folder comes back before what was trashed out of it afterwards.
                 return await self.takeOutOfTrash((places.value ?? []).reversed())
@@ -802,6 +819,7 @@ import Foundation
     public func putBack(_ items: [(inTrash: URL, original: URL)],
                         onConflict: @escaping @MainActor (URL) async -> ConflictAnswer) async throws(FileChangeError) -> [URL] {
         var done: [URL] = []
+        let run = FileChange.newRun()
         for item in items {
             let folder = item.original.deletingLastPathComponent()
             guard await workNoThrow({ FileChanges.exists(folder) }) else { throw .notFound(folder) }
@@ -852,6 +870,7 @@ import Foundation
             }
             if let failure { throw failure }
             done.append(destination)
+            tell([FileChange(action: .putBack, from: source, to: destination, run: run)])
         }
         return done
     }
@@ -927,6 +946,21 @@ import Foundation
         return values.volumeName
     }
 
+    /// True for a folder with no file in it at any depth: nothing, or only folders that hold nothing (Finder's
+    /// ".DS_Store" aside). What cannot be read counts as holding something.
+    nonisolated static func holdsNoFiles(_ folder: URL) -> Bool {
+        guard let names = try? FileManager.default.contentsOfDirectory(atPath: folder.path) else { return false }
+        return names.allSatisfy { name in
+            if name == ".DS_Store" { return true }
+            let child = folder.appendingPathComponent(name)
+            return isPlainFolder(child) && !isSymbolicLink(child) && holdsNoFiles(child)
+        }
+    }
+
+    private nonisolated static func isSymbolicLink(_ url: URL) -> Bool {
+        (try? url.resourceValues(forKeys: [.isSymbolicLinkKey]))?.isSymbolicLink == true
+    }
+
     private nonisolated static func isPlainFolder(_ url: URL) -> Bool {
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return url.hasDirectoryPath }
         return values.isDirectory == true && values.isPackage != true
@@ -969,42 +1003,48 @@ import Foundation
 
     /// Moves items back to where they came from, each only if it is still the item that was moved.
     private func moveBack(_ moves: [(from: URL, item: ChangedItem)]) async -> Bool {
-        let failure: String? = await workNoThrow {
+        let result: (failure: String?, done: [FileChange]) = await workNoThrow {
+            var done: [FileChange] = []
             for move in moves.reversed() {
                 guard move.item.isStillThere else {
-                    return "“\(FileNames.shown(move.item.url.lastPathComponent))” has changed since, so it was left as it is."
+                    return ("“\(FileNames.shown(move.item.url.lastPathComponent))” has changed since, so it was left as it is.", done)
                 }
                 do throws(FileChangeError) {
                     try FileChanges.move(move.item.url, to: move.from)
                 } catch {
-                    return Self.sentence(for: error, doing: "put back", name: move.item.url.lastPathComponent)
+                    return (Self.sentence(for: error, doing: "put back", name: move.item.url.lastPathComponent), done)
                 }
+                done.append(Self.placeChange(from: move.item.url, to: move.from))
             }
-            return nil
+            return (nil, done)
         }
-        if let failure { report(failure) }
-        return failure == nil
+        tell(result.done)
+        if let failure = result.failure { report(failure) }
+        return result.failure == nil
     }
 
     /// Takes items that were moved to another volume back where they came from (a move to another volume
     /// again), each only if it is still the item that was moved.
     private func carryBack(_ moves: [(from: URL, item: ChangedItem)]) async -> Bool {
         guard !moves.isEmpty else { return true }
-        let failure: String? = await workNoThrow {
+        let result: (failure: String?, done: [FileChange]) = await workNoThrow {
+            var done: [FileChange] = []
             for move in moves.reversed() {
                 guard move.item.isStillThere else {
-                    return "“\(FileNames.shown(move.item.url.lastPathComponent))” has changed since, so it was left as it is."
+                    return ("“\(FileNames.shown(move.item.url.lastPathComponent))” has changed since, so it was left as it is.", done)
                 }
                 do throws(FileChangeError) {
                     try CrossVolumeMove.move(move.item.url, to: move.from)
                 } catch {
-                    return Self.sentence(for: error, doing: "put back", name: move.item.url.lastPathComponent)
+                    return (Self.sentence(for: error, doing: "put back", name: move.item.url.lastPathComponent), done)
                 }
+                done.append(Self.placeChange(from: move.item.url, to: move.from))
             }
-            return nil
+            return (nil, done)
         }
-        if let failure { report(failure) }
-        return failure == nil
+        tell(result.done)
+        if let failure = result.failure { report(failure) }
+        return result.failure == nil
     }
 
     /// Moves items to the other volume again (a redo). Returns what each one is there now (a copy has a
@@ -1024,7 +1064,9 @@ import Foundation
             return .success(done)
         }
         switch result {
-        case .success(let done): return done
+        case .success(let done):
+            tell(done.map { Self.placeChange(from: $0.from, to: $0.item.url) })
+            return done
         case .failure(let refused):
             report(refused.sentence)
             return nil
@@ -1033,29 +1075,33 @@ import Foundation
 
     /// Moves items forward again (a redo).
     private func moveAgain(_ moves: [(from: URL, to: URL)]) async -> Bool {
-        let failure: String? = await workNoThrow {
+        let result: (failure: String?, done: [FileChange]) = await workNoThrow {
+            var done: [FileChange] = []
             for move in moves {
                 do throws(FileChangeError) {
                     try FileChanges.move(move.from, to: move.to)
                 } catch {
-                    return Self.sentence(for: error, doing: "moved again", name: move.from.lastPathComponent)
+                    return (Self.sentence(for: error, doing: "moved again", name: move.from.lastPathComponent), done)
                 }
+                done.append(Self.placeChange(from: move.from, to: move.to))
             }
-            return nil
+            return (nil, done)
         }
-        if let failure { report(failure) }
-        return failure == nil
+        tell(result.done)
+        if let failure = result.failure { report(failure) }
+        return result.failure == nil
     }
 
     /// Takes items back out of the Trash to where they were, in the order given. An item whose place in
     /// the Trash now holds something else (the Trash was emptied and another item of that name put there
     /// since) is left alone, and so is everything after it.
     private func takeOutOfTrash(_ entries: [Trashed]) async -> Bool {
-        let failure: String? = await workNoThrow {
+        let result: (failure: String?, done: [FileChange]) = await workNoThrow {
+            var done: [FileChange] = []
             for entry in entries {
                 let name = entry.original.lastPathComponent
                 guard !entry.inTrash.wasReplaced else {
-                    return "“\(FileNames.shown(name))” is no longer the item in the Trash under that name, so nothing was put back."
+                    return ("“\(FileNames.shown(name))” is no longer the item in the Trash under that name, so nothing was put back.", done)
                 }
                 // A locked item (it went with the user's yes, and is locked in the Trash) comes back locked.
                 let wasLocked = FileLocks.isLocked(entry.inTrash.url) && FileLocks.set(false, on: entry.inTrash.url)
@@ -1065,15 +1111,18 @@ import Foundation
                 } catch {
                     if wasLocked { FileLocks.set(true, on: entry.inTrash.url) }
                     if case .notFound = error {
-                        return "“\(FileNames.shown(name))” could not be put back because it is no longer in the Trash."
+                        return ("“\(FileNames.shown(name))” could not be put back because it is no longer in the Trash.", done)
                     }
-                    return Self.sentence(for: error, doing: "put back", name: name)
+                    return (Self.sentence(for: error, doing: "put back", name: name), done)
                 }
+                done.append(FileChange(action: .putBack, from: entry.inTrash.url, to: entry.original,
+                                       item: ChangedItem.read(entry.original), run: ""))
             }
-            return nil
+            return (nil, done)
         }
-        if let failure { report(failure) }
-        return failure == nil
+        tell(result.done)
+        if let failure = result.failure { report(failure) }
+        return result.failure == nil
     }
 
     /// Moves an item this object made to the Trash, if it is still that item. Returns what it is there.
@@ -1090,7 +1139,9 @@ import Foundation
             }
         }
         switch result {
-        case .success(let place): return place
+        case .success(let place):
+            tell([FileChange(action: .trash, from: place.original, to: place.inTrash.url, item: place.inTrash, run: "")])
+            return place
         case .failure(let refused):
             report(refused.sentence)
             return nil
@@ -1118,7 +1169,9 @@ import Foundation
             }
         }
         switch result {
-        case .success(let place): return place
+        case .success(let place):
+            tell([FileChange(action: .trash, from: place.original, to: place.inTrash.url, item: place.inTrash, run: "")])
+            return place
         case .failure(let refused):
             report(refused.sentence)
             return nil
@@ -1151,17 +1204,373 @@ import Foundation
         onUndoFailure?(sentence)
     }
 
+    // MARK: Filing
+
+    /// One item to file: into a folder (made when it is not there yet), or to the Trash.
+    public struct Placement: Sendable, Equatable {
+        public enum Kind: Sendable, Equatable {
+            /// Into `into`, under its own name or `name`.
+            case move(into: URL, name: String?)
+            case trash
+            /// A folder to the Trash only when no file is in it at any depth (Finder's ".DS_Store" aside): left
+            /// otherwise. For a loose folder a filing took everything out of.
+            case trashIfEmpty
+            /// A folder to the path `folder`. When nothing is there, the folder becomes it (one move, under that
+            /// name). When a folder is there, everything in the item joins it, a folder inside joining one of the
+            /// same name there, and nothing is replaced (a taken name becomes "name 2"); the item, emptied, then
+            /// goes to the Trash.
+            case join(folder: URL)
+        }
+
+        public var item: URL
+        public var kind: Kind
+        /// The item must still be this one (as it was when proposed); nil: whatever is at `item`.
+        public var expected: FileIdentity?
+        public var reason: String?
+        public var proposal: String?
+
+        public init(item: URL, kind: Kind, expected: FileIdentity? = nil, reason: String? = nil, proposal: String? = nil) {
+            self.item = item
+            self.kind = kind
+            self.expected = expected
+            self.reason = reason
+            self.proposal = proposal
+        }
+    }
+
+    /// What a filing did, item by item.
+    public struct FilingResult: Sendable {
+        public struct Filed: Sendable, Equatable {
+            public let proposal: String?
+            public let from: URL
+            /// Where it is now (for the Trash, its place there).
+            public let to: URL
+        }
+
+        public struct Skipped: Sendable, Equatable {
+            public let proposal: String?
+            public let item: URL
+            public let sentence: String
+        }
+
+        public var filed: [Filed] = []
+        public var skipped: [Skipped] = []
+        /// The folders made for it, outermost first.
+        public var madeFolders: [URL] = []
+        /// The run its changes are recorded under.
+        public var run: String = ""
+    }
+
+    /// Files items as one step on the undo list ("File 12 Items"): each into its folder, making the folders
+    /// that are not there yet, or to the Trash. Nothing is replaced: a name that is taken in the folder gets
+    /// the next free one ("report 2.pdf"). An item that is no longer there, or is not the one expected, is
+    /// skipped and said, and the rest go on. Every change is told with its reason and its proposal, under one
+    /// run. Undo puts every item back, takes the trashed ones out of the Trash and moves the folders the
+    /// filing made to the Trash when nothing else is in them; redo does it all again.
+    public func file(_ placements: [Placement], actionName: String? = nil) async -> FilingResult {
+        let trasher = self.trasher
+        struct Done: Sendable {
+            var made: [ChangedItem] = []
+            var moved: [(from: URL, item: ChangedItem, index: Int)] = []
+            var carried: [(from: URL, item: ChangedItem, index: Int)] = []
+            var trashed: [(entry: Trashed, index: Int)] = []
+            var skipped: [(index: Int, sentence: String)] = []
+        }
+        let done: Done = await workNoThrow {
+            var done = Done()
+            for (index, placement) in placements.enumerated() {
+                let url = placement.item
+                let name = FileNames.shown(url.lastPathComponent)
+                guard let now = ChangedItem.read(url) else {
+                    done.skipped.append((index, "“\(name)” is no longer there."))
+                    continue
+                }
+                if let expected = placement.expected, now.identity != nil, now.identity != expected {
+                    done.skipped.append((index, "“\(name)” has changed since it was proposed, so it was left as it is."))
+                    continue
+                }
+                switch placement.kind {
+                case .join(let target):
+                    guard Self.isPlainFolder(url) else {
+                        done.skipped.append((index, "“\(name)” is not a folder, so it was left as it is."))
+                        continue
+                    }
+                    if FileChanges.isInside(target, folder: url) || Location.key(target) == Location.key(url) {
+                        done.skipped.append((index, "“\(name)” could not be filed into itself."))
+                        continue
+                    }
+                    // The folders above the place that are not there yet, outermost first.
+                    var missing: [URL] = []
+                    var walk = target.standardizedFileURL.deletingLastPathComponent()
+                    while !FileChanges.exists(walk), walk.path != "/" {
+                        missing.insert(walk, at: 0)
+                        walk = walk.deletingLastPathComponent()
+                    }
+                    var refused: String?
+                    for wanted in missing {
+                        do throws(FileChangeError) {
+                            try FileChanges.makeFolder(at: wanted)
+                            done.made.append(ChangedItem.read(wanted) ?? ChangedItem(url: wanted, identity: nil, created: nil))
+                        } catch {
+                            refused = Self.sentence(for: error, doing: "filed", name: url.lastPathComponent)
+                            break
+                        }
+                    }
+                    // One item from where it is to a place that is free.
+                    func carry(_ item: URL, to place: URL) -> String? {
+                        let crosses = !CrossVolumeMove.isSameVolume(item, place.deletingLastPathComponent())
+                        do throws(FileChangeError) {
+                            if crosses {
+                                try CrossVolumeMove.move(item, to: place)
+                            } else {
+                                try FileChanges.move(item, to: place)
+                            }
+                        } catch {
+                            return Self.sentence(for: error, doing: "filed", name: item.lastPathComponent)
+                        }
+                        let now = ChangedItem.read(place) ?? ChangedItem(url: place, identity: nil, created: nil)
+                        if crosses { done.carried.append((item, now, index)) } else { done.moved.append((item, now, index)) }
+                        return nil
+                    }
+                    // Everything in `from` into `into`, which is there: a folder joins one of its name, anything
+                    // else goes in under a name that is free.
+                    func join(_ from: URL, _ into: URL) {
+                        let names = ((try? FileManager.default.contentsOfDirectory(atPath: from.path)) ?? []).sorted()
+                        for child in names where child != ".DS_Store" && refused == nil {
+                            let item = from.appendingPathComponent(child)
+                            let there = into.appendingPathComponent(child)
+                            if Self.isPlainFolder(item), FileChanges.exists(there), Self.isPlainFolder(there) {
+                                join(item, there)
+                                continue
+                            }
+                            let free = FileNames.firstFree(child, hasExtension: !Self.isPlainFolder(item)) { FileChanges.exists(into.appendingPathComponent($0)) }
+                            refused = carry(item, to: into.appendingPathComponent(free, isDirectory: item.hasDirectoryPath))
+                        }
+                    }
+                    if refused == nil {
+                        if FileChanges.exists(target) {
+                            if Self.isPlainFolder(target) {
+                                join(url, target)
+                            } else {
+                                refused = "“\(name)” was left: “\(FileNames.shown(target.lastPathComponent))” is not a folder."
+                            }
+                        } else {
+                            refused = carry(url, to: target)
+                        }
+                    }
+                    if let refused {
+                        done.skipped.append((index, refused))
+                        continue
+                    }
+                    // Emptied by joining another folder: to the Trash, where undo finds it.
+                    if FileChanges.exists(url), Self.holdsNoFiles(url) {
+                        do {
+                            done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
+                        } catch {
+                            done.skipped.append((index, "“\(name)” was emptied but could not be moved to the Trash."))
+                        }
+                    }
+                case .trashIfEmpty:
+                    guard Self.isPlainFolder(url), Self.holdsNoFiles(url) else {
+                        done.skipped.append((index, "“\(name)” was left because something is in it."))
+                        continue
+                    }
+                    do {
+                        done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
+                    } catch {
+                        done.skipped.append((index, "“\(name)” could not be moved to the Trash."))
+                    }
+                case .trash:
+                    do {
+                        done.trashed.append((Trashed(original: url, place: try trasher(url)), index))
+                    } catch {
+                        done.skipped.append((index, "“\(name)” could not be moved to the Trash."))
+                    }
+                case .move(let folder, let newName):
+                    if FileChanges.isInside(folder, folder: url) {
+                        done.skipped.append((index, "“\(name)” could not be filed into itself."))
+                        continue
+                    }
+                    // The folders that are not there yet, outermost first.
+                    var missing: [URL] = []
+                    var walk = folder.standardizedFileURL
+                    while !FileChanges.exists(walk), walk.path != "/" {
+                        missing.insert(walk, at: 0)
+                        walk = walk.deletingLastPathComponent()
+                    }
+                    var refused: String?
+                    for wanted in missing {
+                        do throws(FileChangeError) {
+                            try FileChanges.makeFolder(at: wanted)
+                            done.made.append(ChangedItem.read(wanted) ?? ChangedItem(url: wanted, identity: nil, created: nil))
+                        } catch {
+                            refused = Self.sentence(for: error, doing: "filed", name: url.lastPathComponent)
+                            break
+                        }
+                    }
+                    if let refused {
+                        done.skipped.append((index, refused))
+                        continue
+                    }
+                    let base = newName.map(FileNames.onDisk) ?? url.lastPathComponent
+                    // Already where it is to go, under that name: nothing to do.
+                    if Location.key(url.deletingLastPathComponent()) == Location.key(folder), url.lastPathComponent == base {
+                        done.skipped.append((index, "“\(name)” is already there."))
+                        continue
+                    }
+                    let free = FileNames.firstFree(base, hasExtension: !Self.isPlainFolder(url)) {
+                        FileChanges.exists(folder.appendingPathComponent($0))
+                    }
+                    let target = folder.appendingPathComponent(free, isDirectory: url.hasDirectoryPath)
+                    let crosses = !CrossVolumeMove.isSameVolume(url, folder)
+                    do throws(FileChangeError) {
+                        if crosses {
+                            try CrossVolumeMove.move(url, to: target)
+                        } else {
+                            try FileChanges.move(url, to: target)
+                        }
+                    } catch {
+                        done.skipped.append((index, Self.sentence(for: error, doing: "filed", name: url.lastPathComponent)))
+                        continue
+                    }
+                    let item = ChangedItem.read(target) ?? ChangedItem(url: target, identity: nil, created: nil)
+                    if crosses { done.carried.append((url, item, index)) } else { done.moved.append((url, item, index)) }
+                }
+            }
+            return done
+        }
+
+        let run = FileChange.newRun()
+        var result = FilingResult(run: run)
+        result.madeFolders = done.made.map(\.url)
+        result.skipped = done.skipped.map { FilingResult.Skipped(proposal: placements[$0.index].proposal, item: placements[$0.index].item, sentence: $0.sentence) }
+        var changes = done.made.map { FileChange(action: .newFolder, from: nil, to: $0.url, item: $0, run: run) }
+        var filed: [(index: Int, change: FileChange)] = []
+        for move in done.moved + done.carried {
+            let placement = placements[move.index]
+            filed.append((move.index, FileChange(action: .move, from: move.from, to: move.item.url, item: move.item, run: run,
+                                                 reason: placement.reason, proposal: placement.proposal)))
+        }
+        for trashed in done.trashed {
+            let placement = placements[trashed.index]
+            filed.append((trashed.index, FileChange(action: .trash, from: trashed.entry.original, to: trashed.entry.inTrash.url,
+                                                    item: trashed.entry.inTrash, run: run, reason: placement.reason, proposal: placement.proposal)))
+        }
+        // In the order of the placements, and for one placement in the order its changes were made (a folder that
+        // joined another: what moved first, the emptied folder to the Trash last).
+        filed = filed.enumerated().sorted { ($0.element.index, $0.offset) < ($1.element.index, $1.offset) }.map(\.element)
+        changes += filed.map(\.change)
+        result.filed = filed.map { FilingResult.Filed(proposal: placements[$0.index].proposal, from: $0.change.from ?? placements[$0.index].item, to: $0.change.to) }
+        guard !filed.isEmpty || !done.made.isEmpty else { return result }
+        tell(changes)
+        if !done.trashed.isEmpty { onTrashed?(done.trashed.map { (original: $0.entry.original, inTrash: $0.entry.inTrash.url) }) }
+
+        let moved = done.moved.map { (from: $0.from, item: $0.item) }
+        let carriedNow = Holder<[(from: URL, item: ChangedItem)]>()
+        carriedNow.value = done.carried.map { (from: $0.from, item: $0.item) }
+        let trashedNow = Holder<[Trashed]>()
+        trashedNow.value = done.trashed.map(\.entry)
+        let folders = done.made
+        let foldersInTrash = Holder<[Trashed]>()
+        // A folder that joined another gave many changes: it is still one item filed.
+        let count = Set(filed.map(\.index)).count
+        let stepName = actionName
+            ?? (count == 1 ? "File “\(FileNames.shown(placements[filed[0].index].item.lastPathComponent))”" : "File \(count) Items")
+        record(Step(name: stepName, run: run, undo: { [weak self] in
+            // What went to the Trash comes back first: a folder the filing emptied must be there again before
+            // what was in it returns to it.
+            guard let self, await self.takeOutOfTrash((trashedNow.value ?? []).reversed()) else { return false }
+            guard await self.moveBack(moved) else { return false }
+            guard await self.carryBack(carriedNow.value ?? []) else { return false }
+            foldersInTrash.value = await self.trashIfEmpty(folders.reversed())
+            return true
+        }, redo: { [weak self] in
+            guard let self else { return false }
+            guard await self.takeOutOfTrash((foldersInTrash.value ?? []).reversed()) else { return false }
+            foldersInTrash.value = []
+            guard await self.moveAgain(moved.map { (from: $0.from, to: $0.item.url) }) else { return false }
+            guard let forward = await self.carryAgain(carriedNow.value ?? []) else { return false }
+            carriedNow.value = forward
+            var again: [Trashed] = []
+            for entry in trashedNow.value ?? [] {
+                guard let trashed = await self.trashAgain(entry.original) else {
+                    trashedNow.value = again
+                    return false
+                }
+                again.append(trashed)
+            }
+            trashedNow.value = again
+            return true
+        }))
+        return result
+    }
+
+    /// Moves folders a filing made to the Trash, each only while it is still that folder and holds nothing
+    /// but other folders the filing made that hold nothing (Finder's ".DS_Store" aside): a folder something
+    /// else was put into since stays. Of nested ones, only the outermost goes, with the others inside it.
+    private func trashIfEmpty(_ folders: [ChangedItem]) async -> [Trashed] {
+        let removable: [ChangedItem] = await workNoThrow {
+            var empty: Set<String> = []
+            // Innermost first, so a folder holding only emptied folders of the filing counts as empty.
+            for folder in folders.sorted(by: { $0.url.path.count > $1.url.path.count }) where folder.isStillThere {
+                let inside = (try? FileManager.default.contentsOfDirectory(atPath: folder.url.path)) ?? ["?"]
+                let path = folder.url.standardizedFileURL.path
+                if inside.allSatisfy({ $0 == ".DS_Store" || empty.contains(path + "/" + $0) }) { empty.insert(path) }
+            }
+            return folders.filter { folder in
+                let path = folder.url.standardizedFileURL.path
+                return empty.contains(path) && !empty.contains(folder.url.deletingLastPathComponent().standardizedFileURL.path)
+            }
+        }
+        var trashed: [Trashed] = []
+        for folder in removable {
+            guard let place = await trashReturningPlace(folder) else { continue }
+            trashed.append(place)
+        }
+        return trashed
+    }
+
+    // MARK: Telling of changes
+
+    /// Tells `onChanged` of changes just made. Under an undo or a redo they are marked as such and get its
+    /// run; a change made outside a command without a run of its own gets a new one.
+    private func tell(_ changes: [FileChange]) {
+        guard !changes.isEmpty, let onChanged else { return }
+        var told = changes
+        let replay = ChangeReplay.current
+        let fallback = FileChange.newRun()
+        for index in told.indices {
+            if let replay {
+                told[index].cause = replay.cause
+                told[index].undoes = replay.undoes
+                told[index].run = replay.run
+            } else if told[index].run.isEmpty {
+                told[index].run = fallback
+            }
+        }
+        onChanged(told)
+    }
+
+    /// An item moved or renamed from one place to another, read where it is now (run filled in by `tell`).
+    private nonisolated static func placeChange(from: URL, to: URL) -> FileChange {
+        FileChange(action: FileChange.placeAction(from: from, to: to), from: from, to: to, item: ChangedItem.read(to), run: "")
+    }
+
     // MARK: Undo steps
 
     /// One change that can be undone and done again. Both directions are asynchronous and say whether
     /// they worked.
     private final class Step {
         let name: String
+        /// The run of the changes the step made (`FileChange.run`): its undo and redo name it.
+        let run: String
         let undo: @MainActor () async -> Bool
         let redo: @MainActor () async -> Bool
 
-        init(name: String, undo: @escaping @MainActor () async -> Bool, redo: @escaping @MainActor () async -> Bool) {
+        init(name: String, run: String = FileChange.newRun(), undo: @escaping @MainActor () async -> Bool,
+             redo: @escaping @MainActor () async -> Bool) {
             self.name = name
+            self.run = run
             self.undo = undo
             self.redo = redo
         }
@@ -1197,10 +1606,10 @@ import Foundation
                 guard let self else { return }
                 // And this inside redo(): the step goes back on the undo list.
                 let again = self.record(step)
-                self.run(step.redo, takingOffOnFailure: again)
+                self.run(step.redo, as: .redo, of: step.run, takingOffOnFailure: again)
             }
             self.register(redoInvoker, named: step.name)
-            self.run(step.undo, takingOffOnFailure: redoInvoker)
+            self.run(step.undo, as: .undo, of: step.run, takingOffOnFailure: redoInvoker)
         }
         register(undoInvoker, named: step.name)
         return undoInvoker
@@ -1215,10 +1624,13 @@ import Foundation
         if needsGroup { undoManager.endUndoGrouping() }
     }
 
-    private func run(_ direction: @escaping @MainActor () async -> Bool, takingOffOnFailure invoker: Invoker) {
+    private func run(_ direction: @escaping @MainActor () async -> Bool, as cause: FileChange.Cause, of stepRun: String,
+                     takingOffOnFailure invoker: Invoker) {
         activeCount += 1
+        // What the direction changes is told as this undo or redo of the step's run, in a run of its own.
+        let replay = ChangeReplay(cause: cause, undoes: stepRun, run: FileChange.newRun())
         Task {
-            let worked = await direction()
+            let worked = await ChangeReplay.$current.withValue(replay) { await direction() }
             self.activeCount -= 1
             if !worked { self.undoManager.removeAllActions(withTarget: invoker) }
         }
@@ -1445,4 +1857,14 @@ extension FileOperations {
         }
         return made
     }
+}
+
+/// The undo or redo being carried out in the current task, and the run of the step it belongs to: the
+/// changes it makes are told as that (`FileOperations.tell`).
+struct ChangeReplay: Sendable {
+    let cause: FileChange.Cause
+    let undoes: String
+    let run: String
+
+    @TaskLocal static var current: ChangeReplay?
 }

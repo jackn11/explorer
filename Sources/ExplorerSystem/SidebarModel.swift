@@ -12,6 +12,8 @@ public struct SidebarItem: Sendable, Equatable, Identifiable {
         case airDrop
         /// Semantic Search, under Recents (an experiment; a row of Explorer's own, not one of Finder's).
         case semanticSearch
+        /// Filing, under Semantic Search (a row of Explorer's own).
+        case filing
         /// iCloud Drive.
         case iCloudDrive
         /// The user's home folder.

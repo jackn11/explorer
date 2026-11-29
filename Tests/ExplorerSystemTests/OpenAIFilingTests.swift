@@ -1,0 +1,110 @@
+import ExplorerCore
+import Foundation
+import Testing
+@testable import ExplorerSystem
+
+/// The OpenAI client against a stand-in server: what it sends, how it reads the answer, and that a busy server
+/// is asked again. Nothing here reaches OpenAI.
+@Suite(.serialized) struct OpenAIFilingTests {
+    /// Answers each request with the next of a list of replies, and keeps the requests.
+    final class Server: URLProtocol {
+        nonisolated(unsafe) static var replies: [(Int, String)] = []
+        nonisolated(unsafe) static var asked: [URLRequest] = []
+        nonisolated(unsafe) static var bodies: [Data] = []
+
+        override class func canInit(with request: URLRequest) -> Bool { true }
+        override class func canonicalRequest(for request: URLRequest) -> URLRequest { request }
+        override func startLoading() {
+            Self.asked.append(request)
+            if let stream = request.httpBodyStream {
+                stream.open()
+                var data = Data()
+                var buffer = [UInt8](repeating: 0, count: 65_536)
+                while stream.hasBytesAvailable {
+                    let read = stream.read(&buffer, maxLength: buffer.count)
+                    if read <= 0 { break }
+                    data.append(buffer, count: read)
+                }
+                stream.close()
+                Self.bodies.append(data)
+            } else {
+                Self.bodies.append(request.httpBody ?? Data())
+            }
+            let (status, body) = Self.replies.isEmpty ? (500, "{}") : Self.replies.removeFirst()
+            let response = HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!
+            client?.urlProtocol(self, didReceive: response, cacheStoragePolicy: .notAllowed)
+            client?.urlProtocol(self, didLoad: Data(body.utf8))
+            client?.urlProtocolDidFinishLoading(self)
+        }
+        override func stopLoading() {}
+    }
+
+    static let answer = """
+        {"id":"resp_1","status":"completed","model":"gpt-6.2-sol-2026-11-01","output":[{"type":"reasoning","summary":[]},
+        {"type":"message","content":[{"type":"output_text","text":"{\\"files\\":[{\\"file\\":\\"Downloads/a.pdf\\",\\"action\\":\\"leave\\",\\"to\\":\\"\\",\\"reason\\":\\"unclear\\"}]}"}]}],
+        "usage":{"input_tokens":1200,"input_tokens_details":{"cached_tokens":200},"output_tokens":90}}
+        """
+
+    func session() -> URLSession {
+        let configuration = URLSessionConfiguration.ephemeral
+        configuration.protocolClasses = [Server.self]
+        return URLSession(configuration: configuration)
+    }
+
+    @Test func itSendsTheWholeRequestWithAStrictSchemaAndReadsTheAnswer() async throws {
+        Server.replies = [(200, Self.answer)]
+        Server.asked = []
+        Server.bodies = []
+        let model = OpenAIFiling(choice: .best, key: "sk-test", session: session(), waits: [0, 0, 0])
+        let reply = try await model.answer("the request", schema: FilingPrompt.schema)
+        #expect(reply.text.contains("Downloads/a.pdf"))
+        #expect(reply.model == "gpt-6.2-sol-2026-11-01")
+        #expect(reply.inputTokens == 1200 && reply.cachedTokens == 200 && reply.outputTokens == 90)
+        let request = try #require(Server.asked.first)
+        #expect(request.url?.absoluteString == "https://api.openai.com/v1/responses")
+        #expect(request.value(forHTTPHeaderField: "Authorization") == "Bearer sk-test")
+        let body = try #require(try JSONSerialization.jsonObject(with: Server.bodies[0]) as? [String: Any])
+        #expect(body["model"] as? String == "gpt-6.2-sol")
+        #expect(body["input"] as? String == "the request")
+        #expect(body["reasoning"] == nil)
+        // Nothing is to be written to the prompt cache: these requests are never repeated word for word.
+        #expect(body["prompt_cache_options"] as? [String: String] == ["mode": "explicit"])
+        #expect(OpenAIFiling.Choice.best.price.input == 2.0 && OpenAIFiling.Choice.cheaper.price.input == 0.10)
+        let format = (body["text"] as? [String: Any])?["format"] as? [String: Any]
+        #expect(format?["type"] as? String == "json_schema" && format?["strict"] as? Bool == true && format?["name"] as? String == "filing")
+        let items = (((format?["schema"] as? [String: Any])?["properties"] as? [String: Any])?["files"] as? [String: Any])?["items"] as? [String: Any]
+        #expect(items?["required"] as? [String] == ["file", "action", "to", "reason"])
+    }
+
+    @Test func aBusyServerIsAskedAgainAndARefusalIsAnError() async throws {
+        Server.replies = [(429, "slow down"), (503, "busy"), (200, Self.answer)]
+        Server.asked = []
+        Server.bodies = []
+        let model = OpenAIFiling(choice: .cheaper, key: "sk-test", session: session(), waits: [0, 0, 0])
+        _ = try await model.answer("again", schema: FilingPrompt.schema)
+        #expect(Server.asked.count == 3)
+
+        Server.replies = [(401, "{\"error\":{\"message\":\"Incorrect API key\"}}")]
+        await #expect(throws: OpenAIFiling.Failure.self) { try await model.answer("refused", schema: FilingPrompt.schema) }
+    }
+
+    @Test func anAnswerWithoutTextIsAnError() {
+        #expect(throws: OpenAIFiling.Failure.self) {
+            try OpenAIFiling.reply(from: Data("{\"status\":\"incomplete\",\"output\":[]}".utf8))
+        }
+    }
+
+    @Test func whereAFileWasDownloadedFromIsTheSiteOfThePage() throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent("where-from-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let file = folder.appendingPathComponent("Statement.pdf")
+        try Data("x".utf8).write(to: file)
+        #expect(FilingReading.whereFrom(file) == nil)
+        let list = try PropertyListSerialization.data(fromPropertyList: ["https://cdn.example-files.net/s/123.pdf", "https://www.quillbrook-bank.example/statements"],
+                                                      format: .binary, options: 0)
+        let set = list.withUnsafeBytes { setxattr(file.path, "com.apple.metadata:kMDItemWhereFroms", $0.baseAddress, list.count, 0, 0) }
+        #expect(set == 0)
+        #expect(FilingReading.whereFrom(file) == "quillbrook-bank.example")
+    }
+}

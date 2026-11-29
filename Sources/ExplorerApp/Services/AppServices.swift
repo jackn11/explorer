@@ -93,6 +93,9 @@ public struct AppServices {
     /// there only where this is set. The app indexes a few of the user's folders with Apple's own model
     /// (`LiveSemanticSearch`); tests have none unless one gives a stand-in, so nothing of the user's is read.
     public var semanticSearch: (any SemanticSearching)?
+    /// The record of every change to where items are, and the proposals of where items belong (the Filing
+    /// page); nil where there is none (most tests).
+    public var filing: FilingRecords?
     /// The name of the application that opens an item, for Group By Application. The app asks the system,
     /// once per kind of file (`ApplicationNames`); tests know none unless one gives its own answers.
     public var applicationName: @Sendable (FileItem) -> String? = { _ in nil }
@@ -154,6 +157,21 @@ public struct AppServices {
                                    operations: FileOperations(userTrash: { FinderTrash.trash($0) }))
         services.useTrashJournal(TrashJournal(file: SessionStore.defaultFile.deletingLastPathComponent()
             .appendingPathComponent("TrashJournal.json")))
+        // The record of changes and the proposals, beside the session: appended, never rewritten.
+        let records = SessionStore.defaultFile.deletingLastPathComponent()
+        // Asking a model where loose files go: every run kept whole in "Filing Runs", the keys in the Keychain.
+        // Credit can be bought where this copy was built with a credit service's address.
+        var asking = FilingAsking(home: FileManager.default.homeDirectoryForCurrentUser, reading: FilingReading.live,
+                                  runs: FilingRunStore(folder: records.appendingPathComponent("Filing Runs", isDirectory: true)),
+                                  setup: .live,
+                                  credit: ExplorerInfo.creditService.map { FilingCreditDesk.live(client: FilingCreditClient(service: $0), setup: FilingSetup.live) },
+                                  model: { $0.asker() })
+        // What the asking costs is written down run by run; the month's limit for what Explorer asks by itself
+        // is one of its settings.
+        asking.money = .live(file: records.appendingPathComponent("Filing Spend.jsonl"))
+        services.useFiling(FilingRecords(changes: ChangeLog(file: records.appendingPathComponent("Changes.jsonl")),
+                                         proposals: ProposalStore(file: records.appendingPathComponent("Proposals.jsonl")),
+                                         trashFolders: { TrashFolders.all() }, asking: asking))
         services.savedSearchesFolder = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first?
             .appendingPathComponent("Saved Searches", isDirectory: true)
         services.network = BonjourNetworkBrowser()
@@ -185,6 +203,18 @@ public struct AppServices {
     }
 
     /// Keeps a journal of where the items moved to the Trash came from.
+    /// Writes every change the file operations make into the record of changes, as Explorer, and keeps the
+    /// records for the Filing page.
+    public mutating func useFiling(_ records: FilingRecords) {
+        filing = records
+        let log = records.changes
+        operations.onChanged = { changes in
+            // The time is taken now, so the record keeps the order the changes were made in.
+            let time = Date()
+            Task { await log.append(changes, by: "explorer", at: time) }
+        }
+    }
+
     public mutating func useTrashJournal(_ journal: TrashJournal) {
         trashJournal = journal
         operations.onTrashed = { moves in
