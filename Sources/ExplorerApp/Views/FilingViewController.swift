@@ -270,9 +270,11 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         ])
 
         // The boxes' column says what a tick does: the item is moved when the ticked ones are filed.
+        // The last column, at the page's right edge, holds each file's trash button.
         configure(reviewTable, columns: [("tick", Wording.move, 44, 44), ("name", "Name", 250, 120), ("from", "Now In", 130, 80),
-                                        ("why", "Why", 300, 90)], label: "Suggestions")
+                                        ("why", "Why", 300, 90), ("trash", "", 30, 30)], label: "Suggestions")
         reviewTable.tableColumns.first?.resizingMask = []
+        reviewTable.tableColumns.last?.resizingMask = []
         configure(historyTable, columns: [("name", "Name", 180, 110), ("what", "What", 110, 80), ("from", "From", 90, 60),
                                          ("to", "To", 90, 60), ("now", "Now", 100, 70), ("time", "Time", 64, 56),
                                          ("why", "Why", 160, 90)], label: "Changes")
@@ -1158,14 +1160,14 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             views.append(where_)
         }
         views.append(count2)
-        // A group that goes to a folder, or stays where it is, can be given another place: a folder, or the Trash.
+        // A group that goes to a folder, or stays where it is, can be given another folder. (The Trash is chosen
+        // file by file: each row has its own trash button at its right end.)
         if group.kind != .trash {
             let change = NSButton(title: "Change Folder…", target: self, action: #selector(groupElsewhere(_:)))
             change.bezelStyle = .inline
             change.controlSize = .small
             change.identifier = NSUserInterfaceItemIdentifier(groupKey(group))
             views.append(change)
-            views.append(Self.trashButton(target: self, action: #selector(groupToTrash(_:)), identifier: groupKey(group)))
         }
         let stack = NSStackView(views: views)
         stack.orientation = .horizontal
@@ -1197,8 +1199,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         return cell
     }
 
-    /// The button beside Change Folder… that sends a group to the Trash group: the Trash's symbol, in a button
-    /// of the same kind and size as Change Folder…, with Finder's words for what it does.
+    /// The button at the right end of a file's row that sends that file to the Trash group: the Trash's symbol,
+    /// in a small button, with Finder's words for what it does. Nothing goes to the Trash before File.
     static func trashButton(target: AnyObject, action: Selector, identifier: String) -> NSButton {
         let image = NSImage(systemSymbolName: "trash", accessibilityDescription: "Move to Trash") ?? NSImage()
         let button = NSButton(image: image, target: target, action: action)
@@ -1282,6 +1284,18 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private func proposalCell(_ proposal: Proposal, column: String) -> NSView? {
         let live = isCurrent(proposal.id)
         switch column {
+        case "trash":
+            // Not for what is going to the Trash already, nor for a suggestion whose item changed since.
+            let cell = NSTableCellView()
+            guard live, action(of: proposal) != .trash else { return cell }
+            let button = Self.trashButton(target: self, action: #selector(rowToTrash(_:)), identifier: proposal.id)
+            button.translatesAutoresizingMaskIntoConstraints = false
+            cell.addSubview(button)
+            NSLayoutConstraint.activate([
+                button.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
+                button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+            ])
+            return cell
         case "tick":
             let cell = NSTableCellView()
             let tick = NSButton(checkboxWithTitle: "", target: self, action: #selector(tickClicked(_:)))
@@ -1510,9 +1524,9 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     }
 
     /// A group's items sent to the Trash group, to be filed there.
-    @objc private func groupToTrash(_ sender: NSButton) {
-        guard let key = sender.identifier?.rawValue, let group = group(forKey: key) else { return }
-        choose(group.ids, .trash)
+    @objc private func rowToTrash(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, proposal(id) != nil else { return }
+        choose([id], .trash)
     }
 
     /// The suggestions selected in To Review.
