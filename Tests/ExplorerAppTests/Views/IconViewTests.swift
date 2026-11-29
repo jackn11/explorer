@@ -666,6 +666,8 @@ extension UITests {
             let collection = rig.content.collection
             rig.content.select([url("Alpha")])
             #expect(ViewEvents.rightClickMenu(in: collection, at: center(rig, 4)) === rig.spy.menu)
+            // The menu is Explorer's own: AppKit appends none of the system's Services to it.
+            #expect(rig.spy.menu.allowsContextMenuPlugIns == false)
             #expect(rig.spy.menuRequests.last?.map(\.name) == ["zebra.pdf"])
             #expect(names(rig) == ["zebra.pdf"])
             // On empty space: the background's menu, and the selection stays.

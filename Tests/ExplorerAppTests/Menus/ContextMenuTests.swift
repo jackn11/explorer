@@ -17,6 +17,16 @@ extension UITests {
             menu.items.map { $0.isSeparatorItem ? "-" : $0.title }
         }
 
+        @Test func aContextMenuHoldsWhatExplorerPutInItAndNoServices() {
+            // AppKit appends the Services that take files to a context menu, unless the menu says no: for a file
+            // those are Finder's "Show in Finder" and "Show Info in Finder".
+            let menu = NSMenu()
+            #expect(menu.allowsContextMenuPlugIns)
+            #expect(ContextMenus.shown(menu) === menu)
+            #expect(!menu.allowsContextMenuPlugIns)
+            #expect(ContextMenus.shown(nil) == nil)
+        }
+
         @Test func aFileOffersOpenOpenWithInfoQuickLookCopyAndShare() {
             let world = TestWorld()
             let (controller, files) = makeWindow(world)

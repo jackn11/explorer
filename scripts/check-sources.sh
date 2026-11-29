@@ -36,4 +36,14 @@ if [ -n "$sparkle" ]; then
   echo "$sparkle" | sed 's/^/  /'
   status=1
 fi
+# A context menu goes to AppKit through ContextMenus.shown, which keeps the system's Services out of it (for
+# files those are Finder's own: "Show in Finder", "Show Info in Finder").
+for file in $(grep -rlE 'func menu\(for event: NSEvent\)' Sources/ExplorerApp --include='*.swift'); do
+  handed=$(grep -cE 'func menu\(for event: NSEvent\)' "$file")
+  through=$(grep -c 'ContextMenus\.shown(' "$file" || true)
+  if [ "$through" -lt "$handed" ]; then
+    echo "check-sources: $file hands AppKit a context menu without ContextMenus.shown"
+    status=1
+  fi
+done
 exit $status

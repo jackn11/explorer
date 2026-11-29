@@ -274,7 +274,7 @@ final class NetworkCollectionView: NSCollectionView {
 
     override func menu(for event: NSEvent) -> NSMenu? {
         guard let path = indexPathForItem(at: convert(event.locationInWindow, from: nil)) else { return nil }
-        return contextMenu?(path.item)
+        return ContextMenus.shown(contextMenu?(path.item))
     }
 
     override func mouseDown(with event: NSEvent) {

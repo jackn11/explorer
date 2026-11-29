@@ -1733,7 +1733,7 @@ final class FilingTableView: NSTableView {
     override func menu(for event: NSEvent) -> NSMenu? {
         let row = self.row(at: convert(event.locationInWindow, from: nil))
         if row >= 0, !selectedRowIndexes.contains(row) { selectRowIndexes([row], byExtendingSelection: false) }
-        return onMenu?()
+        return ContextMenus.shown(onMenu?())
     }
 }
 
