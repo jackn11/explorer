@@ -121,7 +121,13 @@ extension FilingViewController {
             self.showEnding(of: runner)
             if self.mode != .review { self.setMode(.review) }
             self.reload()
-            await self.loading?.value
+            // The run's last arrivals may read the records again meanwhile, which leaves an earlier reading with
+            // nothing to show: waited for until the last reading is done.
+            var waited: Task<Void, Never>?
+            while let latest = self.loading, latest != waited {
+                waited = latest
+                await latest.value
+            }
         }
     }
 
