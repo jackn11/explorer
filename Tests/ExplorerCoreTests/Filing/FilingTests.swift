@@ -85,6 +85,82 @@ import Testing
         #expect(FileOperations.leavingCloud([.init(item: here, kind: .move(into: documents, name: nil))]).isEmpty)
     }
 
+    /// A filing is under way from the moment it is asked for until it is done, and so is what is held with a
+    /// change (`FileOperations.Hold`): `idle` waits for both. (A filing, a move to the Trash and most other
+    /// changes were under way with the count at nought: nothing could tell that files were still being moved,
+    /// and Explorer quit in the middle of them.)
+    @Test func aFilingIsUnderWayUntilItIsDoneAndSoIsWhatIsHeldWithIt() async throws {
+        defer { cleanUp() }
+        let gate = HeldTrasher(trash.trasher)
+        defer { gate.letGo() }
+        let operations = FileOperations(trash: gate.trasher)
+        let old = try file("Downloads/old copy.pdf")
+        #expect(operations.activeCount == 0)
+        let filing = Task { await operations.file([.init(item: old, kind: .trash)]) }
+        // Held at the Trash: the filing is under way, and nothing is idle.
+        for _ in 0..<2000 where !gate.isReached { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(gate.isReached && operations.activeCount == 1)
+        let seen = Seen()
+        let waiting = Task {
+            await operations.idle()
+            seen.idle = true
+        }
+        try await Task.sleep(for: .milliseconds(40))
+        #expect(!seen.idle)
+        gate.letGo()
+        let result = await filing.value
+        #expect(result.filed.count == 1 && result.skipped.isEmpty)
+        await waiting.value
+        #expect(seen.idle && operations.activeCount == 0)
+        // What is held with a change is under way until it is released; released again, nothing changes.
+        let hold = operations.hold()
+        #expect(operations.activeCount == 1)
+        hold.release()
+        hold.release()
+        #expect(operations.activeCount == 0)
+    }
+
+    @MainActor final class Seen {
+        var idle = false
+    }
+
+    /// A filing told to end (Explorer is quitting) stops after the item it is moving: that item goes and is on
+    /// record, as one step that can be undone, and what it had not reached is left as it was and said so. (A
+    /// filing writes its record when it ends: cut off in the middle, it left what it had moved with no record.)
+    @Test func aFilingToldToEndStopsAfterTheItemItIsMovingAndWhatItMovedIsOnRecord() async throws {
+        defer { cleanUp() }
+        let gate = HeldTrasher(trash.trasher)
+        defer { gate.letGo() }
+        let operations = FileOperations(trash: gate.trasher)
+        let told = Told()
+        operations.onChanged = { told.changes.append(contentsOf: $0) }
+        let old = try file("Downloads/old copy.pdf")
+        let bill = try file("Downloads/bill.pdf")
+        let letter = try file("Downloads/letter.pdf")
+        let bills = folder.appendingPathComponent("Documents/Bills", isDirectory: true)
+        let filing = Task {
+            await operations.file([
+                .init(item: old, kind: .trash, proposal: "p1"),
+                .init(item: bill, kind: .move(into: bills, name: nil), proposal: "p2"),
+                .init(item: letter, kind: .move(into: bills, name: nil), proposal: "p3"),
+            ])
+        }
+        // Held at the Trash with the first item; told to end there.
+        for _ in 0..<2000 where !gate.isReached { try await Task.sleep(for: .milliseconds(5)) }
+        #expect(gate.isReached)
+        operations.endFilingsAfterTheItemBeingMoved()
+        gate.letGo()
+        let result = await filing.value
+        #expect(result.filed.map(\.proposal) == ["p1"])
+        #expect(result.skipped.map(\.proposal) == ["p2", "p3"])
+        #expect(result.skipped.map(\.sentence) == ["“bill.pdf” was left as it is: Explorer was quitting.",
+                                                    "“letter.pdf” was left as it is: Explorer was quitting."])
+        #expect(exists("Downloads/bill.pdf") && exists("Downloads/letter.pdf") && !exists("Documents/Bills"))
+        #expect(!exists("Downloads/old copy.pdf") && trash.names == ["old copy.pdf"])
+        #expect(told.changes.map(\.action) == [.trash] && told.changes.first?.proposal == "p1")
+        #expect(operations.undoManager.canUndo && operations.undoManager.undoActionName == "File “old copy.pdf”")
+    }
+
     @Test func itemsAreFiledIntoFoldersOldAndNewAsOneStepThatUndoTakesBack() async throws {
         defer { cleanUp() }
         let (operations, told) = makeOperations()
@@ -652,5 +728,30 @@ import Testing
         // Suggested again by a later run: it stays where it is, and still says it was put back.
         let again = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "a report")])
         #expect(again.map(\.action) == [.leave] && again[0].declined?.putBack == work.standardized.path)
+    }
+}
+
+/// A Trash that takes nothing in until it is let go: a filing that sends something to it stays under way for as
+/// long as a test wants. (Its own lock: the filing's moves are made off the main thread.)
+final class HeldTrasher: @unchecked Sendable {
+    private let lock = NSLock()
+    private var reached = false
+    private let go = DispatchSemaphore(value: 0)
+    private let real: FileOperations.Trasher
+
+    init(_ real: @escaping FileOperations.Trasher) { self.real = real }
+
+    var isReached: Bool { lock.withLock { reached } }
+
+    /// Lets the filing go on, and whatever comes to the Trash after it.
+    func letGo() { go.signal() }
+
+    var trasher: FileOperations.Trasher {
+        { url in
+            self.lock.withLock { self.reached = true }
+            self.go.wait()
+            self.go.signal()
+            return try self.real(url)
+        }
     }
 }

@@ -238,6 +238,79 @@ extension UITests {
             #expect(await records.proposals.pending().isEmpty)
         }
 
+        /// Before Explorer quits, what it was asked to do with files is finished and written down (`FileWorkQuit`).
+        /// A press of File is under way from the press: its files are moved, the record of each change is written
+        /// and what it decided about the suggestions is noted before the quitting goes on. (Quitting let go of
+        /// all of it: a filing stopped where it was with nothing on record of what it had moved, and the record
+        /// of a change made a moment before, which is written just after the change, could be lost.) A filing
+        /// that takes longer than the patience is told to end after the item it is moving.
+        @Test func whatIsBeingDoneToFilesIsFinishedBeforeExplorerQuits() async throws {
+            let world = TestWorld()
+            let trash = HeldTrash()
+            defer { trash.letGo() }
+            world.services.operations = FileOperations(trash: trash.trasher(world.trash.trasher))
+            let records = FilingRecords.inMemory()
+            world.services.useFiling(records)
+            let scratch = try BrowserScratch()
+            try scratch.makeFolder("Downloads")
+            try scratch.makeFolder("Documents/Bills")
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let operations = world.services.operations
+            // Nothing under way: nothing is waited for, and Explorer quits at once.
+            #expect(!FileWorkQuit.isNeeded(operations))
+            await FileWorkQuit.finish(operations)
+            #expect(FileWorkQuit.beforeQuitting(asking: nil, autopilot: nil, operations: operations) == nil)
+
+            await records.proposals.add([
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/bill 1.pdf"), action: .move, to: bills, reason: "a bill"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/bill 2.pdf"), action: .move, to: bills, reason: "a bill"),
+            ])
+            await show(page)
+            page.fileTicked(nil)
+            // Under way from the press, with nothing moved yet. Quitting waits: when it goes on, the files are
+            // where they belong, each change is on record and nothing waits to be decided.
+            #expect(FileWorkQuit.isNeeded(operations) && names(in: bills).isEmpty)
+            let wait = try #require(FileWorkQuit.beforeQuitting(asking: nil, autopilot: nil, operations: operations))
+            await wait()
+            #expect(!FileWorkQuit.isNeeded(operations))
+            #expect(names(in: bills) == ["bill 1.pdf", "bill 2.pdf"])
+            #expect(await records.changes.all().filter { $0.action == .move }.count == 2)
+            #expect(await records.proposals.pending().isEmpty)
+            await page.working?.value
+            await page.loading?.value
+
+            // A filing that does not end in time (here the Trash holds its first item): the patience is waited,
+            // then the filing is told to end after the item it is moving and is given the grace; no longer.
+            await records.proposals.add([
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/old copy.pdf"), action: .trash, reason: "a copy"),
+                Proposal(by: "test model", item: scratch.makeFile("Downloads/bill 3.pdf"), action: .move, to: bills, reason: "a bill"),
+            ])
+            page.reload()
+            await page.loading?.value
+            #expect(page.fileButton.title == "File 2 Items")
+            page.fileTicked(nil)
+            #expect(await eventually { trash.isReached })
+            let clock = Date()
+            await FileWorkQuit.finish(operations, patience: .milliseconds(200), grace: .milliseconds(200))
+            let waited = Date().timeIntervalSince(clock)
+            #expect(waited >= 0.3 && waited < 20 && FileWorkQuit.isNeeded(operations))
+            #expect(names(in: world.trash.folder).isEmpty)
+            // When the item being moved has gone, the filing ends there: that item is on record and decided,
+            // and the one it had not reached is as it was, its suggestion still waiting.
+            trash.letGo()
+            await FileWorkQuit.finish(operations)
+            #expect(!FileWorkQuit.isNeeded(operations) && names(in: world.trash.folder) == ["old copy.pdf"])
+            #expect(names(in: downloads) == ["bill 3.pdf"] && names(in: bills) == ["bill 1.pdf", "bill 2.pdf"])
+            #expect(await records.changes.all().filter { $0.action == .trash }.count == 1)
+            #expect(await records.proposals.pending().map { $0.itemURL.lastPathComponent } == ["bill 3.pdf"])
+            await page.working?.value
+            await page.loading?.value
+            #expect(page.bannerLabel.stringValue == "Filed 1 item. 1 left as it was: “bill 3.pdf” was left as it is: Explorer was quitting.")
+        }
+
         /// Put Back says what it did in the banner, with Undo, whatever the banner's button was for before; and a
         /// Put Back that could put nothing back says why, in the note. (The line went into the banner as it was:
         /// after a run it stood beside Show Record, and with Undo and nothing to take back the banner hides, so

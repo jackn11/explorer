@@ -1,4 +1,5 @@
 import Foundation
+import os
 
 /// The changes to files the user asks for, each of which can be undone: rename, new folder, new folder
 /// with the selection.
@@ -23,8 +24,41 @@ import Foundation
     public var onChanged: (([FileChange]) -> Void)?
 
     private let queue = DispatchQueue(label: "com.jacknaimer.explorer.operations", qos: .userInitiated)
-    /// How many changes, undos and redos are under way.
+    /// How many changes, undos and redos are under way, with what belongs to a change and has to be finished with
+    /// it (`hold`).
     public private(set) var activeCount = 0
+
+    /// Something that belongs to a change and has to be finished with it: the record of the change being written,
+    /// what a filing decided about its suggestions. Under way from the moment it is made until it is released,
+    /// so that `idle` waits for it, and so does quitting.
+    @MainActor public final class Hold {
+        private weak var operations: FileOperations?
+
+        fileprivate init(_ operations: FileOperations) {
+            self.operations = operations
+            operations.activeCount += 1
+        }
+
+        /// Done with. Released again, it changes nothing.
+        public func release() {
+            operations?.activeCount -= 1
+            operations = nil
+        }
+    }
+
+    /// Counts something as under way until the hold is released (`Hold`).
+    public func hold() -> Hold { Hold(self) }
+
+    /// Set when Explorer is about to quit and a filing is still under way (`endFilingsAfterTheItemBeingMoved`).
+    private let filingsEnd = OSAllocatedUnfairLock(initialState: false)
+
+    /// A filing under way ends after the item it is moving: what it has moved goes on record as it does at the
+    /// end of any filing, and the items it has not reached are left as they were, their suggestions still
+    /// waiting. For when Explorer quits in the middle of a filing that takes long (a filing writes its record
+    /// when it ends: cut off, it left what it had moved with no record at all).
+    public func endFilingsAfterTheItemBeingMoved() {
+        filingsEnd.withLock { $0 = true }
+    }
 
     /// Moves an item to the Trash and says where it is there. The app's is the system's Trash; tests pass
     /// a folder of their own, so that nothing of theirs ever lands in the user's Trash.
@@ -1285,6 +1319,7 @@ import Foundation
     /// filing made to the Trash when nothing else is in them; redo does it all again.
     public func file(_ placements: [Placement], actionName: String? = nil) async -> FilingResult {
         let trasher = self.trasher
+        let ending = filingsEnd
         struct Done: Sendable {
             var made: [ChangedItem] = []
             var moved: [(from: URL, item: ChangedItem, index: Int)] = []
@@ -1300,6 +1335,11 @@ import Foundation
             for (index, placement) in placements.enumerated() {
                 let url = placement.item
                 let name = FileNames.shown(url.lastPathComponent)
+                // Explorer is quitting: nothing more is begun (`endFilingsAfterTheItemBeingMoved`).
+                if ending.withLock({ $0 }) {
+                    done.skipped.append((index, "“\(name)” was left as it is: Explorer was quitting."))
+                    continue
+                }
                 guard let now = ChangedItem.read(url) else {
                     done.skipped.append((index, "“\(name)” is no longer there."))
                     continue
@@ -1691,8 +1731,13 @@ import Foundation
         return try result.get()
     }
 
+    /// Under way like `work`. (It was not counted: a filing, a move to the Trash and most other changes were
+    /// under way with `activeCount` at nought, so `idle` did not wait for them and nothing could tell that files
+    /// were being moved.)
     private func workNoThrow<Value: Sendable>(_ body: @escaping @Sendable () -> Value) async -> Value {
-        await withCheckedContinuation { continuation in
+        activeCount += 1
+        defer { activeCount -= 1 }
+        return await withCheckedContinuation { continuation in
             queue.async { continuation.resume(returning: body()) }
         }
     }

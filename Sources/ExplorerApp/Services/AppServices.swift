@@ -214,10 +214,17 @@ public struct AppServices {
         filing = records
         let log = records.changes
         let proposals = records.proposals
-        operations.onChanged = { changes in
+        operations.onChanged = { [weak operations] changes in
             // The time is taken now, so the record keeps the order the changes were made in.
             let time = Date()
-            Task { await log.append(changes, by: "explorer", at: time) }
+            // Under way until it is written (`FileOperations.Hold`): quitting waits for the record of a change
+            // as it waits for the change. (Written a moment after the change, it was lost when Explorer quit in
+            // that moment.)
+            let written = operations?.hold()
+            Task { @MainActor in
+                await log.append(changes, by: "explorer", at: time)
+                written?.release()
+            }
             // An undo or a redo of a filing (or of a Put Back) takes back, or makes again, what was decided in it
             // about suggestions, wherever it was asked for (Edit > Undo, its keys, the Filing page's Undo).
             var replays: [(run: String, undo: Bool)] = []
@@ -226,7 +233,9 @@ public struct AppServices {
                 replays.append((run, cause == .undo))
             }
             guard !replays.isEmpty else { return }
-            Task {
+            let replayed = operations?.hold()
+            Task { @MainActor in
+                defer { replayed?.release() }
                 var changed = false
                 var reopened: [String] = []
                 for replay in replays {
@@ -251,8 +260,12 @@ public struct AppServices {
 
     public mutating func useTrashJournal(_ journal: TrashJournal) {
         trashJournal = journal
-        operations.onTrashed = { moves in
-            Task { await journal.note(moves) }
+        operations.onTrashed = { [weak operations] moves in
+            let noted = operations?.hold()
+            Task { @MainActor in
+                await journal.note(moves)
+                noted?.release()
+            }
         }
     }
 }

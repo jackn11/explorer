@@ -305,13 +305,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
-    /// A run of Filing's assistant under way is stopped and kept as far as it was answered before Explorer quits
-    /// (`FilingQuit`); with none under way nothing is waited for.
+    /// Before Explorer quits, a run of Filing's assistant under way is stopped and kept as far as it was answered
+    /// (`FilingQuit`), and what is being done to files is finished and written down (`FileWorkQuit`). Both at
+    /// once, each for no longer than its patience; with neither under way nothing is waited for.
     func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
-        guard let asking = services?.filing?.asking, FilingQuit.isNeeded(asking) else { return .terminateNow }
-        let autopilot = filingAutopilot
+        guard let wait = FileWorkQuit.beforeQuitting(asking: services?.filing?.asking, autopilot: filingAutopilot, operations: services?.operations) else {
+            return .terminateNow
+        }
         Task {
-            await FilingQuit.keepRuns(asking: asking, autopilot: autopilot)
+            await wait()
             sender.reply(toApplicationShouldTerminate: true)
         }
         return .terminateLater

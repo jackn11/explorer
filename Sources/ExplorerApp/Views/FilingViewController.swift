@@ -1707,9 +1707,13 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         pressCount += 1
         let number = pressCount
         presses.append(Press(number: number, ids: ids, line: line))
+        // Under way from the press until what it decided is written down, its wait for the presses before it
+        // included: quitting waits for it (`FileOperations.Hold`).
+        let held = services.operations.hold()
         working = Task { [weak self, earlier = working] in
             await earlier?.value
             await work()
+            held.release()
             guard let self else { return }
             self.presses.removeAll { $0.number == number }
             if self.presses.isEmpty { self.working = nil }
