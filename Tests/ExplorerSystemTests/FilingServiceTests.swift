@@ -37,6 +37,15 @@ import Testing
         #expect((local as? ChatFiling)?.endpoint.absoluteString == "http://localhost:11434/v1/chat/completions")
         #expect((routed as? ChatFiling)?.extra == nil && (local as? ChatFiling)?.extra == nil)
 
+        // On bought credit a refusal for want of credit is told at once; only with credit bought in the last
+        // minutes is the first one waited out.
+        let onCredit = FilingService(server: FilingService.openRouter, key: "sk-made-up", model: "maker/small-model", onCredit: true)
+        #expect((onCredit.asker() as? CreditFiling)?.waits == [])
+        var justBought = onCredit
+        justBought.awaitsCredit = true
+        #expect((justBought.asker() as? CreditFiling)?.waits == CreditFiling.whileCreditArrives && CreditFiling.whileCreditArrives == [10, 15, 20])
+        #expect(!onCredit.awaitsCredit && onCredit != justBought)
+
         // What else a request carries goes to the asker as it is.
         let more = #"{"provider":{"data_collection":"deny"}}"#
         let told = FilingService(server: FilingService.openRouter, key: "sk-made-up", model: "maker/small-model", request: more).asker()
@@ -75,6 +84,17 @@ import Testing
             if refused { throw ChatFiling.Failure.noCredit("Key limit exceeded") }
             return FilingReply(text: #"{"files":[]}"#, model: name)
         }
+    }
+
+    @Test func creditThatIsUsedUpIsSaidAtTheFirstRefusalWhereNoneWasBoughtLately() async throws {
+        // No purchase lately: nothing to wait for. Asked once, told at once, at the start of a run and later.
+        let empty = Arriving(refusals: 100)
+        let spent = CreditFiling(empty)
+        let started = Date()
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("first", schema: Data()) }
+        await #expect(throws: CreditFiling.Failure.usedUp) { try await spent.answer("second", schema: Data()) }
+        #expect(empty.asked == 2 && Date().timeIntervalSince(started) < 2)
+        #expect("\(CreditFiling.Failure.usedUp)".hasPrefix("Your credit is used up"))
     }
 
     @Test func creditJustBoughtIsWaitedForOnceAtTheStartOfARun() async throws {

@@ -468,12 +468,26 @@ extension UITests {
             #expect(found.leftCents == 500)
             #expect(Service.asked[1].value(forHTTPHeaderField: "Authorization") == "Bearer xc_made_up")
             #expect(setup.secret(.creditKey) == "sk-made-up-credit" && setup.offer()?.topUps == [500, 1000, 2000])
+            // Credit was bought a moment ago (the purchase above): a run now waits for it to arrive.
             #expect(setup.service() == FilingService(server: URL(string: "https://openrouter.ai/api/v1")!, key: "sk-made-up-credit",
-                                                     model: "openai/gpt-6.2-sol", price: FilingPrice(input: 3.0, cached: 0.1 * 1.5, output: 15.0), onCredit: true))
+                                                     model: "openai/gpt-6.2-sol", price: FilingPrice(input: 3.0, cached: 0.1 * 1.5, output: 15.0), onCredit: true,
+                                                     awaitsCredit: true))
+            // Ten minutes after the purchase was started there is nothing to wait for any more: "no credit" is told at once.
+            let bought = try #require(setup.purchaseAt())
+            #expect(abs(bought.timeIntervalSinceNow) < 60)
+            #expect(setup.service(now: bought.addingTimeInterval(9 * 60))?.awaitsCredit == true)
+            #expect(setup.service(now: bought.addingTimeInterval(11 * 60))?.awaitsCredit == false)
+            #expect(setup.service(quietly: true, now: bought.addingTimeInterval(60))?.awaitsCredit == true)
+            // A clock set back since: not waited for.
+            #expect(setup.service(now: bought.addingTimeInterval(-3600))?.awaitsCredit == false)
             // A later purchase names the same account.
             let secondPage = try await desk.buy(1000)
             #expect(secondPage.absoluteString == "https://pay.example/c/cs_2")
             #expect(Service.asked[2].value(forHTTPHeaderField: "Authorization") == "Bearer xc_made_up")
+
+            // Credit never bought on this Mac, or long ago: no waiting.
+            let old = FilingSetup.inMemory(choice: FilingChoice(), creditAccount: "xc_made_up", creditKey: "sk-made-up-credit", offer: Self.offer)
+            #expect(old.purchaseAt() == nil && old.service()?.awaitsCredit == false && old.service()?.onCredit == true)
 
             // When the Keychain will not keep a new account, no page to pay on is handed out.
             Service.replies = [(200, #"{"url":"https://pay.example/c/cs_3","account":"xc_another"}"#)]
@@ -481,7 +495,7 @@ extension UITests {
             refusing.saveSecret = { _, _ in false }
             let unkept = FilingCreditDesk.live(client: client, setup: refusing)
             await #expect(throws: FilingCreditDesk.Failure.self) { _ = try await unkept.buy(500) }
-            #expect(refusing.secret(.creditAccount) == nil)
+            #expect(refusing.secret(.creditAccount) == nil && refusing.purchaseAt() == nil)
         }
 
         /// What a setup was asked, in order.
