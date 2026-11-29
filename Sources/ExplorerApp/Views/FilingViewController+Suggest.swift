@@ -6,6 +6,9 @@ import ExplorerSystem
 /// and to whom, and takes how the asking is paid for; the run reads the home off the main thread and asks about the loose
 /// files 40 at a time, with its progress and Stop on the page; its suggestions join To Review, and the run is
 /// kept whole (what was sent and what came back), which the banner's Show Record opens.
+///
+/// The run is the app's (`FilingRunner`), not the page's: this page starts it, shows it while it is under way
+/// (also one that another page started) and says what it brought. Nothing of the run depends on the page lasting.
 extension FilingViewController {
     @objc func suggestClicked(_ sender: Any?) { askFirst(about: []) }
 
@@ -20,7 +23,7 @@ extension FilingViewController {
             showBannerMessage("Only files and folders can be dropped here.")
             return
         }
-        guard suggesting == nil, let asking = services.filing?.asking else { return }
+        guard let asking = services.filing?.asking, !asking.runner.isRunning else { return }
         if asking.setup.service() == nil {
             askFirst(about: files)
         } else {
@@ -30,7 +33,7 @@ extension FilingViewController {
 
     /// The sheet, then a run: about `files` when some were dropped, else about the loose files.
     func askFirst(about files: [URL]) {
-        guard suggesting == nil, let asking = services.filing?.asking, let window = view.window else { return }
+        guard let asking = services.filing?.asking, !asking.runner.isRunning, let window = view.window else { return }
         // What is loose: the files, and the folders too (each asked about with what is in it).
         let loose = files.isEmpty ? FilingAutopilot.looseItems(home: asking.home) : []
         let folders = loose.filter { Self.isFolder(HomeSurvey.url(of: $0.path, home: asking.home)) }.count
@@ -60,86 +63,75 @@ extension FilingViewController {
     }
 
     /// Runs the assistant with what is set up (the server, key and model), about `files` (dropped on the page) or, when there are
-    /// none, about the loose files. Its suggestions join To Review when it ends.
+    /// none, about the loose files. Its suggestions join To Review when it ends, whether or not this page is still there.
     func startSuggesting(about files: [URL] = []) {
-        guard suggesting == nil, let filing = services.filing, let asking = filing.asking else { return }
+        guard let filing = services.filing, let asking = filing.asking, !asking.runner.isRunning else { return }
         guard let service = asking.setup.service() else {
             showBannerMessage("Suggest Places needs credit or a key first.")
             return
         }
-        guard asking.gate.take() else {
+        let started = asking.runner.start(filing: filing, asking: asking, service: service, files: files) { [weak self] requests, estimate, model in
+            // Asked on the page that started the run; with that page gone there is nobody to ask, and nothing is spent.
+            await self?.confirmCost(requests: requests, estimate: estimate, model: model) ?? false
+        }
+        guard started else {
             showBannerMessage("Explorer is already asking about new files; their suggestions will show here.")
             return
         }
-        let model = asking.model(service)
-        let money = asking.money
-        suggestingLine = "Reading your folders…"
-        progressBar.isIndeterminate = true
-        progressBar.startAnimation(nil)
         bannerLabel.stringValue = ""
-        let work = Task.detached { [weak self] () -> FilingRun? in
-            // Dropped on the page: only those are read and asked about.
-            let only = files.isEmpty ? nil : Set(files.map { HomeSurvey.path(of: $0, home: asking.home) })
-            // A run that would cost more than a little is the user's to confirm, with what it would cost. That is
-            // told from the counts, before anything is read (reading a large folder of pictures takes a while).
-            let paths = only ?? Set(FilingAutopilot.looseItems(home: asking.home).map(\.path))
-            let items = FilingAutopilot.itemCounts(home: asking.home, paths: paths).values.reduce(0, +)
-            let requests = (items + FilingAssistant.batchSize - 1) / FilingAssistant.batchSize
-            let estimate = Double(requests) * money.perRequest(model: model.name)
-            if estimate > FilingMoney.confirmAbove {
-                guard await self?.confirmCost(requests: requests, estimate: estimate, model: model.name) == true else { return nil }
-                await self?.suggestingRead()
+        runChanged()
+    }
+
+    /// What the run a person started is doing, shown on this page whichever page started it; and what a run
+    /// brought that ended with no page to say so.
+    func runChanged() {
+        guard isViewLoaded, let runner else { return }
+        if let progress = runner.progress {
+            progressBar.isIndeterminate = !progress.counted
+            if progress.counted {
+                progressBar.maxValue = Double(max(1, progress.total))
+                progressBar.doubleValue = Double(progress.done)
             }
-            let survey = HomeSurvey.make(home: asking.home, extra: files, only: only, reading: asking.reading)
-            if Task.isCancelled { return nil }
-            return await FilingAssistant.run(survey: survey, model: model, only: only) { [weak self] progress in
-                Task { @MainActor in self?.suggestingProgressed(progress, model: model.name) }
-            }
+            progressBar.startAnimation(nil)
+            follow(runner)
+        } else if suggesting == nil {
+            showEnding(of: runner)
         }
-        suggestingWork = work
+        render()
+    }
+
+    /// Waits for the run under way to end, then shows what it brought. The run is kept by the runner: this is
+    /// only the page's own showing, so a page that is gone by then loses nothing.
+    private func follow(_ runner: FilingRunner) {
+        guard suggesting == nil, let finishing = runner.finishing else { return }
         suggesting = Task { [weak self] in
-            let run = await work.value
+            await finishing.value
             guard let self else { return }
-            if let run {
-                _ = await filing.proposals.add(run.proposals, insideAsked: Set(run.askedFolders ?? []))
-                self.lastRunFile = await asking.runs.keep(run)
-                money.record(run, automatic: false)
-                self.showBannerMessage(Self.summary(of: run), action: .showRecord)
-            } else {
-                self.showBannerMessage("Nothing was asked.")
-            }
             self.suggesting = nil
-            self.suggestingWork = nil
-            asking.gate.release()
             self.progressBar.stopAnimation(nil)
+            self.showEnding(of: runner)
             if self.mode != .review { self.setMode(.review) }
             self.reload()
             await self.loading?.value
         }
-        render()
     }
 
-    func suggestingProgressed(_ progress: FilingProgress, model: String) {
-        guard suggesting != nil else { return }
-        progressBar.isIndeterminate = false
-        progressBar.maxValue = Double(max(1, progress.total))
-        progressBar.doubleValue = Double(progress.done)
-        suggestingLine = progress.total == 0 ? "No loose files to look at."
-            : "Asking \(model): \(progress.done) of \(progress.total) files done…"
-        render()
-    }
-
-    /// After the go-ahead for a costly run: the folders are read now.
-    func suggestingRead() {
-        suggestingLine = "Reading your folders…"
-        render()
+    /// The banner for a run that ended, on the first page to look.
+    private func showEnding(of runner: FilingRunner) {
+        switch runner.takeEnding() {
+        case .ran(let run, let record)?:
+            lastRunFile = record
+            showBannerMessage(Self.summary(of: run), action: .showRecord)
+        case .nothing?:
+            showBannerMessage("Nothing was asked.")
+        case nil:
+            break
+        }
     }
 
     /// Asks before a run that would cost more than a little: how many requests, and about how much. True to go
     /// on.
     func confirmCost(requests: Int, estimate: Double, model: String) async -> Bool {
-        suggestingLine = "Waiting for your go-ahead…"
-        render()
         let alert = NSAlert()
         alert.messageText = "This takes about \(requests) requests: roughly \(FilingMoney.said(estimate))"
         alert.informativeText = "That is what \(model) usually costs for this much. Nothing moves until you file the suggestions."
@@ -208,9 +200,7 @@ extension FilingViewController {
     }
 
     @objc func stopSuggesting(_ sender: Any?) {
-        suggestingWork?.cancel()
-        suggestingLine = "Stopping…"
-        render()
+        runner?.stop()
     }
 
     @objc func showRunRecord(_ sender: Any?) {

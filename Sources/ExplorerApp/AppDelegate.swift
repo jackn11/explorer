@@ -305,6 +305,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         }
     }
 
+    /// A run of Filing's assistant under way is stopped and kept as far as it was answered before Explorer quits
+    /// (`FilingQuit`); with none under way nothing is waited for.
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let asking = services?.filing?.asking, FilingQuit.isNeeded(asking) else { return .terminateNow }
+        let autopilot = filingAutopilot
+        Task {
+            await FilingQuit.keepRuns(asking: asking, autopilot: autopilot)
+            sender.reply(toApplicationShouldTerminate: true)
+        }
+        return .terminateLater
+    }
+
     /// The windows and tabs as they are now are what comes back at the next launch.
     func applicationWillTerminate(_ notification: Notification) {
         session?.saveNow()

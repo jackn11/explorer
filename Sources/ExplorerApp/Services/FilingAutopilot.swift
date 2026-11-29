@@ -83,7 +83,8 @@ import Foundation
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 try? await Task.sleep(for: Self.checkEvery)
-                guard let self else { return }
+                // Stopped while it waited: no look after that.
+                guard !Task.isCancelled, let self else { return }
                 await self.check()
             }
         }
