@@ -88,9 +88,16 @@ extension FilingViewController {
                 return
             }
             if let limit = answer.limit {
+                // The note a press left when the old limit was reached goes once the limit is no longer reached.
+                let pressNote = Self.limitNote(money.limit)
                 money.limit = limit
                 // A limit raised lets waiting items be asked about at the next look.
                 money.note = nil
+                // Still reached, it stays, naming the limit there is now.
+                if self.noteLabel.stringValue == pressNote {
+                    self.noteLabel.stringValue = money.isReached() ? Self.limitNote(limit) : ""
+                    self.noteLabel.toolTip = self.noteLabel.stringValue.isEmpty ? nil : self.noteLabel.stringValue
+                }
             }
             // What is set up decides the button's title.
             self.render()
@@ -112,8 +119,7 @@ extension FilingViewController {
         }
         // One limit for every run: once this month's runs have cost it, a press asks nothing either.
         if asking.money.isReached() {
-            let line = FilingMoney.reached(asking.money.limit)
-            showBannerMessage(line.prefix(1).uppercased() + line.dropFirst() + ".")
+            showBannerMessage(Self.limitNote(asking.money.limit))
             return
         }
         let started = asking.runner.start(filing: filing, asking: asking, service: service, files: files) { [weak self] requests, estimate, model in
@@ -188,6 +194,12 @@ extension FilingViewController {
         case nil:
             break
         }
+    }
+
+    /// What a press says when this month's runs have cost the limit: "This month’s limit of $10 is reached."
+    static func limitNote(_ limit: Double) -> String {
+        let line = FilingMoney.reached(limit)
+        return line.prefix(1).uppercased() + line.dropFirst() + "."
     }
 
     /// Asks before a run that would cost more than a little: how many requests, and about how much. True to go

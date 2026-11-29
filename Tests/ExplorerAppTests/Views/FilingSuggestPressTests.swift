@@ -13,6 +13,9 @@ extension UITests {
         nonisolated final class LeavingModel: FilingModel, @unchecked Sendable {
             let name = "gpt-6.2-sol"
             let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+            /// What each request is said to have taken in: at $2 a million, 2,000 make 0.4¢.
+            let inputTokens: Int
+            init(inputTokens: Int = 2_000) { self.inputTokens = inputTokens }
             // The lock guards `count`.
             private let lock = NSLock()
             private var count = 0
@@ -24,7 +27,7 @@ extension UITests {
                 let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
                 let files = asked.filter { !$0.isEmpty && !$0.hasSuffix(":") }.map { ["file": $0, "action": "leave", "to": "", "reason": "Unclear"] }
                 let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
-                return FilingReply(text: text, model: name, inputTokens: 2_000, cachedTokens: 0, outputTokens: 200)
+                return FilingReply(text: text, model: name, inputTokens: inputTokens, cachedTokens: 0, outputTokens: 200)
             }
         }
 
@@ -232,6 +235,45 @@ extension UITests {
             page.suggestClicked(nil)
             #expect(page.suggesting == nil && model.asked == first)
             #expect(page.noteLabel.stringValue == "This month’s limit of \(FilingMoney.said(0.001)) is reached." && page.banner.isHidden)
+        }
+
+        @Test func aLimitRaisedInPaymentAndModelTakesThePressNoteAwayOnceItIsNoLongerReached() async throws {
+            defer { HiddenWindows.closeAll() }
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            // A run here costs about $6: 3,000,000 tokens in at the stand-in's $2 a million.
+            let model = LeavingModel(inputTokens: 3_000_000)
+            let world = TestWorld()
+            var filing = records(home, setup: .inMemory(key: "sk-test"), model: model)
+            filing.asking!.money = .inMemory(limit: 2)
+            world.services.useFiling(filing)
+            let money = filing.asking!.money
+            let (page, window) = try await pageInAWindow(world, home: home)
+            page.suggestClicked(nil)
+            await page.suggesting?.value
+            #expect(money.isReached() && money.spent() > 5)
+            page.suggestClicked(nil)
+            #expect(page.noteLabel.stringValue == "This month’s limit of $2 is reached.")
+
+            // Raised, but still below what the month has cost: the note stays, with the limit there is now.
+            page.showPaymentAndModel(nil)
+            let sheet = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            sheet.limitPopup.selectItem(withTitle: "$5 a Month")
+            sheet.confirm(nil)
+            #expect(money.limit == 5 && money.isReached())
+            #expect(page.noteLabel.stringValue == "This month’s limit of $5 is reached.")
+
+            // Raised past it (No Limit): the note goes, and a press asks again.
+            page.showPaymentAndModel(nil)
+            let again = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
+            again.limitPopup.selectItem(withTitle: "No Limit")
+            again.confirm(nil)
+            #expect(money.limit == 0 && !money.isReached() && page.noteLabel.stringValue.isEmpty)
+            let before = model.asked
+            page.suggestClicked(nil)
+            await page.suggesting?.value
+            #expect(model.asked > before)
         }
 
         @Test func aPressThatWouldCostMoreThanADollarIsConfirmedFirst() async throws {
