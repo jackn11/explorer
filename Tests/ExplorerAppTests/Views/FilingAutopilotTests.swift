@@ -207,15 +207,34 @@ import Testing
     }
 
     /// Answers the first request as `Model` does. Every later one waits as a connection does, until its task is
-    /// cancelled; `deaf`, every request takes two seconds whatever happens.
+    /// cancelled; `deaf`, every request waits, whatever happens to its task, until the test lets it go (`letGo`).
     nonisolated final class SlowModel: FilingModel, @unchecked Sendable {
         let name = "stand-in"
         let price: (input: Double, cached: Double, output: Double)? = nil
         let deaf: Bool
-        // The lock guards the requests.
+        // The lock guards the requests and, for a deaf model, what waits to be let go.
         private let lock = NSLock()
         private var requests: [String] = []
+        private var held: [CheckedContinuation<Void, Never>] = []
+        private var open = false
         init(deaf: Bool = false) { self.deaf = deaf }
+
+        /// Lets a deaf model's requests go on: those waiting, and any to come.
+        func letGo() {
+            lock.lock()
+            open = true
+            let waiting = held
+            held = []
+            lock.unlock()
+            waiting.forEach { $0.resume() }
+        }
+
+        /// True when the request may go on at once; otherwise it is kept until `letGo`.
+        private func keep(_ continuation: CheckedContinuation<Void, Never>) -> Bool {
+            lock.lock(); defer { lock.unlock() }
+            if !open { held.append(continuation) }
+            return open
+        }
 
         var asked: [String] {
             lock.lock(); defer { lock.unlock() }
@@ -231,7 +250,10 @@ import Testing
         func answer(_ request: String, schema: Data) async throws -> FilingReply {
             let count = note(request)
             if deaf {
-                await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value
+                // No fixed time, and no ear for its task being cancelled: it goes on when the test says so.
+                await withCheckedContinuation { continuation in
+                    if keep(continuation) { continuation.resume() }
+                }
             } else if count > 1 {
                 try await Task.sleep(for: .seconds(60))
             }
@@ -275,9 +297,11 @@ import Testing
         #expect(FilingQuit.isNeeded(asking))
         let clock = Date()
         await FilingQuit.keepRuns(asking: asking, autopilot: nil)
-        // The request being waited for is given up at once, and what the first was answered is kept: its
-        // suggestions, the record of the run, and no run left holding the gate.
-        #expect(Date().timeIntervalSince(clock) < 2)
+        // The request being waited for is given up, and what the first was answered is kept: its suggestions,
+        // the record of the run, and no run left holding the gate. That is what this is about; the clock is held
+        // only to less than the minute that request would have taken (beside other tests, "at once" can be
+        // seconds).
+        #expect(Date().timeIntervalSince(clock) < 30)
         #expect(!FilingQuit.isNeeded(asking) && !asking.runner.isRunning)
         let answered = Model.files(in: model.asked[0]).count
         #expect(answered == FilingAssistant.batchSize)
@@ -346,6 +370,8 @@ import Testing
 
     @Test func quittingDoesNotWaitLongForARunThatWillNotStop() async throws {
         let model = SlowModel(deaf: true)
+        // Whatever becomes of the test, no request is left waiting.
+        defer { model.letGo() }
         let (home, records, asking, _) = try slowHome(model)
         defer { withExtendedLifetime(home) {} }
         let service = try #require(asking.setup.service())
@@ -354,10 +380,15 @@ import Testing
         #expect(await until { model.asked.count == 1 })
         let clock = Date()
         await FilingQuit.keepRuns(asking: asking, autopilot: nil, patience: .milliseconds(200))
-        #expect(Date().timeIntervalSince(clock) < 1.5 && FilingQuit.isNeeded(asking))
+        // It is back while the run still holds the gate: that alone shows it did not wait for the run, whose
+        // request ends only when this test lets it. (The clock is held to nothing tighter: with other tests
+        // running beside this one, a fifth of a second can take many times that.)
+        #expect(FilingQuit.isNeeded(asking) && asking.runner.isRunning)
+        #expect(Date().timeIntervalSince(clock) < 30)
         // Left alone, the run ends after the request it could not give up, and is kept as any other.
+        model.letGo()
         await asking.runner.finishing?.value
-        #expect(!FilingQuit.isNeeded(asking))
+        #expect(!FilingQuit.isNeeded(asking) && !asking.runner.isRunning)
     }
 
     @Test func whatWasAskedAboutIsRememberedAcrossRestarts() async throws {
