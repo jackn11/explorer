@@ -208,7 +208,7 @@ public enum FileItemReader {
     /// volume gives a new modification date at each read. A folder of 20,000 plain files is read in a
     /// seventh of the time this way.
     struct FolderReader {
-        private var kinds: [String: String?] = [:]
+        private var kinds: [String: String] = [:]
         private var folderIsInCloud: Bool
         private var filesAsked = 0
         /// How many files of a folder that does not say it is in the cloud are asked for their cloud state all
@@ -252,7 +252,10 @@ public enum FileItemReader {
                 kind = known
             } else {
                 kind = (try? url.resourceValues(forKeys: [.localizedTypeDescriptionKey]))?.localizedTypeDescription
-                kinds[kindKey] = kind
+                // Only an answer is kept: no answer for one item says nothing about the others of its type, and the
+                // next of them asks again. (For an item that went away after the walk the system still answers, from
+                // the type the walk fetched: tried. This is for whatever else can leave one item without an answer.)
+                if let kind { kinds[kindKey] = kind }
             }
 
             var tags: [String] = []
