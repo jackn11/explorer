@@ -206,15 +206,20 @@ public actor ProposalStore {
     /// added (it goes with its folder, as what stays in a loose folder does); one for an item that already has a
     /// proposal waiting replaces it (the older is marked out of date). `insideAsked`: the
     /// loose folders these proposals come from asking about anew; what was waiting for things inside them is out
-    /// of date too (the new answer for the folder says where they go, or new proposals do).
+    /// of date too (the new answer for the folder says where they go, or new proposals do). `fromRun`: the run
+    /// the proposals come from; what that same run gave earlier for things inside those folders is part of the
+    /// new answer and stays.
     @discardableResult
-    public func add(_ new: [Proposal], insideAsked: Set<String> = []) -> [Proposal] {
+    public func add(_ new: [Proposal], insideAsked: Set<String> = [], fromRun: String? = nil) -> [Proposal] {
         refresh()
         var added: [Proposal] = []
         var replaced: [String] = []
         // (Not what the user chose a place for: that is the user's word about the item, and it stands until a
         // new suggestion for that item takes it over, below.)
-        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true && chosen[waiting.id] == nil { replaced.append(waiting.id) }
+        for waiting in pendingNow() where waiting.inside.map(insideAsked.contains) == true && chosen[waiting.id] == nil {
+            if let fromRun, waiting.batch == fromRun { continue }
+            replaced.append(waiting.id)
+        }
         // A place the user chose for the item (`chosen`) is the user's word about the item, not about one
         // suggestion: it goes over to the proposal that replaces the one it was made for.
         var carried: [(from: String, to: Proposal, choice: Chosen)] = []
@@ -285,7 +290,7 @@ public actor ProposalStore {
     /// added.
     @discardableResult
     public func take(_ delivery: FilingDelivery) -> [Proposal] {
-        let added = add(delivery.proposals, insideAsked: Set(delivery.askedFolders))
+        let added = add(delivery.proposals, insideAsked: Set(delivery.askedFolders), fromRun: delivery.run)
         let waiting = Set(pendingNow().map(\.id))
         let gone = delivery.withdrawn.filter(waiting.contains)
         if !gone.isEmpty { decide(gone, .outOfDate) }

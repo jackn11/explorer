@@ -715,7 +715,10 @@ import Testing
         #expect(await store.untickedPending().isEmpty)
     }
 
-    @Test func aLooseFoldersAnswersAreGivenOnceEveryRequestAboutItIsAnswered() async throws {
+    /// What is suggested for things inside a loose folder is given as it comes; the folder's own proposal once
+    /// every request about the folder is answered. (All of it was held until then: for a large folder, asked about
+    /// in several requests, nothing showed until the last was answered.)
+    @Test func whatIsInsideALooseFolderIsGivenAsItComesAndTheFolderItselfOnceItIsAnsweredWhole() async throws {
         let home = try Home()
         try addTrip(to: home)
         let survey = home.survey()
@@ -728,18 +731,68 @@ import Testing
         ])
         let given = Given()
         let store = ProposalStore()
+        let waitingAfter = Kept<[String]>()
         // Waiting from an earlier run: a place for a file in the folder.
         var old = Proposal(by: "m", item: URL(fileURLWithPath: trip + "/Hotel booking.pdf"), action: .move, to: home.home.appendingPathComponent("Home"), reason: "")
         old.inside = trip
         await store.add([old])
         let run = await FilingAssistant.run(survey: survey, model: model, only: ["Downloads/Lisbon trip"], batchSize: 4, pieceSize: 3,
-                                            deliver: { given.add($0); await store.take($0) })
+                                            deliver: {
+                                                given.add($0)
+                                                await store.take($0)
+                                                waitingAfter.add(await store.pending().map(\.itemURL.lastPathComponent).sorted())
+                                            })
         #expect(model.asked.count == 2)
-        // Nothing after the first request: moving the folder then would take the tram's picture along.
-        #expect(given.all.count == 1)
-        #expect(given.all[0].proposals.map(\.itemURL.lastPathComponent) == ["Lisbon trip", "Map.pdf", "Tram.jpg"])
-        #expect(given.all[0].askedFolders == [trip] && given.all[0].proposals.map(\.id) == run.proposals.map(\.id))
-        #expect(await store.pending().map(\.id) == run.proposals.map(\.id))
+        // After the first request: the place for the map, which lies in the folder. Not the folder's own: moving
+        // the folder then would take the tram's picture along. What waited from the earlier run still waits: the
+        // folder is not answered whole yet.
+        #expect(given.all.count == 2)
+        #expect(given.all[0].proposals.map(\.itemURL.lastPathComponent) == ["Map.pdf"] && given.all[0].askedFolders == [] && given.all[0].run == run.id)
+        #expect(waitingAfter.all.first == ["Hotel booking.pdf", "Map.pdf"])
+        // After the second: the folder's own, and the tram's picture. The folder is answered whole: what waited
+        // for things inside it from the earlier run is out of date, and what this run gave for the map stays.
+        #expect(given.all[1].proposals.map(\.itemURL.lastPathComponent) == ["Lisbon trip", "Tram.jpg"] && given.all[1].askedFolders == [trip])
+        #expect(waitingAfter.all.last == ["Lisbon trip", "Map.pdf", "Tram.jpg"])
+        #expect(Set(given.all.flatMap(\.proposals).map(\.id)) == Set(run.proposals.map(\.id)) && run.proposals.count == 3)
+        #expect(Set(await store.pending().map(\.id)) == Set(run.proposals.map(\.id)))
+    }
+
+    /// A run stopped before a loose folder was answered whole leaves what waited for things inside it from an
+    /// earlier run, beside what it gave itself.
+    @Test func whatWaitedInsideALooseFolderStaysWhenTheRunEndsBeforeTheFolderIsAnsweredWhole() async throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let trip = home.home.appendingPathComponent("Downloads/Lisbon trip").standardized.path
+        // The first piece is answered; every request after it fails.
+        let model = AnswersOnce([Self.answer("Downloads/Lisbon trip", "move", "Travel/Lisbon"), Self.answer("Downloads/Lisbon trip/Map.pdf", "move", "Home/Bills")])
+        let store = ProposalStore()
+        var old = Proposal(by: "m", item: URL(fileURLWithPath: trip + "/Hotel booking.pdf"), action: .move, to: home.home.appendingPathComponent("Home"), reason: "")
+        old.inside = trip
+        await store.add([old])
+        let run = await FilingAssistant.run(survey: survey, model: model, only: ["Downloads/Lisbon trip"], batchSize: 4, pieceSize: 3,
+                                            deliver: { await store.take($0) })
+        #expect(run.failedCalls >= 1 && (run.askedFolders ?? []).isEmpty)
+        let waiting = await store.pending().map(\.itemURL.lastPathComponent).sorted()
+        #expect(waiting.contains("Hotel booking.pdf") && waiting.contains("Map.pdf"))
+    }
+
+    /// Answers its first request with what it was given and fails every request after it.
+    nonisolated final class AnswersOnce: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        let first: [[String: String]]
+        private let lock = NSLock()
+        private var requests = 0
+        init(_ first: [[String: String]]) { self.first = first }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let number = lock.withLock { () -> Int in
+                requests += 1
+                return requests
+            }
+            if number > 1 { throw URLError(.timedOut) }
+            return FilingReply(text: StandIn.text(of: first), model: name)
+        }
     }
 
     @Test func whatAModelWritesIsGivenWhileItWrites() async throws {
