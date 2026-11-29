@@ -144,7 +144,7 @@ public final class DirectoryLister: Sendable {
         // the folder itself is listed like any folder (checked: both options leave that alone).
         let options: FileManager.DirectoryEnumerationOptions = [.skipsSubdirectoryDescendants, .skipsPackageDescendants]
         let enumerator = FileManager.default.enumerator(
-            at: folder, includingPropertiesForKeys: FileItemReader.keys, options: options,
+            at: folder, includingPropertiesForKeys: FileItemReader.listingKeys, options: options,
             errorHandler: { url, error in
                 // An error for the folder itself ends the listing; one for a child only loses that child
                 // (it was removed while the folder was being read, and the watcher reports that).
@@ -153,6 +153,8 @@ public final class DirectoryLister: Sendable {
             })
         guard let enumerator else { return .other("The folder could not be read.") }
 
+        // Asks the system only for what the fetched facts do not already tell (see `FolderReader`).
+        var reader = FileItemReader.FolderReader(folder: folder)
         var batch: [FileItem] = []
         var limit = max(batches.first, 1)
         var lastDelivery = DispatchTime.now().uptimeNanoseconds
@@ -168,7 +170,7 @@ public final class DirectoryLister: Sendable {
                         return
                     }
                     // An item that cannot be read was removed while the folder was being read.
-                    guard let url = next as? URL, let item = try? FileItemReader.item(reading: url) else { continue }
+                    guard let url = next as? URL, let item = try? reader.item(reading: url) else { continue }
                     batch.append(item)
                     if batch.count >= limit {
                         onBatch(batch)

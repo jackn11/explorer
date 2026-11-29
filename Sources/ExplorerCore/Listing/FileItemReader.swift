@@ -163,6 +163,135 @@ public enum FileItemReader {
         return made
     }
 
+    // MARK: A folder's items, for a listing
+
+    /// What a folder's enumerator fetches while it walks, for `FolderReader`: the facts that cost next to
+    /// nothing (7 µs an item for all of them), and three that say which items have to be asked for more
+    /// (`contentType`, `mayHaveExtendedAttributes`, `hasHiddenExtension`: another 2 to 4 µs together).
+    public static let listingKeys: [URLResourceKey] = [
+        .nameKey,
+        .isDirectoryKey, .isPackageKey, .isApplicationKey, .isSymbolicLinkKey, .isAliasFileKey, .isHiddenKey,
+        .isUserImmutableKey, .isVolumeKey,
+        .fileSizeKey, .fileAllocatedSizeKey, .totalFileSizeKey, .totalFileAllocatedSizeKey,
+        .creationDateKey, .contentModificationDateKey, .addedToDirectoryDateKey,
+        .labelNumberKey,
+        .fileIdentifierKey, .volumeUUIDStringKey, .volumeURLKey,
+        .contentTypeKey, .mayHaveExtendedAttributesKey, .hasHiddenExtensionKey,
+    ]
+    static let listingKeySet = Set(listingKeys)
+
+    /// Reads the items of one folder as a listing does. Every item comes out exactly as `item(reading:)`
+    /// makes it; what differs is how much the system is asked. Four of the things a listing shows cost ten
+    /// times what all the rest cost together (see `keys`), and for most items the answer is known without
+    /// asking:
+    ///
+    ///  - **The shown name** is the name on disk, with ":" shown as "/", for a plain file whose extension is
+    ///    not hidden and whose name is in plain Latin letters (`isShownAsItIs`). It is asked for folders (a
+    ///    package or a system folder can be shown under another name), for applications (the system shows a
+    ///    bare program it takes for one with ".app" after its name), links and aliases, for files that hide
+    ///    their extension, and for any other name: the system puts direction marks around a name that starts
+    ///    in Hebrew or Arabic, and shows "?" for a line break in a name.
+    ///  - **The kind** is the same for every item of one type with one extension: it is asked once for
+    ///    each, for as long as this reader lives (one listing; the system's answer can change when an app
+    ///    is installed, so nothing is kept longer).
+    ///  - **Tags** are kept in an extended attribute: an item that has none has no tags.
+    ///  - **The cloud state** is asked for every folder (a folder can be where a cloud provider's files
+    ///    begin), and for files only in a folder that is itself in the cloud: iCloud's folders, its
+    ///    containers and the folder above them all say of themselves that they are. Should a provider's
+    ///    folder not say so while its files do, the files are still asked: the first few files of every
+    ///    folder that are not hidden are asked whatever the folder says (hidden ones are the kind a provider
+    ///    never syncs), and once a file or a folder in it is found to be in the cloud, so is every file
+    ///    after it.
+    ///
+    /// Compared with reading everything, item by item, over 400,000 items in this Mac's folders (the home,
+    /// /Applications, /Library, /System/Library, /usr): the same for every one, but for two files whose
+    /// volume gives a new modification date at each read. A folder of 20,000 plain files is read in a
+    /// seventh of the time this way.
+    struct FolderReader {
+        private var kinds: [String: String?] = [:]
+        private var folderIsInCloud: Bool
+        private var filesAsked = 0
+        /// How many files of a folder that does not say it is in the cloud are asked for their cloud state all
+        /// the same (files that are not hidden).
+        static let filesAskedAnyway = 8
+
+        /// `folder`: the folder whose items will be read.
+        init(folder: URL) {
+            folderIsInCloud = (try? URL(fileURLWithPath: folder.path).resourceValues(forKeys: [.isUbiquitousItemKey]))?.isUbiquitousItem == true
+        }
+
+        /// True for a name the system shows as it is on disk (but for ":"): one made of the printing
+        /// characters of ASCII and of Latin letters with their accents (U+00A0 to U+024F) only. Tried on this
+        /// Mac over names in many scripts: the system changed only names starting in a script written from
+        /// right to left and names holding a control character, neither of which is in these ranges. Every
+        /// other name is asked of the system, so nothing rests on that list being complete.
+        static func isShownAsItIs(_ name: String) -> Bool {
+            name.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) || (0xA0...0x24F).contains($0.value) }
+        }
+
+        /// The item at `url`, which the folder's enumerator handed out with `listingKeys` fetched. Throws
+        /// as `item(reading:)` does. The caller has made sure nothing can be downloaded.
+        mutating func item(reading url: URL) throws -> FileItem {
+            let values = try url.resourceValues(forKeys: FileItemReader.listingKeySet)
+            let isDirectory = values.isDirectory ?? false
+            let name = values.name ?? url.lastPathComponent
+
+            var shown = name.replacingOccurrences(of: ":", with: "/")
+            let isPlainFile = !isDirectory && values.isApplication != true && values.isPackage != true && values.isSymbolicLink != true
+                && values.isAliasFile != true && values.isVolume != true
+            if !isPlainFile || values.hasHiddenExtension != false || !Self.isShownAsItIs(name),
+               let localized = (try? url.resourceValues(forKeys: [.localizedNameKey]))?.localizedName {
+                shown = localized
+            }
+
+            let flags = [isDirectory, values.isPackage ?? false, values.isApplication ?? false, values.isSymbolicLink ?? false,
+                         values.isAliasFile ?? false, values.isVolume ?? false].map { $0 ? "1" : "0" }.joined()
+            let kindKey = (values.contentType?.identifier ?? "") + "\u{0}" + url.pathExtension.lowercased() + "\u{0}" + flags
+            let kind: String?
+            if let known = kinds[kindKey] {
+                kind = known
+            } else {
+                kind = (try? url.resourceValues(forKeys: [.localizedTypeDescriptionKey]))?.localizedTypeDescription
+                kinds[kindKey] = kind
+            }
+
+            var tags: [String] = []
+            if values.mayHaveExtendedAttributes != false {
+                tags = (try? url.resourceValues(forKeys: [.tagNamesKey]))?.tagNames ?? []
+            }
+
+            var cloud: URLResourceValues?
+            let askedAnyway = !isDirectory && !folderIsInCloud && filesAsked < Self.filesAskedAnyway
+                && values.isHidden != true && !name.hasPrefix(".")
+            if isDirectory || folderIsInCloud || askedAnyway {
+                cloud = try? url.resourceValues(forKeys: FileItemReader.cloudKeySet)
+                if askedAnyway { filesAsked += 1 }
+                // Something in this folder is in the cloud: every file after it is asked.
+                if cloud?.isUbiquitousItem == true { folderIsInCloud = true }
+            }
+            var sharer: CloudState.Sharer?
+            if cloud?.ubiquitousItemIsShared == true {
+                let shared = try? url.resourceValues(forKeys: FileItemReader.sharerKeySet)
+                sharer = FileItemReader.sharer(role: shared?.ubiquitousSharedItemCurrentUserRole, owner: shared?.ubiquitousSharedItemOwnerNameComponents)
+            }
+
+            // The item's own URL, made from the path's bytes (see `item(reading:)`).
+            var itemURL: URL
+            if let path = FilePaths.path(of: url) {
+                itemURL = FilePaths.url(path, isDirectory: isDirectory)
+            } else {
+                itemURL = url
+                itemURL.removeAllCachedResourceValues()
+            }
+            var made = FileItemReader.item(itemURL, values: values, cloud: cloud)
+            made.displayName = shown
+            made.kind = kind
+            made.tags = tags
+            made.cloud?.sharer = sharer
+            return made
+        }
+    }
+
     /// The cloud state for the values of `cloudKeys`: present only for items a cloud provider syncs (iCloud
     /// Drive and the like). For anything else the system gives no value at all for `isUbiquitous`.
     static func cloudState(isUbiquitous: Bool?, status: URLUbiquitousItemDownloadingStatus?, isDownloading: Bool?,
