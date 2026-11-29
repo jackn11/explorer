@@ -13,9 +13,9 @@ import Foundation
 ///   minutes, or with a download's ending) waits.
 /// - **Nothing is asked about twice.** What was asked about is written down beside the record of changes
 ///   ("Filing Asked.json"), so a restart does not ask again.
-/// - **The month's limit** (`FilingMoney.limit`) stops the asking when the runs Explorer started have cost that
-///   much; and a single run that would cost more than `FilingMoney.mostForOneRun` (a large folder) is left for
-///   the user to start.
+/// - **The month's limit** (`FilingMoney.limit`) stops the asking when this month's runs have cost that much,
+///   the ones the user started included (one limit for every run); and a single run that would cost more than
+///   `FilingMoney.mostForOneRun` (a large folder) is left for the user to start.
 /// - **A run that fails** (a refused key, no credit left, no network) pauses the asking for half an hour, so a
 ///   fault never turns into a request a minute.
 ///
@@ -139,9 +139,9 @@ import Foundation
 
         // The month's limit, and what was left for the user before (asked again only when something changed).
         let limit = money.limit
-        let spent = money.spent(inMonthOf: now, automaticOnly: true)
+        let spent = money.spent(inMonthOf: now)
         if limit > 0, spent >= limit {
-            say("Automatic suggestions are paused: this month’s limit of \(FilingMoney.said(limit)) is reached.")
+            say("Automatic suggestions are paused: " + FilingMoney.reached(limit) + ".")
             return nil
         }
         let chosen = Array(fresh.prefix(Self.mostPerRun))

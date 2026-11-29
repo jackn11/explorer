@@ -212,6 +212,28 @@ extension UITests {
             #expect(page.noteLabel.stringValue == "No loose files in Downloads or on the Desktop." && page.banner.isHidden)
         }
 
+        @Test func aPressOnceThisMonthsLimitIsReachedAsksNothing() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = LeavingModel()
+            let world = TestWorld()
+            var filing = records(home, setup: .inMemory(key: "sk-test"), model: model)
+            // Below what one run costs here (2,000 tokens in and 200 out at the stand-in's price).
+            filing.asking!.money = .inMemory(limit: 0.001)
+            world.services.useFiling(filing)
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.suggestClicked(nil)
+            await page.suggesting?.value
+            let first = model.asked
+            #expect(first >= 1 && filing.asking!.money.isReached())
+            // The month's limit is reached by a run the user started: the next press asks nothing and says why.
+            page.suggestClicked(nil)
+            #expect(page.suggesting == nil && model.asked == first)
+            #expect(page.noteLabel.stringValue == "This month’s limit of \(FilingMoney.said(0.001)) is reached." && page.banner.isHidden)
+        }
+
         @Test func aPressThatWouldCostMoreThanADollarIsConfirmedFirst() async throws {
             let home = try BrowserScratch()
             try home.makeFolder("Downloads")
@@ -262,8 +284,6 @@ extension UITests {
             sheet.somethingChanged(nil)
             sheet.limitPopup.selectItem(withTitle: "No Limit")
             sheet.automaticBox.state = .off
-            sheet.automaticChanged(nil)
-            #expect(!sheet.limitPopup.isEnabled)
             sheet.confirm(nil)
             #expect(window.attachedSheet == nil)
             #expect(setup.choice().model == "gpt-6-luna" && !setup.automatic() && filing.asking!.money.limit == 0)
@@ -281,7 +301,6 @@ extension UITests {
             NSApp.sendAction(try #require(button.action), to: button.target, from: button)
             let third = try #require(window.attachedSheet?.contentViewController as? FilingAskSheet)
             third.automaticBox.state = .on
-            third.automaticChanged(nil)
             third.runsClicked(nil)
             #expect(window.attachedSheet == nil && setup.automatic())
             let controller = try #require(window.windowController as? BrowserWindowController)

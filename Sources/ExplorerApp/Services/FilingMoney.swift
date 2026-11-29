@@ -1,9 +1,9 @@
 import ExplorerCore
 import Foundation
 
-/// What asking the filing assistant has cost, run by run, and the most Explorer may spend in a month on
-/// suggestions it starts by itself. One line a run in "Filing Spend.jsonl" beside the record of changes, appended
-/// and never rewritten; kept in memory only for tests.
+/// What asking the filing assistant has cost, run by run, and the most suggestions may cost in a month, the ones
+/// Explorer starts by itself and the ones the user asks for alike. One line a run in "Filing Spend.jsonl" beside
+/// the record of changes, appended and never rewritten; kept in memory only for tests.
 ///
 /// Why there is a limit: asking about a file costs about a tenth of a cent with the larger model, more in a larger
 /// home (a request shows the folders that may matter for its files), and Explorer asks by itself when new files
@@ -25,7 +25,7 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         public var automatic: Bool
     }
 
-    /// Dollars a month for the runs Explorer starts by itself, until the user chooses otherwise.
+    /// Dollars a month for every run, until the user chooses otherwise.
     public static let defaultLimit = 10.0
     /// The limits offered; 0 is none.
     public static let limits: [Double] = [2, 5, 10, 20, 50, 0]
@@ -65,7 +65,7 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         return FilingMoney(file: nil, limit: { box.value }, saveLimit: { box.value = $0 })
     }
 
-    /// Dollars a month for the runs Explorer starts by itself; 0 for no limit.
+    /// Dollars a month for every run, whoever started it; 0 for no limit.
     public var limit: Double {
         get { max(0, readLimit()) }
         set { writeLimit(max(0, newValue)) }
@@ -103,6 +103,18 @@ public nonisolated final class FilingMoney: @unchecked Sendable {
         } else {
             try? data.write(to: file)
         }
+    }
+
+    /// Whether this month's runs, whoever started them, have cost the limit (never, with no limit).
+    public func isReached(inMonthOf date: Date = Date()) -> Bool {
+        let limit = self.limit
+        return limit > 0 && spent(inMonthOf: date) >= limit
+    }
+
+    /// The words for a limit that is reached, as the Filing page says them: "this month’s limit of $10 is
+    /// reached".
+    public static func reached(_ limit: Double) -> String {
+        "this month’s limit of \(said(limit)) is reached"
     }
 
     /// What was spent in the month `date` is in: on every run, or only on those Explorer started by itself.

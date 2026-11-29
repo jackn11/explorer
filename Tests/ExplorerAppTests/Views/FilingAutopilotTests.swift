@@ -512,6 +512,21 @@ import Testing
         #expect(model.asked.count == 2 && money.note == nil)
     }
 
+    @Test func whatARunTheUserStartedCostCountsTowardTheSameLimit() async throws {
+        let home = try Home()
+        let (autopilot, model, records) = setUp(home, limit: 0.001)
+        let money = records.asking!.money
+        // A run the user started, written down as a press writes it.
+        let run = await FilingAssistant.run(survey: HomeSurvey.make(home: home.url, reading: .bytes), model: model)
+        money.record(run, automatic: false, at: home.start)
+        #expect(money.spent(inMonthOf: home.start) >= 0.001 && money.spent(inMonthOf: home.start, automaticOnly: true) == 0)
+        // One limit for every run: Explorer asks nothing by itself this month, and the page says why.
+        _ = await autopilot.check(now: home.start)
+        #expect(await autopilot.check(now: home.start + 10 * minute) == nil)
+        #expect(model.asked.count == 1)
+        #expect(money.note == "Automatic suggestions are paused: this month’s limit of \(FilingMoney.said(0.001)) is reached.")
+    }
+
     @Test func aFolderThatWouldCostTooMuchIsLeftForTheUserAndTheRestAskedAbout() async throws {
         let home = try Home()
         // 600 files in one folder: about $1.20 at what an item usually costs, more than the dollar Explorer spends

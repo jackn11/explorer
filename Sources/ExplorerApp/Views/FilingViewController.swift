@@ -79,7 +79,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     let putBackAllButton = NSButton(title: "Put Back All", target: nil, action: nil)
     // Asking a model.
     let suggestButton = NSButton(title: "Suggest Places…", target: nil, action: nil)
-    /// What the asking has cost this month, the limit for what Explorer asks by itself, and the runs.
+    /// Payment and Model: how the asking is paid for, the model, suggesting automatically, the month's limit for
+    /// every run, what this month has cost, and the runs.
     let optionsButton = NSButton(title: "", target: nil, action: nil)
     let progressBar = NSProgressIndicator()
     let stopButton = NSButton(title: "Stop", target: nil, action: nil)

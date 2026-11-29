@@ -41,7 +41,7 @@ public nonisolated struct FilingAsking: Sendable {
     /// The run a person started from a Filing page, which is the app's and not the page's: it is kept, written
     /// down and done with whether or not that page is still there.
     public let runner = FilingRunner()
-    /// What the asking has cost and the month's limit for what Explorer asks by itself (kept in memory unless set).
+    /// What the asking has cost and the month's limit for every run (kept in memory unless set).
     public var money = FilingMoney.inMemory()
 
     public init(home: URL, reading: HomeSurvey.Reading, runs: FilingRunStore, setup: FilingSetup, credit: FilingCreditDesk? = nil,

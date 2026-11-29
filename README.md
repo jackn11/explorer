@@ -111,8 +111,8 @@ Asking a model costs a little each time. The first time, you choose one of two w
   those two have been tried.
 
 Once it is set up, Explorer also suggests places for new files by itself, about ten minutes after they
-arrive, and stops at $10 a month. The round button beside Suggest Places changes how you pay, turns that
-off or changes the limit.
+arrive. Suggestions stop for the month once they have cost $10, whichever way they were asked for. The
+round button beside Suggest Places turns the automatic ones off, changes how you pay or changes the limit.
 
 [Privacy details](#privacy-details) lists what is sent to the model.
 
