@@ -990,8 +990,12 @@ final class ColumnResizeHandle: NSView {
         NSRect(x: bounds.maxX - 1, y: bounds.minY, width: 1, height: bounds.height).fill()
     }
 
+    /// The last pane's divider can lie on the window's own edge: there the pointer is the divider's only short
+    /// of the strip the window is resized from, which keeps its resize arrows.
     override func resetCursorRects() {
-        addCursorRect(bounds, cursor: NSCursor.columnResize(directions: [.left, .right]))
+        let own = clearOfTheWindowsEdges(bounds)
+        guard !own.isEmpty else { return }
+        addCursorRect(own, cursor: NSCursor.columnResize(directions: [.left, .right]))
     }
 
     override func mouseDown(with event: NSEvent) {

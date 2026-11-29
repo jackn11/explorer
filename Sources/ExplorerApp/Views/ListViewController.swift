@@ -265,6 +265,14 @@ final class ListTextCellView: NSTableCellView {
 /// heading's right edge then falls where Finder's does (a point left of where it stood; measured pixel by
 /// pixel, 2026-11-26). The titles and the arrow are placed a point further in to make up for it.
 final class ListHeaderView: NSTableHeaderView {
+    /// A column's border can lie on the window's own edge: the header's pointer for dragging it is set only
+    /// short of the strip the window is resized from, which keeps its resize arrows.
+    override func addCursorRect(_ rect: NSRect, cursor: NSCursor) {
+        let own = clearOfTheWindowsEdges(rect)
+        guard !own.isEmpty else { return }
+        super.addCursorRect(own, cursor: cursor)
+    }
+
     override func headerRect(ofColumn column: Int) -> NSRect {
         var rect = super.headerRect(ofColumn: column)
         guard !rect.isEmpty else { return rect }
