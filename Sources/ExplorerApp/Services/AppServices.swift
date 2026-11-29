@@ -106,6 +106,10 @@ public struct AppServices {
     /// system; tests have none (they say what is held themselves, and must not depend on what is held on
     /// the Mac they run on) unless one gives its own answer.
     public var heldModifiers: (() -> NSEvent.ModifierFlags)?
+    /// Puts up a pointer while a drag is over a place of the window (the no-entry pointer over a row that
+    /// cannot take what is dragged, as Finder shows it). The app sets the system's pointer; tests have none
+    /// (a test must never change the pointer on the Mac it runs on) unless one records them.
+    public var dragPointer: ((NSCursor) -> Void)?
 
     public init(feedback: any UserFeedback, pasteboard: NSPasteboard, workspace: any WorkspaceOpening,
                 info: any InfoShowing, windows: any WindowPresenting, store: any KeyValueStoring, savesInterfaceState: Bool,
@@ -179,6 +183,7 @@ public struct AppServices {
                                                       backups: SessionStore.defaultFile.deletingLastPathComponent()
                                                           .appendingPathComponent("Backups", isDirectory: true))
         services.heldModifiers = { NSEvent.modifierFlags }
+        services.dragPointer = { $0.set() }
         services.updates = SparkleUpdates()
         services.trashFolders = { await Task.detached { TrashFolders.all() }.value }
         services.trashProbe = .system

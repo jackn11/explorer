@@ -491,6 +491,85 @@ extension UITests {
             #expect(rig.spy.askedAbout == [[file]])
         }
 
+        /// Files dropped on AirDrop's row go to the system's AirDrop window, as files dropped on the AirDrop
+        /// page do. When AirDrop cannot take them, the drop fails with the error sound.
+        @Test func filesDroppedOnTheAirDropRowGoToAirDrop() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let airDrop = try #require(rig.node("AirDrop"))
+            let file = URL(fileURLWithPath: "/fixtures/a/seed catalogue.pdf")
+            let drag = FakeDraggingInfo(files: [file], sequence: 1)
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: drag, proposedItem: airDrop, proposedChildIndex: NSOutlineViewDropOnItemIndex) == .copy)
+            #expect(rig.sidebar.outlineView(rig.outline, acceptDrop: drag, item: airDrop, childIndex: NSOutlineViewDropOnItemIndex))
+            #expect(rig.world.workspace.airDropped == [[file]])
+            #expect(rig.world.feedback.errorSounds == 0)
+            // A drag without files.
+            let empty = FakeDraggingInfo(files: [], sequence: 2)
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: empty, proposedItem: airDrop, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
+            // AirDrop refuses (Wi-Fi off).
+            rig.world.workspace.airDropAccepts = false
+            #expect(!rig.sidebar.outlineView(rig.outline, acceptDrop: drag, item: airDrop, childIndex: NSOutlineViewDropOnItemIndex))
+            #expect(rig.world.feedback.errorSounds == 1)
+        }
+
+        /// Files held over a row that cannot take them (a folder that may not be changed, as the top of the
+        /// startup disk; Recents) get Finder's no-entry pointer; over a row that takes them the pointer is the
+        /// drag's own again (with the plus for a copy), and so it is when the drag leaves the sidebar. A
+        /// favourite moved among the favourites never gets it.
+        @Test func filesHeldOverARowThatCannotTakeThemGetTheNoEntryPointer() async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try ScratchFolder()
+            let open = scratch.url.appendingPathComponent("Open", isDirectory: true)
+            let locked = scratch.url.appendingPathComponent("Locked", isDirectory: true)
+            for folder in [open, locked] { try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true) }
+            try FileManager.default.setAttributes([.posixPermissions: 0o555], ofItemAtPath: locked.path)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: locked.path) }
+            let file = scratch.url.appendingPathComponent("notes.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            var pointers: [NSCursor] = []
+            world.services.dragPointer = { pointers.append($0) }
+            let rig = try makeRig(Fixture.snapshot(favorites: [
+                SidebarItem(id: "favorite:8", title: "Open", kind: .folder(open), url: open),
+                SidebarItem(id: "favorite:9", title: "Locked", kind: .folder(locked), url: locked),
+            ]), world: world)
+            rig.sidebar.drops.modifiers = { [] }
+            let drag = FakeDraggingInfo(files: [file], sequence: 1)
+            func hold(over title: String, _ drag: FakeDraggingInfo = drag) throws -> NSDragOperation {
+                let node = try #require(rig.node(title))
+                return rig.sidebar.outlineView(rig.outline, validateDrop: drag, proposedItem: node, proposedChildIndex: NSOutlineViewDropOnItemIndex)
+            }
+            #expect(try hold(over: "Open") == .move)
+            #expect(pointers.isEmpty)
+            #expect(try hold(over: "Locked") == [])
+            #expect(pointers.last == NSCursor.operationNotAllowed)
+            #expect(try hold(over: "Recents") == [])
+            #expect(pointers.last == NSCursor.operationNotAllowed)
+            #expect(try hold(over: "Open") == .move)
+            #expect(pointers.last == NSCursor.arrow)
+            let count = pointers.count
+            #expect(try hold(over: "Open") == .move)
+            #expect(pointers.count == count)
+            // Back to a refusal, then out of the sidebar.
+            #expect(try hold(over: "Locked") == [])
+            rig.outline.draggingExited(drag)
+            #expect(pointers.last == NSCursor.arrow)
+            #expect(!rig.sidebar.showsNoEntryPointer)
+            // A copy (only copying allowed by where the files come from): the pointer with the plus.
+            let copying = FakeDraggingInfo(files: [file], sequence: 2, allows: [.copy])
+            #expect(try hold(over: "Locked", copying) == [])
+            #expect(try hold(over: "Open", copying) == .copy)
+            #expect(pointers.last == NSCursor.dragCopy)
+            // A favourite moved where it already is: refused, with no pointer of the sidebar's.
+            let before = pointers.count
+            let moving = FakeDraggingInfo(files: [], sequence: 3)
+            moving.draggingPasteboard.declareTypes([SidebarFavorites.dragType], owner: nil)
+            moving.draggingPasteboard.setString("9", forType: SidebarFavorites.dragType)
+            let heading = try #require((0..<rig.outline.numberOfRows).compactMap { rig.outline.item(atRow: $0) as? SidebarNode }.first { $0.id == "section:favorites" })
+            #expect(rig.sidebar.outlineView(rig.outline, validateDrop: moving, proposedItem: heading, proposedChildIndex: 2) == [])
+            #expect(pointers.count == before)
+        }
+
         // MARK: Changing the favourites (Finder's own list; a stand-in here)
 
         /// Adding a favourite changes Finder's own sidebar, so the user is asked once. "Cancel" changes
