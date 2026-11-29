@@ -882,6 +882,85 @@ extension UITests {
             #expect(names(in: downloads) == ["scan.pdf", "Setup.dmg"] && names(in: world.trash.folder).isEmpty)
         }
 
+        /// A place the user chose (a folder, or the Trash) holds when the page is made again, as it is each time
+        /// it is shown; it goes with its suggestion when that is replaced; filing writes it down as before.
+        @Test func aChosenPlaceHoldsOnTheNextPageAndGoesWithItsSuggestion() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let garden = scratch.url.appendingPathComponent("Documents/Garden")
+            let scan = scratch.makeFile("Downloads/scan.pdf")
+            let disk = scratch.makeFile("Downloads/Setup.dmg")
+            let seeds = scratch.makeFile("Downloads/seeds.pdf")
+            let photo = scratch.makeFile("Downloads/photo.jpg")
+            await records.proposals.add([
+                Proposal(by: "test model", item: scan, action: .leave, reason: "can't tell"),
+                Proposal(by: "test model", item: disk, action: .leave, reason: "unclear"),
+                Proposal(by: "test model", item: seeds, action: .move, to: bills, reason: "a bill?"),
+                Proposal(by: "test model", item: photo, action: .leave, reason: "a picture"),
+            ])
+            await show(page)
+            func id(_ name: String, on page: FilingViewController) throws -> String {
+                try #require(page.proposals.first { $0.itemURL.lastPathComponent == name }?.id)
+            }
+            // The scan to a folder, the installer and the photo to the Trash, the seeds to the garden instead of the bills.
+            let scanID = try id("scan.pdf", on: page), diskID = try id("Setup.dmg", on: page)
+            let photoID = try id("photo.jpg", on: page), seedsID = try id("seeds.pdf", on: page)
+            page.choose([scanID], .folder(bills))
+            page.choose([diskID, photoID], .trash)
+            page.choose([seedsID], .folder(garden))
+            await page.marking?.value
+
+            // Another place looked at, and back: a new page with every choice, each ticked and in its group.
+            func newPage() async -> FilingViewController {
+                let fresh = FilingViewController(services: world.services)
+                fresh.loadViewIfNeeded()
+                await show(fresh)
+                return fresh
+            }
+            // Folders by their paths: one made later is written without the slash a folder that exists has.
+            func place(_ choice: FilingViewController.Choice?) -> String? {
+                switch choice {
+                case .folder(let folder)?: folder.standardized.path
+                case .trash?: "Trash"
+                case nil: nil
+                }
+            }
+            func isGroup(of folder: URL) -> (FilingViewController.ReviewGroup.Kind) -> Bool {
+                { kind in
+                    if case .move(let shown) = kind { return shown.standardized.path == folder.standardized.path }
+                    return false
+                }
+            }
+            var next = await newPage()
+            #expect(place(next.choices[scanID]) == bills.standardized.path)
+            #expect(place(next.choices[diskID]) == "Trash" && place(next.choices[photoID]) == "Trash")
+            #expect(place(next.choices[seedsID]) == garden.standardized.path)
+            #expect(Set(next.tickedProposals().map(\.itemURL.lastPathComponent)) == ["scan.pdf", "Setup.dmg", "seeds.pdf", "photo.jpg"])
+            #expect(try heading(next) { $0 == .trash }.group.ids.count == 2)
+            #expect(try heading(next, isGroup(of: bills)).group.ids == [scanID])
+            #expect(try heading(next, isGroup(of: garden)).group.ids == [seedsID])
+            // Unticked on that page, a chosen place stays chosen and the box stays off on the page after.
+            next.setTicked([photoID], false)
+            await next.marking?.value
+
+            // A new suggestion for the scan takes the place of the one the choice was for: the choice goes with it.
+            await records.proposals.add([Proposal(by: "test model", item: scan, action: .move, to: garden, reason: "a garden plan")])
+            next = await newPage()
+            let newScanID = try id("scan.pdf", on: next)
+            #expect(newScanID != scanID && next.choices[newScanID] == nil)
+            #expect(next.choices.count == 3)
+            #expect(Set(next.tickedProposals().map(\.itemURL.lastPathComponent)) == ["scan.pdf", "Setup.dmg", "seeds.pdf"])
+
+            // Filing writes down what was chosen, as before: the Trash, and a folder other than the suggested one.
+            next.fileTicked(nil)
+            await next.working?.value
+            #expect(names(in: world.trash.folder) == ["Setup.dmg"] && names(in: garden) == ["seeds.pdf", "scan.pdf"])
+            let decided = await records.proposals.all()
+            #expect(decided.first { $0.proposal.id == diskID }?.decided?.trash == true)
+            #expect(decided.first { $0.proposal.id == seedsID }?.decided?.to == garden.standardized.path)
+            #expect(await records.proposals.choicesPending().isEmpty)
+        }
+
         /// One suggestion at a time, from the right-click menu: File Elsewhere… and Move to Trash work whatever was
         /// suggested (a move, the Trash, or leaving it where it is), a later choice replacing an earlier one; what
         /// stays where it is has no box until it is given a place.

@@ -386,4 +386,26 @@ import Testing
         try file("Downloads/photo.jpg", text: "another picture")
         #expect(await store.suggestedBefore([photo]).isEmpty)
     }
+
+    @Test func aChosenPlaceIsWrittenDownAndKeptWhileItsSuggestionWaits() async throws {
+        defer { cleanUp() }
+        let path = folder.appendingPathComponent("Proposals.jsonl")
+        let store = ProposalStore(file: path)
+        let report = try file("Downloads/report.pdf")
+        let notes = try file("Downloads/notes.txt")
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let added = await store.add([Proposal(by: "model", item: report, action: .leave, reason: "can't tell"),
+                                     Proposal(by: "model", item: notes, action: .move, to: work, reason: "work notes")])
+        await store.chooseTrash([added[0].id])
+        await store.choose([added[0].id, added[1].id], folder: work)
+        await store.chooseTrash([added[1].id])
+        // The last choice for each counts, and another program reads the same.
+        let read = await ProposalStore(file: path).choicesPending()
+        #expect(read[added[0].id]?.to == work.standardized.path && read[added[0].id]?.trash == nil)
+        #expect(read[added[1].id]?.trash == true && read[added[1].id]?.to == nil)
+        // Once its suggestion is decided or replaced, a choice is gone.
+        await store.decide([added[0].id], .filed)
+        await store.add([Proposal(by: "model", item: notes, action: .leave, reason: "again")])
+        #expect(await store.choicesPending().isEmpty)
+    }
 }

@@ -125,6 +125,7 @@ public actor ProposalStore {
         var proposal: Proposal?
         var decision: Decided?
         var tick: Tick?
+        var choice: Chosen?
     }
 
     /// The user ticked or unticked a waiting proposal. Only the last mark for a proposal counts.
@@ -132,6 +133,17 @@ public actor ProposalStore {
         public var id: String
         public var ticked: Bool
         public var time: Date
+    }
+
+    /// The user gave a waiting proposal's item a place of their own instead of the suggested one: a folder (`to`),
+    /// or the Trash. Only the last for a proposal counts.
+    public struct Chosen: Codable, Sendable, Equatable {
+        public var id: String
+        public var to: String?
+        public var trash: Bool?
+        public var time: Date
+
+        public var toURL: URL? { to.map { URL(fileURLWithPath: $0, isDirectory: true) } }
     }
 
     public struct Decided: Codable, Sendable, Equatable {
@@ -151,6 +163,8 @@ public actor ProposalStore {
     private var decisions: [String: Decided] = [:]
     /// The proposals whose last mark is unticked.
     private var unticked: Set<String> = []
+    /// The place the user chose for each proposal, by its id.
+    private var chosen: [String: Chosen] = [:]
     private var readUpTo: UInt64 = 0
 
     public init(file: URL?) {
@@ -208,6 +222,30 @@ public actor ProposalStore {
         let made = ids.map { Tick(id: $0, ticked: ticked, time: time) }
         write(made.map { Line(tick: $0) })
         for tick in made { apply(tick) }
+    }
+
+    /// Notes that the user chose a folder for these proposals' items instead of the suggested one (written as it
+    /// happens, so that it holds when the page is shown again).
+    public func choose(_ ids: [String], folder: URL, at time: Date = Date()) {
+        keepChoices(ids.map { Chosen(id: $0, to: folder.standardized.path, trash: nil, time: time) })
+    }
+
+    /// Notes that the user chose the Trash for these proposals' items instead of what was suggested.
+    public func chooseTrash(_ ids: [String], at time: Date = Date()) {
+        keepChoices(ids.map { Chosen(id: $0, to: nil, trash: true, time: time) })
+    }
+
+    /// The places the user chose for waiting proposals, by proposal id.
+    public func choicesPending() -> [String: Chosen] {
+        refresh()
+        let waiting = Set(pendingNow().map(\.id))
+        return chosen.filter { waiting.contains($0.key) }
+    }
+
+    private func keepChoices(_ made: [Chosen]) {
+        refresh()
+        write(made.map { Line(choice: $0) })
+        for choice in made { chosen[choice.id] = choice }
     }
 
     /// The waiting proposals the user unticked.
@@ -337,6 +375,7 @@ public actor ProposalStore {
             if let proposal = line.proposal { keep([proposal]) }
             if let decided = line.decision { decisions[decided.id] = decided }
             if let tick = line.tick { apply(tick) }
+            if let choice = line.choice { chosen[choice.id] = choice }
         }
         readUpTo += UInt64(whole.count)
     }

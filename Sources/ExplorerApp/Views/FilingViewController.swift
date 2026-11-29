@@ -91,10 +91,22 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     enum Choice: Equatable {
         case folder(URL)
         case trash
+
+        /// A choice as the records keep it.
+        init?(_ chosen: ProposalStore.Chosen) {
+            if chosen.trash == true {
+                self = .trash
+            } else if let folder = chosen.toURL {
+                self = .folder(folder)
+            } else {
+                return nil
+            }
+        }
     }
 
     /// The user's own choices, by proposal. Any waiting suggestion can be given one, a suggestion to leave the
-    /// item where it is too; a later choice replaces an earlier one.
+    /// item where it is too; a later choice replaces an earlier one. Written down as they are made, and read back
+    /// when the page is made again.
     private(set) var choices: [String: Choice] = [:]
     /// The folder dialog that was opened from this page, while it is open; tests wait for it.
     private(set) var choosing: Task<Void, Never>?
@@ -561,8 +573,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         let asked = generation
         loading = Task { [weak self] in
             let waiting = await filing.proposals.pending()
-            // Unticked by the user before, on this page or one shown earlier: it stays unticked.
+            // Unticked by the user before, on this page or one shown earlier: it stays unticked. A place the user
+            // chose instead of the suggested one stays chosen.
             let unticked = await filing.proposals.untickedPending()
+            let chosen = await filing.proposals.choicesPending()
             let changes = Array(await filing.changes.all().suffix(Self.historyLimit).reversed())
             let trashFolders = filing.trashFolders
             let facts = await Task.detached { () -> (current: [String: Bool], existing: Set<String>, whereabouts: [String: Whereabouts], inside: [String: [String]?]) in
@@ -588,11 +602,16 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             self.filesInside = facts.inside
             self.records = changes
             self.whereabouts = facts.whereabouts
+            // What this page chose itself is newer than what is written down (it is written as it is made).
+            for (id, choice) in chosen where self.choices[id] == nil {
+                if let made = Choice(choice) { self.choices[id] = made }
+            }
             for proposal in waiting where !self.seen.contains(proposal.id) {
                 self.seen.insert(proposal.id)
                 // A flagged suggestion (the Trash for something that is no copy, a new folder that looks like a kept
-                // one) is the user's to tick.
-                if proposal.action != .leave, proposal.flag == nil, facts.current[proposal.id] == true, !unticked.contains(proposal.id) {
+                // one) is the user's to tick; one the user chose a place for is ticked, as choosing it ticked it.
+                let wanted = chosen[proposal.id] != nil || (proposal.action != .leave && proposal.flag == nil)
+                if wanted, facts.current[proposal.id] == true, !unticked.contains(proposal.id) {
                     self.ticked.insert(proposal.id)
                 }
             }
@@ -1399,11 +1418,17 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             choices[id] = choice
             if isCurrent(id), ticked.insert(id).inserted { ticking.append(id) }
         }
-        // A tick the choice made is written down like one made by hand (`setTicked`).
-        if !ticking.isEmpty, let filing = services.filing {
+        // The choice is written down, and so is a tick it made, like one made by hand (`setTicked`): both hold when
+        // the page is shown again.
+        let chose = ids.filter { proposal($0) != nil }
+        if !chose.isEmpty, let filing = services.filing {
             marking = Task { [previous = marking] in
                 await previous?.value
-                await filing.proposals.mark(ticking, ticked: true)
+                switch choice {
+                case .folder(let folder): await filing.proposals.choose(chose, folder: folder)
+                case .trash: await filing.proposals.chooseTrash(chose)
+                }
+                if !ticking.isEmpty { await filing.proposals.mark(ticking, ticked: true) }
             }
         }
         rebuildRows()
