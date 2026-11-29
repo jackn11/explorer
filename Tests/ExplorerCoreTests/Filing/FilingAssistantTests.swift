@@ -251,6 +251,34 @@ import Testing
         #expect(dropped.top.files == 1 && dropped.top.identicalTo == nil)
         #expect(dropped.items.map(\.path) == ["Home/Bills", "Home/Bills/Water bill 2026-09.pdf"])
         #expect(dropped.items[1].identicalTo == nil)
+        // What was dropped is loose for this survey, not kept: the folder is not among the kept folders, nor is
+        // anything in it, and the request does not show it as a folder that keeps those files.
+        #expect(survey.folders["Home"] == nil && survey.folders["Home/Bills"] == nil && !survey.order.contains { $0 == "Home" || $0.hasPrefix("Home/") })
+    }
+
+    /// Files dropped from a kept folder are not shown as files that folder already keeps: the folder is shown
+    /// with what else it holds (its other files, its subfolders), so that where the dropped ones belong is
+    /// asked afresh. (Shown both ways, each was answered "already where it belongs".)
+    @Test func filesDroppedFromAKeptFolderAreNotAlsoShownAsKeptThere() throws {
+        let home = try Home()
+        let kitchen = home.home.appendingPathComponent("Documents/Kitchen")
+        for (path, text) in [("Rye loaf.pdf", "Rye loaf, the recipe"), ("Sourdough starter.pdf", "Notes on the sourdough starter"), ("Oven manual.pdf", "Oven manual"),
+                             ("Soups/Leek and potato.pdf", "Leek and potato soup"), ("Cakes/Lemon drizzle.pdf", "Lemon drizzle cake")] {
+            let url = kitchen.appendingPathComponent(path)
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: url)
+        }
+        let dropped = ["Rye loaf.pdf", "Sourdough starter.pdf"].map { kitchen.appendingPathComponent($0) }
+        let survey = HomeSurvey.make(home: home.home, extra: dropped, only: Set(dropped.map { HomeSurvey.path(of: $0, home: home.home) }), reading: .bytes)
+        #expect(survey.loose.map(\.path) == ["Documents/Kitchen/Rye loaf.pdf", "Documents/Kitchen/Sourdough starter.pdf"])
+        // The folder keeps what was not dropped, and its subfolders are kept folders as before.
+        #expect(survey.folders["Documents/Kitchen"]?.map(\.name) == ["Oven manual.pdf"])
+        #expect(survey.folders["Documents/Kitchen/Soups"]?.map(\.name) == ["Leek and potato.pdf"])
+        #expect(survey.order.contains("Documents/Kitchen") && survey.order.contains("Documents/Kitchen/Cakes"))
+        // The request: the two files are asked about, and the folder is not said to hold them.
+        let text = FilingPrompt.folders(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey))
+        #expect(text.contains("Documents/Kitchen/  (1 file") && !text.contains("newest: Rye") && !text.contains("newest: Sourdough"))
+        #expect(!text.components(separatedBy: "\n").contains { $0.hasPrefix("    Rye ") || $0.hasPrefix("    Sourdough ") })
     }
 
     /// A trip's folder in Downloads: two files, a folder with a file in it, a hidden file.

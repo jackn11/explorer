@@ -323,7 +323,28 @@ public struct HomeSurvey: Sendable {
         survey.repositories = repositories
         survey.looseFolders = folderList
         survey.markCopies()
+        survey.leaveOutOfTheKept(extra.map { Self.path(of: $0, home: home) })
         return survey
+    }
+
+    /// Takes what is asked about outright (dropped on the Filing page) out of the kept folders: for this survey it
+    /// is loose, not kept. Left in, a file dropped from a kept folder was shown to the model twice, as a loose
+    /// file and as one of the files that folder already keeps, and the answer was that it is where it
+    /// belongs. (Done last: a copy of a dropped file lying in Downloads is still marked as its copy.)
+    mutating func leaveOutOfTheKept(_ asked: [String]) {
+        for path in asked {
+            if folders[path] != nil {
+                // A folder: it and every folder in it.
+                let inside = path + "/"
+                for key in folders.keys where key == path || key.hasPrefix(inside) { folders[key] = nil }
+                order.removeAll { $0 == path || $0.hasPrefix(inside) }
+                repositories = repositories.filter { $0 != path && !$0.hasPrefix(inside) }
+            } else if let slash = path.lastIndex(of: "/") {
+                // A file: no longer one of its folder's.
+                let parent = String(path[..<slash])
+                folders[parent]?.removeAll { $0.path == path }
+            }
+        }
     }
 
     /// A file named by its path from the home, or by its whole path when it is outside the home.
