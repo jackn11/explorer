@@ -155,6 +155,120 @@ import Testing
         #expect(model.asked.count == 1)
     }
 
+    /// Answers the first request as `Model` does. Every later one waits as a connection does, until its task is
+    /// cancelled; `deaf`, every request takes two seconds whatever happens.
+    nonisolated final class SlowModel: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        let deaf: Bool
+        // The lock guards the requests.
+        private let lock = NSLock()
+        private var requests: [String] = []
+        init(deaf: Bool = false) { self.deaf = deaf }
+
+        var asked: [String] {
+            lock.lock(); defer { lock.unlock() }
+            return requests
+        }
+
+        private func note(_ request: String) -> Int {
+            lock.lock(); defer { lock.unlock() }
+            requests.append(request)
+            return requests.count
+        }
+
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let count = note(request)
+            if deaf {
+                await Task.detached { try? await Task.sleep(for: .seconds(2)) }.value
+            } else if count > 1 {
+                try await Task.sleep(for: .seconds(60))
+            }
+            let files = Model.files(in: request).map { ["file": $0, "action": "leave", "to": "", "reason": "unclear"] }
+            return FilingReply(text: String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self), model: name)
+        }
+    }
+
+    /// A home with more loose files than one request holds, a model that answers only the first request, and
+    /// where the runs are kept.
+    private func slowHome(_ model: SlowModel) throws -> (Home, FilingRecords, FilingAsking, URL) {
+        let home = try Home()
+        // Plain files only: one suggestion for each that is answered for.
+        try FileManager.default.removeItem(at: home.url.appendingPathComponent("Downloads/Trip photos"))
+        for number in 1...FilingAssistant.batchSize { try home.make("Downloads/Scan \(number).pdf", "scan", age: 600) }
+        let runs = home.url.appendingPathComponent("Library/Runs")
+        var records = FilingRecords.inMemory()
+        records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(folder: runs), setup: .inMemory(key: "sk-test", automatic: true),
+                                      model: { _ in model })
+        return (home, records, try #require(records.asking), runs)
+    }
+
+    private func until(_ condition: () -> Bool) async -> Bool {
+        let end = Date().addingTimeInterval(5)
+        while !condition() && Date() < end { try? await Task.sleep(for: .milliseconds(10)) }
+        return condition()
+    }
+
+    private func kept(in runs: URL) -> Int { ((try? FileManager.default.contentsOfDirectory(atPath: runs.path)) ?? []).count }
+
+    @Test func aRunUnderWayIsStoppedAndKeptWhenExplorerQuits() async throws {
+        let model = SlowModel()
+        let (home, records, asking, runs) = try slowHome(model)
+        defer { withExtendedLifetime(home) {} }
+        #expect(!FilingQuit.isNeeded(asking))
+        let service = try #require(asking.setup.service())
+        let started = asking.runner.start(filing: records, asking: asking, service: service) { _, _, _ in true }
+        #expect(started)
+        // The first request is answered; the second is being waited for when Explorer quits.
+        #expect(await until { model.asked.count == 2 })
+        #expect(FilingQuit.isNeeded(asking))
+        let clock = Date()
+        await FilingQuit.keepRuns(asking: asking, autopilot: nil)
+        // The request being waited for is given up at once, and what the first was answered is kept: its
+        // suggestions, the record of the run, and no run left holding the gate.
+        #expect(Date().timeIntervalSince(clock) < 2)
+        #expect(!FilingQuit.isNeeded(asking) && !asking.runner.isRunning)
+        let answered = Model.files(in: model.asked[0]).count
+        #expect(answered == FilingAssistant.batchSize)
+        #expect(await records.proposals.pending().count == answered)
+        #expect(kept(in: runs) == 1)
+    }
+
+    @Test func aLookExplorerTookByItselfIsStoppedAndKeptWhenExplorerQuits() async throws {
+        let model = SlowModel()
+        let (home, records, asking, runs) = try slowHome(model)
+        let autopilot = FilingAutopilot(filing: records, asking: asking)
+        #expect(await autopilot.check(now: home.start) == nil)
+        let look = Task { await autopilot.check(now: home.start + 10 * minute) }
+        #expect(await until { model.asked.count == 2 })
+        #expect(FilingQuit.isNeeded(asking))
+        await FilingQuit.keepRuns(asking: asking, autopilot: autopilot)
+        // Kept before the quitting goes on, not some time after.
+        #expect(!FilingQuit.isNeeded(asking))
+        let answered = Model.files(in: model.asked[0]).count
+        #expect(answered == FilingAssistant.batchSize)
+        #expect(await records.proposals.pending().count == answered)
+        #expect(kept(in: runs) == 1)
+        let run = try #require(await look.value)
+        #expect(run.stopped && run.automatic == true)
+    }
+
+    @Test func quittingDoesNotWaitLongForARunThatWillNotStop() async throws {
+        let model = SlowModel(deaf: true)
+        let (home, records, asking, _) = try slowHome(model)
+        defer { withExtendedLifetime(home) {} }
+        let service = try #require(asking.setup.service())
+        let started = asking.runner.start(filing: records, asking: asking, service: service) { _, _, _ in true }
+        #expect(started)
+        #expect(await until { model.asked.count == 1 })
+        let clock = Date()
+        await FilingQuit.keepRuns(asking: asking, autopilot: nil, patience: .milliseconds(200))
+        #expect(Date().timeIntervalSince(clock) < 1.5 && FilingQuit.isNeeded(asking))
+        // Left alone, the run ends after the request it could not give up, and is kept as any other.
+        await asking.runner.finishing?.value
+        #expect(!FilingQuit.isNeeded(asking))
+    }
+
     @Test func whatWasAskedAboutIsRememberedAcrossRestarts() async throws {
         let home = try Home()
         let file = home.url.appendingPathComponent("Library/Filing Asked.json")

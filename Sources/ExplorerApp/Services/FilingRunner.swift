@@ -102,7 +102,8 @@ public final class FilingRunner {
         return true
     }
 
-    /// Stops the run under way after the request it is waiting for; what was answered until then is kept.
+    /// Stops the run under way: the request it is waiting for is given up, and what was answered until then
+    /// is kept.
     public func stop() {
         guard finishing != nil else { return }
         stopped = true

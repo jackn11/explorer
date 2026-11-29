@@ -58,6 +58,7 @@ public nonisolated struct FilingAsking: Sendable {
 /// Whether a run of the filing assistant is under way (the page's or the background's).
 public nonisolated final class FilingGate: @unchecked Sendable {
     private var taken = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
     private let lock = NSLock()
 
     public init() {}
@@ -71,7 +72,24 @@ public nonisolated final class FilingGate: @unchecked Sendable {
     }
 
     public func release() {
-        lock.lock(); taken = false; lock.unlock()
+        lock.lock()
+        taken = false
+        let free = waiting
+        waiting = []
+        lock.unlock()
+        free.forEach { $0.resume() }
+    }
+
+    /// Goes on once no run holds the gate (at once when none does). A run gives the gate back only when what it
+    /// brought has been kept, so this is also when nothing of a run is left to keep.
+    public func whenFree() async {
+        await withCheckedContinuation { continuation in
+            lock.lock()
+            let held = taken
+            if held { waiting.append(continuation) }
+            lock.unlock()
+            if !held { continuation.resume() }
+        }
     }
 
     public var isTaken: Bool { lock.lock(); defer { lock.unlock() }; return taken }
