@@ -40,13 +40,17 @@ public struct FilingService: Sendable, Equatable {
     public var price: FilingPrice?
     /// The key is one the credit service gave: its limit is the credit the user bought.
     public var onCredit: Bool
+    /// What else each request carries, as the text of a JSON object: the credit service's word for its model
+    /// (`FilingCreditClient.Model.request`). Nil for nothing more.
+    public var request: String?
 
-    public init(server: URL, key: String, model: String, price: FilingPrice? = nil, onCredit: Bool = false) {
+    public init(server: URL, key: String, model: String, price: FilingPrice? = nil, onCredit: Bool = false, request: String? = nil) {
         self.server = server
         self.key = key
         self.model = model
         self.price = price
         self.onCredit = onCredit
+        self.request = request
     }
 
     public static let openAI = URL(string: "https://api.openai.com/v1")!
@@ -83,7 +87,7 @@ public struct FilingService: Sendable, Equatable {
     public func asker(session: URLSession = .shared) -> any FilingModel {
         let asker: any FilingModel = server.host()?.lowercased() == "api.openai.com"
             ? OpenAIFiling(model: model, price: price?.tuple, key: key, endpoint: server.appendingPathComponent("responses"), session: session)
-            : ChatFiling(model: model, key: key, server: server, price: price?.tuple, session: session)
+            : ChatFiling(model: model, key: key, server: server, price: price?.tuple, extra: request, session: session)
         return onCredit ? CreditFiling(asker) : asker
     }
 }

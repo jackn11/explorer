@@ -15,19 +15,24 @@ public struct FilingCreditClient: Sendable {
         public var id: String
         /// What the sheet calls it ("Most accurate").
         public var name: String
-        /// What it costs, in a few words, in what the user pays ("about 30¢ per 100 files").
+        /// A few words the sheet shows in brackets after the name; empty for the name alone.
         public var about: String
         public var input: Double
         public var cached: Double
         public var output: Double
+        /// What else a request to this model carries, as the text of a JSON object
+        /// (`{"provider": {"data_collection": "deny"}}`): which of the model's hosts may run it, a limit on its
+        /// answer. The service measured the model asked exactly this way. Nil for nothing more.
+        public var request: String?
 
-        public init(id: String, name: String, about: String, input: Double, cached: Double, output: Double) {
+        public init(id: String, name: String, about: String, input: Double, cached: Double, output: Double, request: String? = nil) {
             self.id = id
             self.name = name
             self.about = about
             self.input = input
             self.cached = cached
             self.output = output
+            self.request = request
         }
 
         /// What the user pays for it: the server's price times `factor`.
@@ -103,8 +108,12 @@ public struct FilingCreditClient: Sendable {
     }
 
     /// What is sold. Needs no account.
+    ///
+    /// The offer and the account are asked for in their second version, which lists every model, those with a
+    /// `request` too. The first version is for apps that put nothing of a `request` into what they send: the
+    /// service offers them only models that need none.
     public func offer() async throws -> Offer {
-        let data = try await send("GET", "v1/offer", account: nil, body: nil)
+        let data = try await send("GET", "v2/offer", account: nil, body: nil)
         return try Self.decode(Offer.self, from: data)
     }
 
@@ -132,7 +141,7 @@ public struct FilingCreditClient: Sendable {
             var models: [Model]
             var topUps: [Int]
         }
-        let data = try await send("GET", "v1/account", account: token, body: nil)
+        let data = try await send("GET", "v2/account", account: token, body: nil)
         let wire = try Self.decode(Wire.self, from: data)
         return Account(leftCents: wire.credit.leftCents, boughtCents: wire.credit.boughtCents, pending: wire.pending, disabled: wire.disabled,
                        key: wire.key, offer: Offer(server: wire.server, factor: wire.factor, models: wire.models, topUps: wire.topUps))

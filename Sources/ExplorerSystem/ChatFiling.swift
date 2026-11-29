@@ -42,19 +42,27 @@ public struct ChatFiling: FilingModel {
     public let price: (input: Double, cached: Double, output: Double)?
     let key: String
     let endpoint: URL
+    /// What else each request carries, as the text of a JSON object; nil for nothing more.
+    let extra: String?
     let session: URLSession
     let waits: [Double]
 
     /// `server` is the address the API starts at ("https://openrouter.ai/api/v1"); `model` the model's name there.
+    /// `extra` is what else a request carries, as the text of a JSON object: say, which of a router's hosts may
+    /// run the model.
     public init(model: String, key: String, server: URL, price: (input: Double, cached: Double, output: Double)? = nil,
-                session: URLSession = .shared, waits: [Double] = [5, 10, 15]) {
+                extra: String? = nil, session: URLSession = .shared, waits: [Double] = [5, 10, 15]) {
         name = model
         self.price = price
         self.key = key
+        self.extra = extra
         endpoint = server.appendingPathComponent("chat/completions")
         self.session = session
         self.waits = waits
     }
+
+    /// The fields of a request that `extra` cannot set.
+    static let fixedFields: Set<String> = ["model", "messages", "response_format", PromptCache.key, "stream"]
 
     /// Said after the request where no schema can be sent.
     static let shapeInWords = "\n\nAnswer with one JSON object and nothing else, of this shape: "
@@ -78,6 +86,11 @@ public struct ChatFiling: FilingModel {
             text += Self.shapeInWords
         }
         body["messages"] = [["role": "user", "content": text]]
+        // What whoever named the model says a request to it carries. It adds to the request; the model, the text
+        // and the answer's shape are never its to set.
+        if let extra, let more = (try? JSONSerialization.jsonObject(with: Data(extra.utf8))) as? [String: Any] {
+            for (field, value) in more where !Self.fixedFields.contains(field) { body[field] = value }
+        }
         return try JSONSerialization.data(withJSONObject: body)
     }
 

@@ -70,7 +70,8 @@ public nonisolated struct FilingSetup: Sendable {
         case .credit:
             guard let key = secret(.creditKey), let offer = offer(),
                   let model = offer.models.first(where: { $0.id == choice.creditModel }) ?? offer.models.first else { return nil }
-            return FilingService(server: offer.server, key: key, model: model.id, price: model.price(times: offer.factor), onCredit: true)
+            return FilingService(server: offer.server, key: key, model: model.id, price: model.price(times: offer.factor), onCredit: true,
+                                 request: model.request)
         }
     }
 

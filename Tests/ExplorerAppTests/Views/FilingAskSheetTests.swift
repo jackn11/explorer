@@ -11,8 +11,9 @@ extension UITests {
     @Suite struct FilingAskSheetTests {
         nonisolated static let offer = FilingCreditClient.Offer(
             server: URL(string: "https://openrouter.ai/api/v1")!, factor: 1.5,
-            models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "about 30¢ per 100 files", input: 2.0, cached: 0.10, output: 10.0),
-                     .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "about 2¢ per 100 files", input: 0.10, cached: 0.01, output: 0.50)],
+            // The first by its name alone, the second with a few words after it: the sheet shows both ways.
+            models: [.init(id: "openai/gpt-6.2-sol", name: "Most accurate", about: "", input: 2.0, cached: 0.10, output: 10.0),
+                     .init(id: "openai/gpt-6-luna", name: "Cheaper", about: "a made-up note", input: 0.10, cached: 0.01, output: 0.50)],
             topUps: [500, 1000, 2000])
 
         /// A credit service in memory: what the account holds can be changed between looks.
@@ -196,7 +197,7 @@ extension UITests {
             #expect(sheet.providerControl.selectedSegment == 0)
             #expect(sheet.creditValue.stringValue == "None yet")
             #expect(sheet.creditButtons.arrangedSubviews.compactMap { ($0 as? NSButton)?.title } == ["Add $5", "Add $10", "Add $20"])
-            #expect(sheet.creditModelPopup.itemTitles == ["Most accurate (about 30¢ per 100 files)", "Cheaper (about 2¢ per 100 files)"])
+            #expect(sheet.creditModelPopup.itemTitles == ["Most accurate", "Cheaper (a made-up note)"])
             #expect(sheet.sentLabel.stringValue == "OpenRouter and whoever runs the model see your folder names and each file’s first words.")
             #expect(!sheet.suggestButton.isEnabled && sheet.statusLabel.stringValue.isEmpty)
 
@@ -397,6 +398,12 @@ extension UITests {
             #expect(credit.service()?.model == "openai/gpt-6.2-sol" && credit.service()?.price?.input == 3.0)
             // Credit never bought: nothing to ask with, whatever key of one's own is kept.
             #expect(FilingSetup.inMemory(key: "sk-own", choice: FilingChoice(provider: .credit), offer: Self.offer).service() == nil)
+            // What the credit service says a request to its model carries goes with it; a key of one's own carries nothing more.
+            #expect(service?.request == nil && own.service()?.request == nil)
+            var telling = Self.offer
+            telling.models[1].request = #"{"provider":{"data_collection":"deny"}}"#
+            let told = FilingSetup.inMemory(choice: FilingChoice(provider: .credit, creditModel: "openai/gpt-6-luna"), creditKey: "sk-made-up-credit", offer: telling)
+            #expect(told.service()?.request == #"{"provider":{"data_collection":"deny"}}"# && told.service()?.model == "openai/gpt-6-luna")
         }
 
         @Test func anAnswerIsKeptWholeOrNotAtAll() {

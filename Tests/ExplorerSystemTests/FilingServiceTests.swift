@@ -35,6 +35,12 @@ import Testing
         #expect(routed.name == "openai/gpt-6.2-sol" && routed.price == nil)
         let local = FilingService(server: URL(string: "http://localhost:11434/v1")!, key: "none", model: "some-model").asker()
         #expect((local as? ChatFiling)?.endpoint.absoluteString == "http://localhost:11434/v1/chat/completions")
+        #expect((routed as? ChatFiling)?.extra == nil && (local as? ChatFiling)?.extra == nil)
+
+        // What else a request carries goes to the asker as it is.
+        let more = #"{"provider":{"data_collection":"deny"}}"#
+        let told = FilingService(server: FilingService.openRouter, key: "sk-made-up", model: "maker/small-model", request: more).asker()
+        #expect((told as? ChatFiling)?.extra == more)
     }
 
     /// Answers with what it is given to throw, or with an empty list of files.
