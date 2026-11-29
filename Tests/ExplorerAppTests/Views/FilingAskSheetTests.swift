@@ -744,6 +744,17 @@ extension UITests {
             options.automaticBox.state = .off
             options.render()
             #expect(options.limitPopup.isEnabled)
+            // A limit that is none of the listed amounts has a row of its own, in its place among them, and Done
+            // with nothing touched leaves it alone (it was shown as $10, and Done made it $10).
+            let odd = FilingAskSheet(setup: setup, credit: nil, looseCount: 3, purpose: .options, limit: 15, spent: 0.42, showRuns: {},
+                                     notifications: NotificationCenter())
+            odd.loadViewIfNeeded()
+            #expect(odd.limitPopup.itemTitles == ["$2 a Month", "$5 a Month", "$10 a Month", "$15 a Month", "$20 a Month", "$50 a Month", "No Limit"])
+            #expect(odd.limitPopup.titleOfSelectedItem == "$15 a Month")
+            var oddAnswers: [FilingAskSheet.Answer?] = []
+            odd.onDone = { oddAnswers.append($0) }
+            odd.confirm(nil)
+            #expect(oddAnswers.count == 1 && oddAnswers.first??.limit == nil)
             // A limit left as it was is not in the answer; a limit changed is.
             var answers: [FilingAskSheet.Answer?] = []
             options.onDone = { answers.append($0) }

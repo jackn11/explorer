@@ -50,6 +50,54 @@ import Testing
         #expect(try String(contentsOf: file, encoding: .utf8).split(separator: "\n").count == 3)
     }
 
+    /// Answers its first request and fails every later one, as when a run is stopped or the server goes away.
+    nonisolated final class FirstOnly: FilingModel, @unchecked Sendable {
+        let name: String
+        let price: (input: Double, cached: Double, output: Double)?
+        // The lock guards `count`.
+        private let lock = NSLock()
+        private var count = 0
+        init(_ name: String, dollarsARequest: Double?) {
+            self.name = name
+            price = dollarsARequest.map { ($0, 0, 0) }
+        }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply {
+            let first = lock.withLock { () -> Bool in
+                count += 1
+                return count == 1
+            }
+            guard first else { throw CocoaError(.fileReadUnknown) }
+            let files = request.components(separatedBy: "LOOSE FILES\n").last?.split(separator: "\n").filter { !$0.hasPrefix(" ") } ?? []
+            let items = files.map { "{\"file\":\"\($0)\",\"action\":\"leave\",\"to\":\"\",\"reason\":\"\"}" }
+            return FilingReply(text: "{\"files\":[" + items.joined(separator: ",") + "]}", model: name, inputTokens: 1_000_000)
+        }
+    }
+
+    /// A run whose later requests were never answered asked about what the answered ones asked about, not about
+    /// every loose file it set out with: that many are counted for a model with no listed price, and that many
+    /// teach what an item costs.
+    @Test func aRunCutShortIsCountedForWhatWasAnswered() async throws {
+        let home = FileManager.default.temporaryDirectory.appendingPathComponent("filing-money-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: home) }
+        try FileManager.default.createDirectory(at: home.appendingPathComponent("Downloads"), withIntermediateDirectories: true)
+        for number in 1...100 { try Data("a".utf8).write(to: home.appendingPathComponent("Downloads/file \(number).pdf")) }
+        let survey = HomeSurvey.make(home: home, reading: .bytes)
+        // A model asked 40 at a time: the first request is answered, the others fail.
+        let unpriced = await FilingAssistant.run(survey: survey, model: FirstOnly("some/other-model", dollarsARequest: nil))
+        let answered = Set(unpriced.calls.filter { $0.reply != nil }.flatMap(\.files)).count
+        #expect(unpriced.looseFiles == 100 && answered == FilingAssistant.batchSize && unpriced.calls.contains { $0.reply == nil })
+        let money = FilingMoney.inMemory()
+        let january = Date(timeIntervalSince1970: 1_800_000_000)
+        money.record(unpriced, automatic: false, at: january)
+        // No listed price: what asking about that many usually costs, not about all hundred.
+        #expect(abs(money.spent(inMonthOf: january) - Double(answered) * 0.002) < 0.000001)
+        // A priced model: its cost is for the answered request, and so is what an item is taken to cost.
+        let priced = await FilingAssistant.run(survey: survey, model: FirstOnly("some/priced-model", dollarsARequest: 0.08))
+        let learning = FilingMoney.inMemory()
+        learning.record(priced, automatic: false, at: january)
+        #expect(abs(learning.perItem(model: "some/priced-model") - 0.08 / Double(answered)) < 0.000001)
+    }
+
     @Test func whatAnItemCostsIsLearntFromTheLargerRunsHere() async throws {
         let money = FilingMoney.inMemory()
         // Before any run: what the lab measured, for the model asked 200 items a request (under any server's name

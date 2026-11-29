@@ -231,9 +231,12 @@ public struct AppServices {
                 var reopened: [String] = []
                 for replay in replays {
                     if replay.undo {
-                        let again = await proposals.undo(run: replay.run)
-                        reopened += again
-                        changed = changed || !again.isEmpty
+                        // (Undone, also when no suggestion waits again: the undo of a Put Back takes its own
+                        // suggestion away, and the page has to hear of that too.)
+                        if let again = await proposals.undo(run: replay.run) {
+                            reopened += again
+                            changed = true
+                        }
                     } else {
                         changed = await proposals.redo(run: replay.run) || changed
                     }

@@ -224,6 +224,49 @@ public struct CreditFiling: FilingModel {
         }
     }
 
+    /// The answer as it is written, as the server's own asking gives it: without this a run on credit showed
+    /// nothing until a whole request (of up to 200 files) was answered, and Stop threw away what had been
+    /// written. A refusal for want of credit comes before any of the answer, and is waited out as in `answer`.
+    public func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+        AsyncThrowingStream { continuation in
+            let task = Task {
+                var waited = 0
+                var begun = false
+                while true {
+                    do {
+                        for try await piece in asking.answering(request, schema: schema) {
+                            begun = true
+                            if case .reply = piece { patience.spend() }
+                            continuation.yield(piece)
+                        }
+                        continuation.finish()
+                        return
+                    } catch let failure as ChatFiling.Failure {
+                        guard case .noCredit = failure, !begun else {
+                            continuation.finish(throwing: failure)
+                            return
+                        }
+                        guard waited > 0 || patience.take(), waited < waits.count else {
+                            continuation.finish(throwing: Failure.usedUp)
+                            return
+                        }
+                        do {
+                            try await Task.sleep(for: .seconds(waits[waited]))
+                        } catch {
+                            continuation.finish(throwing: error)
+                            return
+                        }
+                        waited += 1
+                    } catch {
+                        continuation.finish(throwing: error)
+                        return
+                    }
+                }
+            }
+            continuation.onTermination = { _ in task.cancel() }
+        }
+    }
+
     /// Whether this run may still wait for credit to arrive: once, and only before its first answer.
     private final class Patience: @unchecked Sendable {
         // The lock guards `left`.

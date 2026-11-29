@@ -189,6 +189,42 @@ extension UITests {
             try #require(window.attachedSheet?.contentViewController as? FilingAskSheet).cancel(nil)
         }
 
+        /// Files dropped on the page while Explorer is asking by itself are refused, as on the sidebar's Filing row:
+        /// taken, they were never asked about, though the page said their suggestions would show. And a page that
+        /// was closed leaves what a run came to for the page shown next.
+        @Test func aDropIsRefusedWhileAnythingIsAskingAndAClosedPageLetsGoOfTheRun() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            try home.makeFolder("Documents")
+            let report = home.makeFile("Documents/report.txt", contents: "the quarter's figures")
+            let model = LeavingModel()
+            let world = TestWorld()
+            let made = records(home, setup: .inMemory(key: "sk-test"), model: model)
+            world.services.useFiling(made)
+            let asking = try #require(made.asking)
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.show(.filing, selecting: [])
+            await page.loading?.value
+            let drop = try #require(page.view as? FilingDropView)
+
+            // Explorer's own run holds the gate; the page's runner is idle.
+            #expect(asking.gate.take() && !asking.runner.isRunning)
+            #expect(drop.onDrop?([report]) == false)
+            #expect(model.asked == 0 && page.noteLabel.stringValue.isEmpty)
+            asking.gate.release()
+
+            // Free again, the drop is taken and asked about. The page is closed before the run ends: what the run
+            // came to is still there to be told, by the page shown next.
+            #expect(drop.onDrop?([report]) == true)
+            #expect(asking.runner.isRunning)
+            page.close()
+            await asking.runner.finishing?.value
+            try await Task.sleep(for: .milliseconds(100))
+            #expect(model.asked == 1)
+            if case .ran? = asking.runner.takeEnding() {} else { Issue.record("the closed page took what the run came to") }
+        }
+
         @Test func aPressWithNothingLooseSaysSoAndStillLetsTheKeychainAsk() async throws {
             let home = try BrowserScratch()
             try home.makeFolder("Downloads")

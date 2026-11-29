@@ -371,11 +371,17 @@ final class FilingAskSheet: NSViewController {
             field.widthAnchor.constraint(equalToConstant: 360).isActive = true
         }
         automaticBox.state = automatic ? .on : .off
-        for amount in FilingMoney.limits {
+        // A limit that is none of the listed amounts has a row of its own, in its place among them: shown as
+        // another amount, pressing Done with nothing touched changed it to that amount.
+        var amounts = FilingMoney.limits
+        if !amounts.contains(limit) {
+            amounts.insert(limit, at: amounts.firstIndex { $0 == 0 || $0 > limit } ?? amounts.count)
+        }
+        for amount in amounts {
             limitPopup.addItem(withTitle: Self.limitTitle(amount))
             limitPopup.lastItem?.representedObject = amount
         }
-        limitPopup.selectItem(at: FilingMoney.limits.firstIndex(of: limit) ?? FilingMoney.limits.firstIndex(of: FilingMoney.defaultLimit) ?? 0)
+        limitPopup.selectItem(at: amounts.firstIndex(of: limit) ?? 0)
         limitPopup.setAccessibilityLabel("Limit")
         spentLabel.stringValue = spent.map(Self.spentText) ?? ""
         let spentRow = NSStackView(views: [spentLabel, runsButton])

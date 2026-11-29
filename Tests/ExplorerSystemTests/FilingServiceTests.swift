@@ -86,6 +86,59 @@ import Testing
         }
     }
 
+    /// Writes its answer in pieces, after refusing for want of credit as often as it is told to.
+    final class Writing: FilingModel, @unchecked Sendable {
+        let name = "stand-in"
+        let price: (input: Double, cached: Double, output: Double)? = nil
+        // The lock guards both.
+        private let lock = NSLock()
+        private var refusals: Int
+        private var count = 0
+        init(refusals: Int = 0) { self.refusals = refusals }
+        var asked: Int { lock.withLock { count } }
+        func answer(_ request: String, schema: Data) async throws -> FilingReply { FilingReply(text: "whole", model: name) }
+        func answering(_ request: String, schema: Data) -> AsyncThrowingStream<FilingPiece, Error> {
+            let refused = lock.withLock { () -> Bool in
+                count += 1
+                if refusals > 0 { refusals -= 1; return true }
+                return false
+            }
+            return AsyncThrowingStream { continuation in
+                if refused {
+                    continuation.finish(throwing: ChatFiling.Failure.noCredit("Key limit exceeded"))
+                    return
+                }
+                continuation.yield(.text("{\"files\":"))
+                continuation.yield(.text("[]}"))
+                continuation.yield(.reply(FilingReply(text: #"{"files":[]}"#, model: "stand-in")))
+                continuation.finish()
+            }
+        }
+    }
+
+    /// On credit the answer is shown as it is written, as with a key of one's own: the pieces are passed on, not
+    /// only the answer whole. A refusal for want of credit is waited out, or said, as for an answer asked whole.
+    @Test func onCreditTheAnswerComesAsItIsWritten() async throws {
+        func pieces(_ model: CreditFiling) async throws -> [FilingPiece] {
+            var got: [FilingPiece] = []
+            for try await piece in model.answering("ask", schema: Data()) { got.append(piece) }
+            return got
+        }
+        let written = try await pieces(CreditFiling(Writing()))
+        #expect(written == [.text("{\"files\":"), .text("[]}"), .reply(FilingReply(text: #"{"files":[]}"#, model: "stand-in"))])
+        // Credit just bought: refused twice, then written.
+        let arriving = Writing(refusals: 2)
+        #expect(try await pieces(CreditFiling(arriving, waits: [0, 0, 0])).count == 3 && arriving.asked == 3)
+        // None bought lately: said at the first refusal.
+        let empty = Writing(refusals: 100)
+        await #expect(throws: CreditFiling.Failure.usedUp) { _ = try await pieces(CreditFiling(empty)) }
+        #expect(empty.asked == 1)
+        // Never honoured: asked once more after each wait, then said.
+        let never = Writing(refusals: 100)
+        await #expect(throws: CreditFiling.Failure.usedUp) { _ = try await pieces(CreditFiling(never, waits: [0, 0, 0])) }
+        #expect(never.asked == 4)
+    }
+
     @Test func creditThatIsUsedUpIsSaidAtTheFirstRefusalWhereNoneWasBoughtLately() async throws {
         // No purchase lately: nothing to wait for. Asked once, told at once, at the start of a run and later.
         let empty = Arriving(refusals: 100)
