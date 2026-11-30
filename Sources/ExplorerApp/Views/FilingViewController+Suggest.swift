@@ -29,9 +29,10 @@ extension FilingViewController {
         suggestPlaces(about: files)
     }
 
-    /// What a press of Suggest Places and a drop on the page both do: ask about `files` (dropped) or, with none,
-    /// about the loose files, at once where a way of paying is set up. The sheet comes first only where it is not.
-    func suggestPlaces(about files: [URL]) {
+    /// What a press of Suggest Places and a drop on the page both do: ask about `files` (dropped, or asked another
+    /// place for: `elsewhere`, as `FilingRunner.start` takes it) or, with none, about the loose files, at once where a
+    /// way of paying is set up. The sheet comes first only where it is not.
+    func suggestPlaces(about files: [URL], elsewhere: [String: [String]] = [:]) {
         guard let asking = services.filing?.asking, !asking.runner.isRunning else { return }
         // The person asked for this, so the Keychain may ask them now: a key they refused its dialog for is asked
         // about once more, and a key an earlier copy of Explorer kept is read here (the suggestions Explorer makes
@@ -40,14 +41,14 @@ extension FilingViewController {
         asking.setup.askAgain()
         guard asking.setup.service() != nil else {
             // A Deny to the dialog just now stands: the sheet does not ask the same again.
-            showSheet(.run, about: files, asksAgain: false)
+            showSheet(.run, about: files, elsewhere: elsewhere, asksAgain: false)
             return
         }
         if files.isEmpty, FilingAutopilot.looseItems(home: asking.home).isEmpty {
             showBannerMessage("No loose files in Downloads or on the Desktop.")
             return
         }
-        startSuggesting(about: files)
+        startSuggesting(about: files, elsewhere: elsewhere)
     }
 
     /// The round button beside Suggest Places: Payment and Model, the sheet for how suggestions are paid for, which
@@ -59,7 +60,7 @@ extension FilingViewController {
 
     /// The sheet: before a run (then a run about `files` when some were dropped, else about the loose files), or
     /// for its options. `asksAgain` false: the Keychain was asked just now, and a refusal then stands.
-    func showSheet(_ purpose: FilingAskSheet.Purpose, about files: [URL], asksAgain: Bool = true) {
+    func showSheet(_ purpose: FilingAskSheet.Purpose, about files: [URL], elsewhere: [String: [String]] = [:], asksAgain: Bool = true) {
         guard let asking = services.filing?.asking, let window = view.window, window.attachedSheet == nil else { return }
         if purpose == .run, asking.runner.isRunning { return }
         // What is loose: the files, and the folders too (each asked about with what is in it). Opened for its
@@ -67,7 +68,8 @@ extension FilingViewController {
         let loose = files.isEmpty && purpose == .run ? FilingAutopilot.looseItems(home: asking.home) : []
         let folders = loose.filter { Self.isFolder(HomeSurvey.url(of: $0.path, home: asking.home)) }.count
         let count = files.isEmpty ? loose.count : files.count
-        var subject: String? = files.isEmpty ? nil : (files.count == 1 ? "1 dropped item." : "\(files.count) dropped items.")
+        let noun = elsewhere.isEmpty ? "dropped item" : "item"
+        var subject: String? = files.isEmpty ? nil : (files.count == 1 ? "1 \(noun)." : "\(files.count) \(noun)s.")
         if folders > 0 {
             let fileCount = loose.count - folders
             subject = (fileCount > 0 ? "\(fileCount) loose file\(fileCount == 1 ? "" : "s") and " : "")
@@ -107,7 +109,7 @@ extension FilingViewController {
             // the run it started found no key and said one was needed.)
             if purpose == .run {
                 self.services.filing?.asking?.setup.askAgain()
-                self.startSuggesting(about: files)
+                self.startSuggesting(about: files, elsewhere: elsewhere)
             }
         }
         let sheetWindow = NSWindow(contentViewController: sheet)
@@ -118,7 +120,7 @@ extension FilingViewController {
 
     /// Runs the assistant with what is set up (the server, key and model), about `files` (dropped on the page) or, when there are
     /// none, about the loose files. Its suggestions join To Review when it ends, whether or not this page is still there.
-    func startSuggesting(about files: [URL] = []) {
+    func startSuggesting(about files: [URL] = [], elsewhere: [String: [String]] = [:]) {
         guard let filing = services.filing, let asking = filing.asking, !asking.runner.isRunning else { return }
         guard let service = asking.setup.service() else {
             // A key that is kept and was not given (Deny in the Keychain's dialog) is not a key that is missing.
@@ -133,7 +135,7 @@ extension FilingViewController {
             showBannerMessage(Self.limitNote(asking.money.limit))
             return
         }
-        let started = asking.runner.start(filing: filing, asking: asking, service: service, files: files) { [weak self] requests, estimate, model in
+        let started = asking.runner.start(filing: filing, asking: asking, service: service, files: files, elsewhere: elsewhere) { [weak self] requests, estimate, model in
             // Asked on the page that started the run; with that page gone there is nobody to ask, and nothing is spent.
             await self?.confirmCost(requests: requests, estimate: estimate, model: model) ?? false
         }

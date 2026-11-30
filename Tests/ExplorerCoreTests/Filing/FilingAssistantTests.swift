@@ -316,6 +316,30 @@ import Testing
         try home.sameDay()
     }
 
+    /// Suggest Another Place: the item asked about says that it is wanted elsewhere, and which folders were turned
+    /// down for it; nothing else asked about with it says so. A loose folder says it under its heading, in every
+    /// piece, and in pieces cut smaller later too.
+    @Test func anItemAskedAnotherPlaceForSaysSoAndNamesWhatWasTurnedDown() throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let file = try #require(survey.loose.first)
+        let units = FilingAssistant.units(of: survey, only: nil, pieceSize: 40, elsewhere: [file.path: ["Clients/Oak Cafe", "Home/Bills"]])
+        let mine = try #require(units.first { $0.asked[0].path == file.path })
+        #expect(mine.lines.last == FilingPrompt.wantedMoved + ", and other than Clients/Oak Cafe; Home/Bills")
+        #expect(!units.filter { $0.asked[0].path != file.path }.contains { $0.lines.contains { $0.hasPrefix(FilingPrompt.wantedMoved) } })
+        #expect(FilingPrompt.wanted([]) == [FilingPrompt.wantedMoved] && FilingPrompt.wanted(nil).isEmpty)
+        #expect(FilingPrompt.wantedMoved == "    they want this moved: suggest a folder other than where it is now")
+
+        let pieces = FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 3, elsewhere: ["Downloads/Lisbon trip": []])
+        #expect(pieces.count == 2 && pieces.allSatisfy { $0.lines.filter { $0.hasPrefix(FilingPrompt.wantedMoved) }.count == 1 })
+        #expect(pieces[0].lines[3] == FilingPrompt.wantedMoved)
+        let whole = try #require(FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 40,
+                                                       elsewhere: ["Downloads/Lisbon trip": []]).first)
+        let recut = FilingAssistant.recut(whole, pieceSize: 2, survey: survey)
+        #expect(recut.count == 2 && recut.allSatisfy { $0.lines.filter { $0.hasPrefix(FilingPrompt.wantedMoved) }.count == 1 })
+    }
+
     @Test func aLooseFolderIsListedWithEverythingInIt() throws {
         let home = try Home()
         try addTrip(to: home)

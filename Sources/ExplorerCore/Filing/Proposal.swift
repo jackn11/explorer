@@ -482,6 +482,27 @@ public actor ProposalStore {
     private func apply(undo replay: Replay) { undone.insert(replay.run) }
     private func apply(redo replay: Replay) { undone.remove(replay.run) }
 
+    /// The folders the user turned down for this item (a suggestion to move it there left unticked, declined, or
+    /// put back after it was filed), whole paths, oldest first and each once: what a request for another place
+    /// names. Only suggestions about this very item count (the same file, where that is known).
+    public func turnedDownPlaces(for item: URL) -> [String] {
+        refresh()
+        let path = item.standardized.path
+        let identity = ChangedItem.read(item)?.identity
+        var places: [String] = []
+        for old in proposals where old.item == path && (old.identity == nil || identity == nil || old.identity == identity) {
+            let made = decision(old.id)?.decision
+            var place: String?
+            if old.action == .move, made == .declined || (unticked.contains(old.id) && made != .filed) {
+                place = old.to
+            } else if old.declined?.action == .move {
+                place = old.declined?.to
+            }
+            if let place, !places.contains(where: { $0.lowercased() == place.lowercased() }) { places.append(place) }
+        }
+        return places
+    }
+
     /// The decision by which the user turned this suggestion down before (and it is still that item): declined
     /// when filing, or left unticked (the last mark, nothing decided: an empty decision) and never filed; nil
     /// when it was not. A place is the same whatever the case it is written in.

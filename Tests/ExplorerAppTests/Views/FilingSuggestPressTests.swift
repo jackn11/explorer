@@ -31,7 +31,25 @@ extension UITests {
             }
         }
 
-        private func records(_ home: BrowserScratch, setup: FilingSetup, model: LeavingModel) -> FilingRecords {
+        /// Answers a move into Documents/Recipes for every loose item it is asked about, and keeps each request.
+        nonisolated final class RecordingModel: FilingModel, @unchecked Sendable {
+            let name = "gpt-6.2-sol"
+            let price: (input: Double, cached: Double, output: Double)? = (2.0, 0.1, 10.0)
+            // The lock guards `kept`.
+            private let lock = NSLock()
+            private var kept: [String] = []
+            var requests: [String] { lock.lock(); defer { lock.unlock() }; return kept }
+
+            func answer(_ request: String, schema: Data) async throws -> FilingReply {
+                lock.lock(); kept.append(request); lock.unlock()
+                let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
+                let files = asked.filter { !$0.isEmpty && !$0.hasSuffix(":") }.map { ["file": $0, "action": "move", "to": "Documents/Recipes", "reason": "A recipe"] }
+                let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)
+                return FilingReply(text: text, model: name, inputTokens: 2_000, cachedTokens: 0, outputTokens: 200)
+            }
+        }
+
+        private func records(_ home: BrowserScratch, setup: FilingSetup, model: any FilingModel) -> FilingRecords {
             var records = FilingRecords.inMemory()
             records.asking = FilingAsking(home: home.url, reading: .bytes, runs: FilingRunStore(), setup: setup, model: { _ in model })
             records.asking!.money = .inMemory(limit: 0)
@@ -81,6 +99,62 @@ extension UITests {
             #expect(model.asked >= 1)
             #expect(page.proposals.map(\.itemURL.lastPathComponent) == ["notes.txt"])
             #expect(page.bannerLabel.stringValue.hasPrefix("Suggested places for 0 of 1 file"))
+        }
+
+        /// Suggest Another Place, on a row of what stays where it is: that one item is asked about again, the request
+        /// saying it is wanted elsewhere and naming the folder turned down for it, and the new suggestion takes the
+        /// row's place. A row of something that goes somewhere has no such button.
+        @Test func suggestAnotherPlaceAsksAgainAboutThatItemOnly() async throws {
+            let home = try BrowserScratch()
+            try home.makeFolder("Downloads")
+            try home.makeFolder("Documents/Old")
+            let bread = home.makeFile("Downloads/banana bread.txt", contents: "Banana bread: three bananas, flour, sugar")
+            let notes = home.makeFile("Downloads/notes.txt", contents: "some notes")
+            let model = RecordingModel()
+            let world = TestWorld()
+            let made = records(home, setup: .inMemory(key: "sk-test"), model: model)
+            world.services.useFiling(made)
+            let old = home.url.appendingPathComponent("Documents/Old", isDirectory: true)
+            let documents = home.url.appendingPathComponent("Documents", isDirectory: true)
+            // Old was suggested for the bread and left unticked; then it was left where it is.
+            let first = await made.proposals.add([Proposal(by: "test model", item: bread, action: .move, to: old, reason: "old things")])
+            await made.proposals.mark([first[0].id], ticked: false)
+            _ = await made.proposals.add([Proposal(by: "test model", item: bread, action: .leave, reason: "No recipe folder"),
+                                          Proposal(by: "test model", item: notes, action: .move, to: documents, reason: "notes")])
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            page.show(.filing, selecting: [])
+            await page.loading?.value
+            page.setShowsLeft(true)
+
+            func again(_ name: String) throws -> NSButton? {
+                let row = try #require(page.reviewRows.firstIndex { row in
+                    if case .proposal(let id) = row { return page.proposal(id)?.itemURL.lastPathComponent == name }
+                    return false
+                })
+                let column = try #require(page.reviewTable.tableColumns.last)
+                let cell = try #require(page.tableView(page.reviewTable, viewFor: column, row: row))
+                let buttons = cell.subviews.compactMap { $0 as? NSButton }
+                #expect(buttons.contains { $0.toolTip == "Move to Trash" })
+                return buttons.first { $0.toolTip == FilingViewController.Wording.anotherPlace }
+            }
+            #expect(try again("notes.txt") == nil)
+            let button = try #require(try again("banana bread.txt"))
+            #expect(button.accessibilityLabel() == "Suggest Another Place" && button.title.isEmpty)
+
+            button.performClick(nil)
+            await page.askingAgain?.value
+            await page.suggesting?.value
+            await made.asking?.runner.finishing?.value
+            #expect(model.requests.count == 1)
+            let request = try #require(model.requests.first)
+            let asked = try #require(request.range(of: "LOOSE FILES\n")).upperBound
+            #expect(String(request[asked...]).hasPrefix("Downloads/banana bread.txt\n"))
+            #expect(!request[asked...].contains("notes.txt"))
+            #expect(request.contains("\n" + FilingPrompt.wantedMoved + ", and other than Documents/Old\n") || request.hasSuffix(FilingPrompt.wantedMoved + ", and other than Documents/Old"))
+            // The new suggestion is the bread's one waiting now.
+            let waiting = await made.proposals.pending().filter { $0.itemURL.lastPathComponent == "banana bread.txt" }
+            #expect(waiting.count == 1 && waiting[0].action == .move && waiting[0].toURL?.lastPathComponent == "Recipes")
         }
 
         @Test func theSheetComesFirstOnlyUntilAWayOfPayingIsSetUp() async throws {

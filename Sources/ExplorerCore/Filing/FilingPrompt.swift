@@ -121,6 +121,18 @@ public enum FilingPrompt {
         return lines.joined(separator: "\n")
     }
 
+    static let wantedMoved = "    they want this moved: suggest a folder other than where it is now"
+
+    /// The line under an item the user wants moved (Suggest Another Place): somewhere other than where it is now,
+    /// and other than `turnedDown`, the folders the user turned down for it before (paths from the home). None
+    /// for an item that was not asked about that way.
+    public static func wanted(_ turnedDown: [String]?) -> [String] {
+        guard let turnedDown else { return [] }
+        var line = wantedMoved
+        if !turnedDown.isEmpty { line += ", and other than " + turnedDown.joined(separator: "; ") }
+        return [line]
+    }
+
     /// The loose files, each with its date, what is known of it and its first words.
     public static func looseFiles(_ batch: [HomeSurvey.File]) -> String {
         (["LOOSE FILES"] + batch.flatMap { lines(for: $0) }).joined(separator: "\n")
