@@ -192,13 +192,16 @@ import Testing
         #expect(byName["notes.txt"]?.text == "some jottings")
     }
 
-    @Test func thePromptIsTheLabsPrompt() throws {
+    @Test func thePromptLeavesWhereFilesGoToTheModel() throws {
         let home = try Home()
         let survey = home.survey()
         let text = FilingPrompt.text(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey), proposed: ["Clients/Oak Cafe"])
         #expect(text.hasPrefix(FilingPrompt.bare + "\n\n" + FilingPrompt.rules + "\n\n" + FilingPrompt.format + "\n\nTHE TOP OF THE HOME FOLDER"))
-        // The lab's four rules, and the one about git repositories.
-        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 6)
+        // Only the two rules that hold whatever the files say: the Trash only for copies, never into a repository.
+        // Where a file goes, an existing folder, a new one or none, is the model's to decide.
+        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 3)
+        #expect(!FilingPrompt.rules.contains("existing folder"))
+        #expect(!FilingPrompt.rules.contains("leave it where it is"))
         #expect(FilingPrompt.rules.hasSuffix("\n- Never move a file into a folder marked as a git repository."))
         #expect(text.contains("\nClients/  (no files of its own, 2 folders in it)\n"))
         #expect(text.contains("\nHome/Bills/  (1 file, newest: Water bill 2026-09.pdf)\n"))
@@ -311,6 +314,30 @@ import Testing
             try Data(text.utf8).write(to: trip.appendingPathComponent(name))
         }
         try home.sameDay()
+    }
+
+    /// Suggest Another Place: the item asked about says that it is wanted elsewhere, and which folders were turned
+    /// down for it; nothing else asked about with it says so. A loose folder says it under its heading, in every
+    /// piece, and in pieces cut smaller later too.
+    @Test func anItemAskedAnotherPlaceForSaysSoAndNamesWhatWasTurnedDown() throws {
+        let home = try Home()
+        try addTrip(to: home)
+        let survey = home.survey()
+        let file = try #require(survey.loose.first)
+        let units = FilingAssistant.units(of: survey, only: nil, pieceSize: 40, elsewhere: [file.path: ["Clients/Oak Cafe", "Home/Bills"]])
+        let mine = try #require(units.first { $0.asked[0].path == file.path })
+        #expect(mine.lines.last == FilingPrompt.wantedMoved + ", and other than Clients/Oak Cafe; Home/Bills")
+        #expect(!units.filter { $0.asked[0].path != file.path }.contains { $0.lines.contains { $0.hasPrefix(FilingPrompt.wantedMoved) } })
+        #expect(FilingPrompt.wanted([]) == [FilingPrompt.wantedMoved] && FilingPrompt.wanted(nil).isEmpty)
+        #expect(FilingPrompt.wantedMoved == "    they want this moved: suggest a folder other than where it is now")
+
+        let pieces = FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 3, elsewhere: ["Downloads/Lisbon trip": []])
+        #expect(pieces.count == 2 && pieces.allSatisfy { $0.lines.filter { $0.hasPrefix(FilingPrompt.wantedMoved) }.count == 1 })
+        #expect(pieces[0].lines[3] == FilingPrompt.wantedMoved)
+        let whole = try #require(FilingAssistant.units(of: survey, only: ["Downloads/Lisbon trip"], pieceSize: 40,
+                                                       elsewhere: ["Downloads/Lisbon trip": []]).first)
+        let recut = FilingAssistant.recut(whole, pieceSize: 2, survey: survey)
+        #expect(recut.count == 2 && recut.allSatisfy { $0.lines.filter { $0.hasPrefix(FilingPrompt.wantedMoved) }.count == 1 })
     }
 
     @Test func aLooseFolderIsListedWithEverythingInIt() throws {

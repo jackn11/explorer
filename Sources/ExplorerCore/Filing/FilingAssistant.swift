@@ -259,22 +259,25 @@ public enum FilingAssistant {
     }
 
     /// The units of a survey: the single files in their order, then each loose folder. `only`: the loose files
-    /// and loose folders to ask about (paths from the home); all of them when nil.
-    static func units(of survey: HomeSurvey, only: Set<String>?, pieceSize: Int) -> [Unit] {
+    /// and loose folders to ask about (paths from the home); all of them when nil. `elsewhere`: the loose files and
+    /// loose folders the user wants moved, each with the folders turned down for it (`FilingPrompt.wanted`).
+    static func units(of survey: HomeSurvey, only: Set<String>?, pieceSize: Int, elsewhere: [String: [String]] = [:]) -> [Unit] {
         var units: [Unit] = []
         for file in survey.loose where only?.contains(file.path) ?? true {
-            units.append(Unit(lines: FilingPrompt.lines(for: file), asked: [file], search: [file], folder: nil, counted: 1))
+            units.append(Unit(lines: FilingPrompt.lines(for: file) + FilingPrompt.wanted(elsewhere[file.path]), asked: [file], search: [file],
+                              folder: nil, counted: 1))
         }
         for folder in survey.looseFolders where only?.contains(folder.top.path) ?? true {
+            let wanted = FilingPrompt.wanted(elsewhere[folder.top.path])
             if folder.summarized {
-                units.append(Unit(lines: FilingPrompt.lines(forFolder: folder.top, summary: true), asked: [folder.top], search: [folder.top],
+                units.append(Unit(lines: FilingPrompt.lines(forFolder: folder.top, summary: true) + wanted, asked: [folder.top], search: [folder.top],
                                   folder: folder.top.path, counted: 1))
                 continue
             }
             let rest = folder.items
             for start in stride(from: 0, to: max(1, rest.count), by: max(1, pieceSize)) {
                 let piece = Array(rest[min(start, rest.count)..<min(rest.count, start + pieceSize)])
-                var lines = FilingPrompt.lines(forFolder: folder.top, below: rest.count > pieceSize ? (piece.count, rest.count) : nil)
+                var lines = FilingPrompt.lines(forFolder: folder.top, below: rest.count > pieceSize ? (piece.count, rest.count) : nil) + wanted
                 lines += piece.flatMap { FilingPrompt.lines(for: $0) }
                 units.append(Unit(lines: lines, asked: [folder.top] + piece, search: [folder.top] + piece.filter { !$0.isFolder },
                                   folder: folder.top.path, counted: piece.count + (start == 0 ? 1 : 0)))
@@ -328,9 +331,11 @@ public enum FilingAssistant {
         let whole = survey.looseFolders.first { $0.top.path == folder }?.items.count ?? items.count
         // The folder itself was counted with its first piece.
         let extra = unit.counted - items.count
+        // The line saying the user wants the folder moved, when it was asked about that way.
+        let wanted = unit.lines.filter { $0.hasPrefix(FilingPrompt.wantedMoved) }.prefix(1)
         return stride(from: 0, to: items.count, by: pieceSize).map { start in
             let piece = Array(items[start..<min(items.count, start + pieceSize)])
-            return Unit(lines: FilingPrompt.lines(forFolder: top, below: (piece.count, whole)) + piece.flatMap { FilingPrompt.lines(for: $0) },
+            return Unit(lines: FilingPrompt.lines(forFolder: top, below: (piece.count, whole)) + wanted + piece.flatMap { FilingPrompt.lines(for: $0) },
                         asked: [top] + piece, search: [top] + piece.filter { !$0.isFolder }, folder: folder,
                         counted: piece.count + (start == 0 ? extra : 0))
         }
@@ -356,6 +361,9 @@ public enum FilingAssistant {
     /// `batchSize`, `pieceSize`: items a request asks about at most, and items of one loose folder in a request at
     /// most; what suits the model when nil.
     ///
+    /// `elsewhere`: the loose files and loose folders (paths from the home) the user asked another place for, each with
+    /// the folders turned down for it (paths from the home): each is asked about saying so (`FilingPrompt.wanted`).
+    ///
     /// `suggestedBefore`: whole paths of the loose files and loose folders that had a proposal before this run;
     /// everything else is asked about first (`newFirst`). Within that, the most recently changed is asked about
     /// first (`newestFirst`): the page fills in the order the suggestions come.
@@ -368,7 +376,7 @@ public enum FilingAssistant {
     /// may still come, and the folder moved before that would take it along.
     public static func run(survey: HomeSurvey, model: FilingModel, only: Set<String>? = nil, batchSize: Int? = nil,
                            pieceSize: Int? = nil, id: String = UUID().uuidString.lowercased(),
-                           suggestedBefore: Set<String> = [],
+                           suggestedBefore: Set<String> = [], elsewhere: [String: [String]] = [:],
                            progress: @Sendable (FilingProgress) -> Void = { _ in },
                            deliverEvery: TimeInterval = 1,
                            deliver: (@Sendable (FilingDelivery) async -> Void)? = nil) async -> FilingRun {
@@ -380,7 +388,7 @@ public enum FilingAssistant {
         var size = batchSize ?? requestSize(for: model.name)
         var fellBackFrom: Int?
         // What was never suggested before first, and of those (and of the rest) the most recently changed first.
-        let units = newFirst(newestFirst(units(of: survey, only: only, pieceSize: pieceSize ?? size)), suggestedBefore: suggestedBefore, home: survey.home)
+        let units = newFirst(newestFirst(units(of: survey, only: only, pieceSize: pieceSize ?? size, elsewhere: elsewhere)), suggestedBefore: suggestedBefore, home: survey.home)
         let folderAnswers = units.contains { $0.folder != nil }
         // Read while it is written only where that shows anything, and where someone is shown it.
         let asItComes = deliver != nil && takesLargeRequests(model.name)

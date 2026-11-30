@@ -548,6 +548,34 @@ import Testing
         #expect(now.count == 1 && now[again[0].id]?.trash == true)
     }
 
+    /// The folders turned down for an item, for Suggest Another Place: a suggestion left unticked (also once a
+    /// newer one replaced it), one declined, and the place a "made again" suggestion names; not one that was filed,
+    /// not one still ticked, and not another item's.
+    @Test func theFoldersTurnedDownForAnItemAreNamedOnceEach() async throws {
+        defer { cleanUp() }
+        let store = ProposalStore(file: folder.appendingPathComponent("Proposals.jsonl"))
+        let report = try file("Downloads/report.pdf")
+        let other = try file("Downloads/other.pdf")
+        let work = folder.appendingPathComponent("Work", isDirectory: true)
+        let old = folder.appendingPathComponent("Old", isDirectory: true)
+        let kept = folder.appendingPathComponent("Kept", isDirectory: true)
+        #expect(await store.turnedDownPlaces(for: report).isEmpty)
+        let first = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "work"),
+                                     Proposal(by: "model", item: other, action: .move, to: kept, reason: "other")])
+        await store.mark([first[0].id, first[1].id], ticked: false)
+        // Replaced by a newer suggestion: still turned down.
+        let second = await store.add([Proposal(by: "model", item: report, action: .move, to: old, reason: "old")])
+        await store.decide([second[0].id], .declined)
+        // The same place made again comes as a leave that names it; Work is still named once.
+        let third = await store.add([Proposal(by: "model", item: report, action: .move, to: work, reason: "work again")])
+        #expect(third[0].action == .leave && third[0].declined?.to == work.standardized.path)
+        #expect(await store.turnedDownPlaces(for: report) == [work.standardized.path, old.standardized.path])
+        // A ticked suggestion is not turned down.
+        let fourth = await store.add([Proposal(by: "model", item: report, action: .move, to: kept, reason: "kept")])
+        await store.mark([fourth[0].id], ticked: true)
+        #expect(await store.turnedDownPlaces(for: report) == [work.standardized.path, old.standardized.path])
+    }
+
     /// Four things a review found in the records. An untick goes over to a new suggestion that says what the user
     /// had chosen (it came back ticked). A place chosen for something inside a loose folder stands when the
     /// folder is asked about anew. What is decided cannot go out of date afterwards (a page that had not heard

@@ -36,6 +36,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         static let suggest = "Suggest Places"
         static let done = "Done"
         static let move = "Move"
+        static let anotherPlace = "Suggest Another Place"
     }
 
     public weak var delegate: (any BrowserContentDelegate)?
@@ -122,6 +123,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     private(set) var choices: [String: Choice] = [:]
     /// The folder dialog that was opened from this page, while it is open; tests wait for it.
     private(set) var choosing: Task<Void, Never>?
+    /// A press of Suggest Another Place, until its run is started; tests wait for it.
+    private(set) var askingAgain: Task<Void, Never>?
     /// For each loose folder that proposals take things out of: the files in it (nil when too many to list). A
     /// folder all of whose files are being filed elsewhere goes to the Trash with the filing, emptied.
     private(set) var filesInside: [String: [String]?] = [:]
@@ -293,9 +296,10 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         ])
 
         // The boxes' column says what a tick does: the item is moved when the ticked ones are filed.
-        // The last column, at the page's right edge, holds each file's trash button.
+        // The last column, at the page's right edge, holds each file's trash button and, for what stays where it is,
+        // Suggest Another Place to its left.
         configure(reviewTable, columns: [("tick", Wording.move, 44, 44), ("name", "Name", 250, 120), ("from", "Now In", 130, 80),
-                                        ("why", "Why", 300, 90), ("trash", "", 30, 30)], label: "Suggestions")
+                                        ("why", "Why", 300, 90), ("trash", "", 54, 54)], label: "Suggestions")
         reviewTable.tableColumns.first?.resizingMask = []
         reviewTable.tableColumns.last?.resizingMask = []
         configure(historyTable, columns: [("name", "Name", 180, 110), ("what", "What", 110, 80), ("from", "From", 90, 60),
@@ -1285,6 +1289,22 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         return button
     }
 
+    /// The button left of the trash button on a row of what stays where it is: the model is asked again about that
+    /// one item, for a place other than where it is now.
+    static func anotherPlaceButton(target: AnyObject, action: Selector, identifier: String) -> NSButton {
+        let image = NSImage(systemSymbolName: "sparkles", accessibilityDescription: Wording.anotherPlace) ?? NSImage()
+        let button = NSButton(image: image, target: target, action: action)
+        button.title = ""
+        button.bezelStyle = .inline
+        button.controlSize = .small
+        button.imagePosition = .imageOnly
+        button.imageScaling = .scaleProportionallyDown
+        button.toolTip = Wording.anotherPlace
+        button.setAccessibilityLabel(Wording.anotherPlace)
+        button.identifier = NSUserInterfaceItemIdentifier(identifier)
+        return button
+    }
+
     /// A small rounded label ("New Folder").
     static func badge(_ text: String) -> NSView {
         let label = NSTextField(labelWithString: text)
@@ -1362,9 +1382,19 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             button.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(button)
             NSLayoutConstraint.activate([
-                button.centerXAnchor.constraint(equalTo: cell.centerXAnchor),
+                button.trailingAnchor.constraint(equalTo: cell.trailingAnchor, constant: -7),
                 button.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
             ])
+            // What stays where it is can be asked about again, for another place.
+            if action(of: proposal) == .leave {
+                let again = Self.anotherPlaceButton(target: self, action: #selector(rowSuggestAnotherPlace(_:)), identifier: proposal.id)
+                again.translatesAutoresizingMaskIntoConstraints = false
+                cell.addSubview(again)
+                NSLayoutConstraint.activate([
+                    again.trailingAnchor.constraint(equalTo: button.leadingAnchor, constant: -4),
+                    again.centerYAnchor.constraint(equalTo: cell.centerYAnchor),
+                ])
+            }
             return cell
         case "tick":
             let cell = NSTableCellView()
@@ -1601,6 +1631,26 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
     @objc private func rowToTrash(_ sender: NSButton) {
         guard let id = sender.identifier?.rawValue, proposal(id) != nil else { return }
         choose([id], .trash)
+    }
+
+    /// Suggest Another Place, on a row of what stays where it is: the model is asked again about that one item, told
+    /// that it should go somewhere other than where it is now and other than the folders turned down for it before.
+    /// Its new suggestion takes the row's place when it comes.
+    @objc func rowSuggestAnotherPlace(_ sender: NSButton) {
+        guard let id = sender.identifier?.rawValue, let proposal = proposal(id), let filing = services.filing,
+              let home = filing.asking?.home else { return }
+        if runner?.isRunning == true {
+            showBannerMessage("Explorer is already asking; try again when it is done.")
+            return
+        }
+        let item = proposal.itemURL
+        let store = filing.proposals
+        askingAgain = Task { [weak self] in
+            let turnedDown = await store.turnedDownPlaces(for: item)
+            guard let self, !Task.isCancelled else { return }
+            let places = turnedDown.map { HomeSurvey.path(of: URL(fileURLWithPath: $0, isDirectory: true), home: home) }
+            self.suggestPlaces(about: [item], elsewhere: [HomeSurvey.path(of: item, home: home): places])
+        }
     }
 
     /// The suggestions selected in To Review.

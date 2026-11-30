@@ -45,12 +45,14 @@ public final class FilingRunner {
 
     public var isRunning: Bool { finishing != nil }
 
-    /// Starts a run about `files` (dropped on the page) or, with none, about everything loose. False when a run
+    /// Starts a run about `files` (dropped on the page, or asked another place for: those in `elsewhere`, by their
+    /// paths from the home, each with the folders turned down for it) or, with none, about everything loose. False when a run
     /// is under way already, this one or the one Explorer started by itself. `confirm` is asked before a run that
     /// would cost more than a little (how many requests, about how much, with which model): false from it ends
     /// the run with nothing read and nothing asked.
     @discardableResult
     public func start(filing: FilingRecords, asking: FilingAsking, service: FilingService, files: [URL] = [],
+                      elsewhere: [String: [String]] = [:],
                       confirm: @escaping @MainActor @Sendable (_ requests: Int, _ estimate: Double, _ model: String) async -> Bool) -> Bool {
         guard finishing == nil, asking.gate.take() else { return false }
         let model = asking.model(service)
@@ -80,7 +82,7 @@ public final class FilingRunner {
             let before = await store.suggestedBefore(survey.loose.map(survey.url(of:)) + survey.looseFolders.map { survey.url(of: $0.top) })
             // What the run has for the user is kept as it comes, so that the first suggestions can be looked at
             // (and filed) while the rest are asked about.
-            return await FilingAssistant.run(survey: survey, model: model, only: only, suggestedBefore: before, progress: { [weak self] progress in
+            return await FilingAssistant.run(survey: survey, model: model, only: only, suggestedBefore: before, elsewhere: elsewhere, progress: { [weak self] progress in
                 Task { @MainActor in self?.progressed(progress, model: model.name) }
             }, deliver: { delivery in
                 await store.take(delivery)
