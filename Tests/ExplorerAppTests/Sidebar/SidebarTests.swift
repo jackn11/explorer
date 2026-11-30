@@ -151,7 +151,6 @@ extension UITests {
             let resting = outline.restingDrag
             resting.now = { clock }
             resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
-            resting.blinkStep = 0
             let before = rig.spy.chosen.count
             for title in ["Recents", "Trash"] {
                 let rest = FakeDraggingInfo(files: [file], sequence: 2)
@@ -771,7 +770,6 @@ extension UITests {
             var clock: TimeInterval = 100
             outline.restingDrag.now = { clock }
             outline.restingDrag.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
-            outline.restingDrag.blinkStep = 0
             let scroll = try #require(outline.enclosingScrollView)
             let clip = scroll.contentView
             let projects = try #require(rig.row("Projects")), applications = try #require(rig.row("Applications"))

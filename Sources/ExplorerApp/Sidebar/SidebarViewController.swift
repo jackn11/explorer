@@ -124,11 +124,6 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             guard let self, let row = row as? Int else { return }
             self.rowClicked(row, modifiers: [])
         }
-        // The row blinks before it opens, as a folder does that the system springs open.
-        outlineView.restingDrag.mark = { [weak self] row, on in
-            guard let self, let row = row as? Int else { return }
-            self.outlineView.rowView(atRow: row, makeIfNecessary: false)?.isTargetForDropOperation = on
-        }
         outlineView.restingDrag.settings = { [services] in services.finderPreferences()?.springLoading }
 
         scrollView.documentView = outlineView

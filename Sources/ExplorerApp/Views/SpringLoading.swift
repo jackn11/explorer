@@ -58,27 +58,22 @@ final class SpringLoader {
 /// sidebar, which does not expand, the system's wait therefore never starts, and `NSSpringLoadingDestination` is
 /// never told it is over (with a real pointer, the column view's folders opened and the sidebar's did not).
 /// Finder's sidebar reaches the outline view's hover-to-expand through a delegate call that is not public. So
-/// the wait is kept here, as the system keeps it: the user's own setting and delay (System Settings >
-/// Accessibility > Pointer Control) from the moment the pointer is held still, then the row blinks and the
-/// folder opens. A list that scrolls by itself under a pointer held still (at its top or its foot) does not
-/// start the wait over: the folder under the pointer when the wait is over opens, as in Finder. The folder
-/// opens once for each rest; moving the pointer starts a new one.
+/// the wait is kept here: the user's own setting and delay (System Settings > Accessibility > Pointer Control)
+/// from the moment the pointer is held still, then the folder opens. (The system also flashes the row before a
+/// folder opens; that is not drawn here.) A list that scrolls by itself under a pointer held still (at its top or
+/// its foot) does not start the wait over: the folder under the pointer when the wait is over opens, as in
+/// Finder. The folder opens once for each rest; moving the pointer starts a new one.
 @MainActor final class RestingDragSpring {
     /// The folder under a point of the view, as anything that tells one folder from another (a row, a path);
     /// nil when there is none there.
     var target: ((NSPoint) -> AnyHashable?)?
     /// Opens the folder `target` named.
     var open: ((AnyHashable) -> Void)?
-    /// Turns the mark of the place of the drop on a folder's row off (false) and on again (true), for the blink
-    /// before the folder opens.
-    var mark: ((AnyHashable, Bool) -> Void)?
     /// Whether folders spring open and after how long a rest, read when a drag comes in; nil: on, with the
     /// system's default delay.
     var settings: () -> SpringLoading? = { nil }
     /// The clock (tests set their own).
     var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
-    /// How long each half of a blink lasts (the system blinks a folder twice before it opens it).
-    var blinkStep: TimeInterval = 0.07
 
     /// How far the pointer may wander, in points, and still be resting.
     static let stillness: CGFloat = 2
@@ -89,11 +84,9 @@ final class SpringLoader {
     /// Where the pointer came to rest, in the window's coordinates; nil while no drag is over the view.
     private var restingAt: NSPoint?
     private var restingSince: TimeInterval = 0
-    /// Whether this rest has opened its folder (or is blinking to).
+    /// Whether this rest has opened its folder.
     private var isDone = false
-    /// The folder blinking now, whose mark is put back if the blink is cut short.
-    private var blinking: AnyHashable?
-    /// Counts rests: a wait or a blink step that belongs to an earlier rest does nothing.
+    /// Counts rests: a wait that belongs to an earlier rest does nothing.
     private var rest = 0
 
     /// A drag came in over the view.
@@ -114,7 +107,6 @@ final class SpringLoader {
             return
         }
         // The pointer moved: a new rest begins, and the wait starts over.
-        stopBlinking()
         restingAt = location
         restingSince = now()
         isDone = false
@@ -130,36 +122,17 @@ final class SpringLoader {
 
     /// The drag left the view, was dropped or ended.
     func left() {
-        stopBlinking()
         restingAt = nil
         rest += 1
     }
 
-    /// When the wait is over and a folder is under the pointer, it blinks and opens. (Over a row that is no
-    /// folder the rest goes on: a folder the list brings under the pointer opens when it comes.)
+    /// When the wait is over and a folder is under the pointer, it opens. (Over a row that is no folder the
+    /// rest goes on: a folder the list brings under the pointer opens when it comes.)
     func check() {
         guard isEnabled, !isDone, let view, let restingAt, now() - restingSince >= delay,
               let folder = target?(view.convert(restingAt, from: nil)) else { return }
         isDone = true
-        blinking = folder
-        let this = rest
-        let steps = [false, true, false, true]
-        for (index, on) in steps.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + blinkStep * Double(index)) { [weak self] in
-                MainActor.assumeIsolated {
-                    guard let self, self.rest == this else { return }
-                    self.mark?(folder, on)
-                    guard index == steps.count - 1 else { return }
-                    self.blinking = nil
-                    self.open?(folder)
-                }
-            }
-        }
-    }
-
-    private func stopBlinking() {
-        if let blinking { mark?(blinking, true) }
-        blinking = nil
+        open?(folder)
     }
 }
 
