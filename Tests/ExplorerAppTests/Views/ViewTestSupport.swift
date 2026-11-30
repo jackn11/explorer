@@ -127,9 +127,15 @@ final class RealViewComponents: BrowserComponentFactory {
 /// The views in `root`'s tree that have signed up for drags while lying inside another view that has, each as
 /// "Inner inside Outer". A drag goes to the innermost view under the pointer that has signed up, so such a view
 /// takes the drag away from the list or the page it lies in.
+///
+/// The text view a window lends to the field that is being typed in (its field editor) is left out: text and
+/// files dropped on a field while it is edited go into it, as everywhere on the Mac, and it is there only for
+/// as long as the field is edited. (On macOS 26 a page shown in a test window has its first field edited at
+/// once; on macOS 27 it has not.)
 @MainActor func dragTakersInsideDragTakers(in root: NSView) -> [String] {
     var found: [String] = []
     func walk(_ view: NSView, owner: NSView?) {
+        if (view as? NSTextView)?.isFieldEditor == true { return }
         let takes = !view.registeredDraggedTypes.isEmpty
         if takes, let owner { found.append("\(type(of: view)) inside \(type(of: owner))") }
         for sub in view.subviews { walk(sub, owner: takes ? view : owner) }

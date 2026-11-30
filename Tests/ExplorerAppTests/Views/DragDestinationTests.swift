@@ -53,6 +53,15 @@ extension UITests {
             #expect(dragTakersInsideDragTakers(in: page).isEmpty)
             row.addSubview(picture)
             #expect(dragTakersInsideDragTakers(in: page) == ["NSTextField inside NSScrollView"])
+            // The text view lent to a field that is being typed in is not counted.
+            let editor = NSTextView(frame: NSRect(x: 30, y: 0, width: 60, height: 20))
+            editor.isFieldEditor = true
+            editor.registerForDraggedTypes([.string, .fileURL])
+            row.addSubview(editor)
+            #expect(!editor.registeredDraggedTypes.isEmpty)
+            #expect(dragTakersInsideDragTakers(in: page) == ["NSTextField inside NSScrollView"])
+            editor.isFieldEditor = false
+            #expect(dragTakersInsideDragTakers(in: page) == ["NSTextField inside NSScrollView", "NSTextView inside NSScrollView"])
         }
 
         /// The icon view: its icons (a folder's picture is what files are dropped on), their names, and the
