@@ -161,6 +161,57 @@ final class SidebarEjectButton: NSButton {
     }
 }
 
+/// A row of the sidebar. Its one addition to the system's row: the flash of a folder's row before it springs open.
+///
+/// The system shows a row that is the place of a drop like a selected row: a rounded view whose colour layer holds
+/// the selection colour. An outline view flashes a row it springs open by turning that colour, while the window is
+/// the key one, into its "pressed" variant and back (lighter in the dark appearance, darker in the light one), but
+/// only for rows it is asked about through a call that is not public. Here the same colour layer gets the same
+/// colour: in pictures of both, the system's flash and this one are alike to the last pixel, in both appearances.
+/// In a window that is not the key one the system flashes the grey mark through settings that are not public;
+/// there the row does not flash.
+final class SidebarRowView: NSTableRowView {
+    /// The colour layer that holds the flash, and the colours it had before and has during it.
+    private var flashed: (layer: CALayer, before: CGColor, during: CGColor)?
+
+    /// Whether the row shows the flash of a place about to spring open.
+    var isSpringFlashing: Bool {
+        get { flashed != nil }
+        set {
+            guard newValue != isSpringFlashing else { return }
+            newValue ? startFlash() : endFlash()
+        }
+    }
+
+    private func startFlash() {
+        guard isTargetForDropOperation,
+              let mark = subviews.lazy.compactMap({ $0 as? NSVisualEffectView }).first, mark.isEmphasized,
+              let layer = mark.layer?.sublayers?.first(where: { $0.backgroundColor != nil }), let before = layer.backgroundColor else { return }
+        var during: CGColor?
+        effectiveAppearance.performAsCurrentDrawingAppearance {
+            during = NSColor(cgColor: before)?.withSystemEffect(.pressed).usingColorSpace(.sRGB)?.cgColor
+        }
+        guard let during else { return }
+        set(layer, during)
+        flashed = (layer, before, during)
+    }
+
+    private func endFlash() {
+        guard let flashed else { return }
+        self.flashed = nil
+        // Only the flash's own colour is put back: one the system set meanwhile stays.
+        if flashed.layer.backgroundColor == flashed.during { set(flashed.layer, flashed.before) }
+    }
+
+    private func set(_ layer: CALayer, _ color: CGColor) {
+        // At once, as the system changes it: no fade.
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.backgroundColor = color
+        CATransaction.commit()
+    }
+}
+
 /// A row of the sidebar: a template icon, the title, and for a volume that can be ejected an eject button
 /// at the right.
 ///

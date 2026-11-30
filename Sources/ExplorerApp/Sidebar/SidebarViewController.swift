@@ -124,6 +124,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             guard let self, let row = row as? Int else { return }
             self.rowClicked(row, modifiers: [])
         }
+        // The row flashes before it opens, as the system flashes a place it springs open.
+        outlineView.restingDrag.flash = { [weak self] row, on in
+            guard let self, let row = row as? Int else { return }
+            (self.outlineView.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView)?.isSpringFlashing = on
+        }
         outlineView.restingDrag.settings = { [services] in services.finderPreferences()?.springLoading }
 
         scrollView.documentView = outlineView
@@ -681,6 +686,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
     }
 
     /// The view of a line: a heading's title, or a row's icon, title and eject button.
+    /// Every row is a `SidebarRowView`: the system's row, which can also flash before its folder springs open.
+    public func outlineView(_ outlineView: NSOutlineView, rowViewForItem item: Any) -> NSTableRowView? {
+        SidebarRowView()
+    }
+
     public func outlineView(_ outlineView: NSOutlineView, viewFor tableColumn: NSTableColumn?, item: Any) -> NSView? {
         guard let node = item as? SidebarNode else { return nil }
         switch node.content {

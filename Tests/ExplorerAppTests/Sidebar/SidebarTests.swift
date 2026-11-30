@@ -151,6 +151,7 @@ extension UITests {
             let resting = outline.restingDrag
             resting.now = { clock }
             resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            resting.flashStep = 0
             let before = rig.spy.chosen.count
             for title in ["Recents", "Trash"] {
                 let rest = FakeDraggingInfo(files: [file], sequence: 2)
@@ -756,6 +757,111 @@ extension UITests {
             #expect(rig.spy.tagged.map(\.tag) == ["Work", "Work", "Red"])
         }
 
+        /// Before a folder springs open its row flashes, with the system's steps and times: after the user's delay the
+        /// system's four steps of a tenth of a second (which an outline view's row does not show), then on, off, on,
+        /// a tenth each, then the flash goes and the folder opens (as Finder's sidebar does, seen in a recording).
+        /// A pointer moved during the flash takes it away and nothing opens.
+        @Test func aFolderRowFlashesTwiceBeforeItSpringsOpen() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let outline = rig.outline
+            let resting = outline.restingDrag
+            var clock: TimeInterval = 100
+            resting.now = { clock }
+            resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            resting.flashStep = 0.02
+            var flashes: [(row: Int, on: Bool, at: TimeInterval)] = []
+            let started = ProcessInfo.processInfo.systemUptime
+            resting.flash = { row, on in flashes.append((row as? Int ?? -1, on, ProcessInfo.processInfo.systemUptime - started)) }
+            let projects = try #require(rig.row("Projects"))
+            let rect = outline.rect(ofRow: projects)
+            let drag = FakeDraggingInfo(files: [URL(fileURLWithPath: "/fixtures/elsewhere/x.txt")], sequence: 1)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            _ = outline.draggingEntered(drag)
+            // The delay is over, but not yet the system's four steps after it.
+            clock += 0.5 + 0.02 * 3
+            _ = outline.draggingUpdated(drag)
+            try await Task.sleep(for: .milliseconds(30))
+            #expect(flashes.isEmpty && rig.spy.chosen.isEmpty)
+            clock += 0.03
+            _ = outline.draggingUpdated(drag)
+            #expect(await HiddenWindows.waitUntil { !rig.spy.chosen.isEmpty })
+            #expect(flashes.map(\.on) == [true, false, true, false])
+            #expect(flashes.allSatisfy { $0.row == projects })
+            // A step apart: each change comes at least one step after the one before.
+            for (earlier, later) in zip(flashes, flashes.dropFirst()) { #expect(later.at - earlier.at >= 0.015) }
+            outline.draggingExited(drag)
+
+            // Moved during the flash: the flash goes, and the folder does not open.
+            flashes.removeAll()
+            let chosen = rig.spy.chosen.count
+            let again = FakeDraggingInfo(files: [URL(fileURLWithPath: "/fixtures/elsewhere/x.txt")], sequence: 2)
+            again.draggingLocation = drag.draggingLocation
+            _ = outline.draggingEntered(again)
+            clock += 1
+            _ = outline.draggingUpdated(again)
+            #expect(await HiddenWindows.waitUntil { flashes.first?.on == true })
+            again.draggingLocation.y += 30
+            _ = outline.draggingUpdated(again)
+            try await Task.sleep(for: .milliseconds(150))
+            #expect(flashes.last?.on == false)
+            #expect(rig.spy.chosen.count == chosen)
+            outline.draggingExited(again)
+        }
+
+        /// The flash itself: on a row that is the place of a drop in the key window, the colour of its mark turns to
+        /// that colour's "pressed" variant and back, as the system flashes a row; in a window that is not the key
+        /// one, where the system flashes through settings that are not public, nothing is changed.
+        @Test func theFlashTurnsTheMarksColourToItsPressedVariantAndBack() async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try ScratchFolder()
+            let folder = scratch.url.appendingPathComponent("Projects", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = scratch.url.appendingPathComponent("notes.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let rig = try makeRig(Fixture.snapshot(favorites: [SidebarItem(id: "favorite:9", title: "Projects", kind: .folder(folder), url: folder)]))
+            rig.sidebar.drops.modifiers = { [] }
+            let outline = rig.outline
+            for (index, appearance) in [NSAppearance.Name.darkAqua, .aqua].enumerated() {
+                rig.window.appearance = NSAppearance(named: appearance)
+                rig.window.layoutIfNeeded()
+                // (The sidebar builds its rows anew for another appearance.)
+                #expect(await HiddenWindows.waitUntil { rig.row("Projects") != nil })
+                await HiddenWindows.settle(0.2)
+                // (A drag of its own each time: the list takes a drag it has seen leave to be over.)
+                let drag = FakeDraggingInfo(files: [file], sequence: index + 1)
+                // It comes in over the list, as a drag does, and is held over the folder's row.
+                _ = outline.draggingEntered(drag)
+                let operation = try rig.hold(drag, over: "Projects")
+                #expect(operation == .move, "\(appearance.rawValue): \(operation.rawValue)")
+                let row = try #require(rig.row("Projects"))
+                let rowView = try #require(outline.rowView(atRow: row, makeIfNecessary: false) as? SidebarRowView)
+                func markColour() -> CGColor? {
+                    rowView.subviews.lazy.compactMap { $0 as? NSVisualEffectView }.first?.layer?.sublayers?.first { $0.backgroundColor != nil }?.backgroundColor
+                }
+                // As in the key window.
+                rowView.isEmphasized = true
+                await HiddenWindows.settle(0.2)
+                let before = try #require(markColour())
+                var pressed: CGColor?
+                rowView.effectiveAppearance.performAsCurrentDrawingAppearance {
+                    pressed = NSColor(cgColor: before)?.withSystemEffect(.pressed).usingColorSpace(.sRGB)?.cgColor
+                }
+                rowView.isSpringFlashing = true
+                #expect(rowView.isSpringFlashing, "\(appearance.rawValue)")
+                #expect(markColour() == pressed && markColour() != before, "\(appearance.rawValue)")
+                rowView.isSpringFlashing = false
+                #expect(markColour() == before, "\(appearance.rawValue)")
+                // Not the key window: nothing changes.
+                rowView.isEmphasized = false
+                await HiddenWindows.settle(0.2)
+                let grey = markColour()
+                rowView.isSpringFlashing = true
+                #expect(!rowView.isSpringFlashing && markColour() == grey, "\(appearance.rawValue)")
+                outline.draggingExited(drag)
+            }
+        }
+
         /// A drag held still while the list scrolls under it (at its top or its foot) springs open the folder that
         /// is under the pointer when the wait is over, as Finder's sidebar does: the folders the list brings under
         /// the pointer do not start the wait over. (Started over at every new row, the wait never ended while the
@@ -770,6 +876,7 @@ extension UITests {
             var clock: TimeInterval = 100
             outline.restingDrag.now = { clock }
             outline.restingDrag.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            outline.restingDrag.flashStep = 0
             let scroll = try #require(outline.enclosingScrollView)
             let clip = scroll.contentView
             let projects = try #require(rig.row("Projects")), applications = try #require(rig.row("Applications"))
