@@ -1,32 +1,27 @@
 import Foundation
 
-/// The request the filing assistant sends for one batch of loose files: the filing lab's chosen prompt
-/// ("pattern", with the outline of the top of the home and a word search's shortlist of folders; EXPERIMENTS.md
-/// of `explorer-filing-lab`, sections 5, 8, 15 and 16), word for word.
+/// The request the filing assistant sends for one batch of loose files: the outline of the top of the home, a
+/// word search's shortlist of folders, and the loose files.
 ///
-/// The rules are the lab's four, and one about git repositories. The four stay as they are: a rule added to fix
-/// one kind of miss was tried and dropped, and to change how a case is answered one changes what the model is
-/// shown. The fifth is of another kind. It is not there to mend a score: it says the one thing that is wrong
-/// whatever the files say. A repository is kept by a program that tracks every file in it, so a download moved
-/// into one is a change waiting to be committed; and a repository looks like the right place for exactly such
-/// files, a read-me, a patch or a screenshot of the project, being named for the project and full of files like
-/// them. In the lab every model moved every such download into the repository, in every run, and marking the
-/// folder as a repository did not stop one of them; with the rule none was moved, and on the homes that have no
-/// repository the counts of right answers stayed where they were.
+/// Where a file goes is left to the model: whether it fits a folder that is there, needs a new folder (of any
+/// kind, anywhere in the home) or should stay where it is. The rules hold only what is wrong whatever the files
+/// say, and the program checks both on its own account (`FilingAssistant`).
 ///
-/// So the rule is said outright, every repository a request shows is marked as one, nothing inside a repository
-/// is shown at all, and the program refuses such a move on its own account (`FilingAssistant`). The rule speaks
-/// of the mark, as the fourth speaks of the mark on a copy: which folders are repositories is the program's to
-/// know (it looks for ".git"), not the model's to guess from a folder that looks like code. Said of "a git
-/// repository" alone, a cheaper model now and then kept a download out of a plain project folder too.
+/// The Trash only for a file marked as identical to a filed file: anything else in the Trash is a file lost.
+///
+/// Never into a git repository. A repository is kept by a program that tracks every file in it, so a download
+/// moved into one is a change waiting to be committed; and a repository looks like the right place for exactly
+/// such files, a read-me, a patch or a screenshot of the project, being named for the project and full of files
+/// like them. In tests every model moved every such download into the repository, in every run, and marking the
+/// folder as a repository did not stop one of them; with the rule none was moved. So the rule is said outright,
+/// every repository a request shows is marked as one, and nothing inside a repository is shown at all. The rule
+/// speaks of the mark, as the Trash rule speaks of the mark on a copy: which folders are repositories is the
+/// program's to know (it looks for ".git"), not the model's to guess from a folder that looks like code.
 public enum FilingPrompt {
     public static let bare = "Below is someone's home folder: the folders they already keep files in, and a list of loose files. "
         + "For each loose file, say where it should go."
     public static let rules = """
         Rules:
-        - Use an existing folder when one fits.
-        - Follow how the folders are already arranged: where a folder keeps a subfolder for each trip, year, event or project, files of a new one go together in a new subfolder beside those.
-        - If you cannot tell where a file belongs, leave it where it is.
         - Send a file to the Trash only when it is marked as identical to a filed file.
         - Never move a file into a folder marked as a git repository.
         """

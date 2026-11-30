@@ -192,13 +192,16 @@ import Testing
         #expect(byName["notes.txt"]?.text == "some jottings")
     }
 
-    @Test func thePromptIsTheLabsPrompt() throws {
+    @Test func thePromptLeavesWhereFilesGoToTheModel() throws {
         let home = try Home()
         let survey = home.survey()
         let text = FilingPrompt.text(for: survey.loose, survey: survey, shortlist: FolderShortlist(survey), proposed: ["Clients/Oak Cafe"])
         #expect(text.hasPrefix(FilingPrompt.bare + "\n\n" + FilingPrompt.rules + "\n\n" + FilingPrompt.format + "\n\nTHE TOP OF THE HOME FOLDER"))
-        // The lab's four rules, and the one about git repositories.
-        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 6)
+        // Only the two rules that hold whatever the files say: the Trash only for copies, never into a repository.
+        // Where a file goes, an existing folder, a new one or none, is the model's to decide.
+        #expect(FilingPrompt.rules.components(separatedBy: "\n").count == 3)
+        #expect(!FilingPrompt.rules.contains("existing folder"))
+        #expect(!FilingPrompt.rules.contains("leave it where it is"))
         #expect(FilingPrompt.rules.hasSuffix("\n- Never move a file into a folder marked as a git repository."))
         #expect(text.contains("\nClients/  (no files of its own, 2 folders in it)\n"))
         #expect(text.contains("\nHome/Bills/  (1 file, newest: Water bill 2026-09.pdf)\n"))
