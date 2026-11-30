@@ -111,7 +111,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         outlineView.draggingDestinationFeedbackStyle = .sourceList
         // A drag that rests on a folder's or a disk's row shows that place in the window, as in Finder, so
         // the files can be dropped on a folder inside it.
-        outlineView.spring.target = { [weak self] point in
+        outlineView.restingDrag.target = { [weak self] point in
             guard let self else { return nil }
             let row = self.outlineView.row(at: point)
             guard row >= 0, let node = self.outlineView.item(atRow: row) as? SidebarNode,
@@ -120,10 +120,16 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         }
         outlineView.onDragLeft = { [weak self] in self?.dragLeft() }
         outlineView.onDragHeld = { [weak self] operation, info in self?.showDropPointer(for: operation, info: info) }
-        outlineView.spring.open = { [weak self] row in
+        outlineView.restingDrag.open = { [weak self] row in
             guard let self, let row = row as? Int else { return }
             self.rowClicked(row, modifiers: [])
         }
+        // The row blinks before it opens, as a folder does that the system springs open.
+        outlineView.restingDrag.mark = { [weak self] row, on in
+            guard let self, let row = row as? Int else { return }
+            self.outlineView.rowView(atRow: row, makeIfNecessary: false)?.isTargetForDropOperation = on
+        }
+        outlineView.restingDrag.settings = { [services] in services.finderPreferences()?.springLoading }
 
         scrollView.documentView = outlineView
         scrollView.hasVerticalScroller = true

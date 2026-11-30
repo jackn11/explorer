@@ -3,8 +3,9 @@ import AppKit
 /// The sidebar's outline view. It never takes the keyboard (a click in Finder's sidebar leaves the keyboard
 /// with the files), and it reports each click on a row with the modifier keys that were held.
 final class SidebarOutlineView: DropFollowingOutlineView {
-    /// Places spring open under a drag (`SpringLoading.swift`).
-    let spring = SpringLoader()
+    /// Places spring open under a drag that rests on them (`RestingDragSpring` in `SpringLoading.swift`: the
+    /// outline view keeps the system's spring-loading from rows that do not expand).
+    let restingDrag = RestingDragSpring()
     /// Called for a click on a row: the row, and the modifier keys held when the mouse went down.
     var onRowClick: ((Int, NSEvent.ModifierFlags) -> Void)?
 
@@ -22,22 +23,26 @@ final class SidebarOutlineView: DropFollowingOutlineView {
     override func draggingEntered(_ sender: any NSDraggingInfo) -> NSDragOperation {
         let operation = super.draggingEntered(sender)
         onDragHeld?(operation, sender)
+        restingDrag.entered(sender, in: self)
         return operation
     }
 
     override func draggingUpdated(_ sender: any NSDraggingInfo) -> NSDragOperation {
         let operation = super.draggingUpdated(sender)
         onDragHeld?(operation, sender)
+        restingDrag.moved(sender)
         return operation
     }
 
     override func draggingExited(_ sender: (any NSDraggingInfo)?) {
         super.draggingExited(sender)
+        restingDrag.left()
         onDragLeft?()
     }
 
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
         super.concludeDragOperation(sender)
+        restingDrag.left()
         onDragLeft?()
     }
 
@@ -48,6 +53,7 @@ final class SidebarOutlineView: DropFollowingOutlineView {
     /// resize arrows at its edges. So it is passed on only where there is something to pass it on to.
     override func draggingEnded(_ sender: any NSDraggingInfo) {
         if Self.systemListEndsDrags { super.draggingEnded(sender) }
+        restingDrag.left()
         onDragLeft?()
     }
 

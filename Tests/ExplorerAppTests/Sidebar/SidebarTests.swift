@@ -141,22 +141,57 @@ extension UITests {
             let recents = try node("Recents")
             #expect(rig.sidebar.outlineView(outline, validateDrop: drag, proposedItem: recents, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
 
-            // A drag that rests on the folder's row shows that folder in the window (spring-loading); on
-            // Recents and on the Trash nothing springs.
+            // A drag that rests on the folder's row shows that folder in the window (spring-loading), once the
+            // user's spring-loading delay is over; on Recents and on the Trash nothing springs.
             func point(_ title: String) throws -> NSPoint {
                 let rect = outline.rect(ofRow: outline.row(forItem: try node(title)))
                 return outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
             }
-            drag.draggingLocation = try point("Recents")
-            #expect(outline.springLoadingEntered(drag) == [])
-            drag.draggingLocation = try point("Trash")
-            #expect(outline.springLoadingUpdated(drag) == [])
-            drag.draggingLocation = try point("Projects")
-            #expect(outline.springLoadingUpdated(drag) == .enabled)
+            var clock: TimeInterval = 100
+            let resting = outline.restingDrag
+            resting.now = { clock }
+            resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            resting.blinkStep = 0
             let before = rig.spy.chosen.count
-            outline.springLoadingActivated(true, draggingInfo: drag)
-            #expect(rig.spy.chosen.count == before + 1)
+            for title in ["Recents", "Trash"] {
+                let rest = FakeDraggingInfo(files: [file], sequence: 2)
+                rest.draggingLocation = try point(title)
+                _ = outline.draggingEntered(rest)
+                clock += 1
+                _ = outline.draggingUpdated(rest)
+                outline.draggingExited(rest)
+            }
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.count == before)
+            // Held still on Projects: nothing before the delay is over, then the folder opens.
+            let rest = FakeDraggingInfo(files: [file], sequence: 3)
+            rest.draggingLocation = try point("Projects")
+            _ = outline.draggingEntered(rest)
+            clock += 0.3
+            _ = outline.draggingUpdated(rest)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.count == before)
+            clock += 0.3
+            _ = outline.draggingUpdated(rest)
+            #expect(await HiddenWindows.waitUntil { rig.spy.chosen.count == before + 1 })
             #expect(rig.spy.chosen.last?.location == .folder(folder))
+            // Once for each rest: held there longer, it does not open again.
+            clock += 2
+            _ = outline.draggingUpdated(rest)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.count == before + 1)
+            outline.draggingExited(rest)
+
+            // With spring-loading switched off in System Settings, nothing opens.
+            resting.settings = { SpringLoading(isEnabled: false, delay: 0.5) }
+            let off = FakeDraggingInfo(files: [file], sequence: 4)
+            off.draggingLocation = try point("Projects")
+            _ = outline.draggingEntered(off)
+            clock += 2
+            _ = outline.draggingUpdated(off)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.count == before + 1)
+            outline.draggingExited(off)
         }
 
         // MARK: What it shows
@@ -725,7 +760,7 @@ extension UITests {
         /// A drag held still while the list scrolls under it (at its top or its foot) springs open the folder that
         /// is under the pointer when the wait is over, as Finder's sidebar does: the folders the list brings under
         /// the pointer do not start the wait over. (Started over at every new row, the wait never ended while the
-        /// list scrolled.) Moving the pointer to another folder still starts it over.
+        /// list scrolled.) Moving the pointer starts it over.
         @Test func aDragHeldStillWhileTheListScrollsSpringsOpenTheFolderUnderThePointer() async throws {
             defer { HiddenWindows.closeAll() }
             let rig = try makeRig()
@@ -733,6 +768,10 @@ extension UITests {
             rig.window.setContentSize(NSSize(width: 220, height: 240))
             rig.window.layoutIfNeeded()
             let outline = rig.outline
+            var clock: TimeInterval = 100
+            outline.restingDrag.now = { clock }
+            outline.restingDrag.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            outline.restingDrag.blinkStep = 0
             let scroll = try #require(outline.enclosingScrollView)
             let clip = scroll.contentView
             let projects = try #require(rig.row("Projects")), applications = try #require(rig.row("Applications"))
@@ -742,29 +781,37 @@ extension UITests {
             let rect = outline.rect(ofRow: projects)
             let drag = FakeDraggingInfo(files: [URL(fileURLWithPath: "/fixtures/elsewhere/x.txt")], sequence: 1)
             drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
-            #expect(outline.springLoadingEntered(drag) == .enabled)
-            let resets = drag.springLoadingResets
+            _ = outline.draggingEntered(drag)
 
             // The list scrolls one row on under the pointer, which stays where it is in the window: Applications is
             // under it now, and the wait goes on.
+            clock += 0.3
             clip.scroll(to: NSPoint(x: clip.bounds.origin.x, y: clip.bounds.origin.y + pitch))
             scroll.reflectScrolledClipView(clip)
-            let under = outline.row(at: outline.convert(drag.draggingLocation, from: nil))
-            #expect(under == applications)
-            #expect(outline.springLoadingUpdated(drag) == .enabled)
-            #expect(drag.springLoadingResets == resets)
+            #expect(outline.row(at: outline.convert(drag.draggingLocation, from: nil)) == applications)
+            _ = outline.draggingUpdated(drag)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.isEmpty)
             // The wait is over: the folder under the pointer now opens.
-            outline.springLoadingActivated(true, draggingInfo: drag)
+            clock += 0.3
+            _ = outline.draggingUpdated(drag)
+            #expect(await HiddenWindows.waitUntil { !rig.spy.chosen.isEmpty })
             #expect(rig.spy.chosen.last?.location == .folder(Fixture.applications))
 
-            // The pointer moves to another folder: the wait starts over.
+            // The pointer moves to another folder: the wait starts over there.
             let startup = try #require(rig.row("Startup"))
             outline.scrollRowToVisible(startup)
             let other = outline.rect(ofRow: startup)
             drag.draggingLocation = outline.convert(NSPoint(x: other.midX, y: other.midY), to: nil)
-            #expect(outline.springLoadingUpdated(drag) == .enabled)
-            #expect(drag.springLoadingResets == resets + 1)
-            outline.springLoadingExited(drag)
+            _ = outline.draggingUpdated(drag)
+            clock += 0.3
+            _ = outline.draggingUpdated(drag)
+            try await Task.sleep(for: .milliseconds(50))
+            #expect(rig.spy.chosen.count == 1)
+            clock += 0.3
+            _ = outline.draggingUpdated(drag)
+            #expect(await HiddenWindows.waitUntil { rig.spy.chosen.count == 2 })
+            outline.draggingExited(drag)
         }
 
         // MARK: Changing the favourites (Finder's own list; a stand-in here)

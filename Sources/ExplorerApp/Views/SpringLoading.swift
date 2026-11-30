@@ -1,4 +1,5 @@
 import AppKit
+import ExplorerSystem
 
 /// Spring-loaded folders: a drag that rests on a folder, or is pressed harder on it, opens the folder, so
 /// that files can be dragged into folders inside folders, as in Finder.
@@ -50,6 +51,118 @@ final class SpringLoader {
     }
 }
 
+/// Spring-loading kept by the view itself, for an outline view whose rows do not expand (the sidebar).
+///
+/// An outline view takes the system's spring-loading for its own hover-to-expand: at every move of a drag it
+/// turns the system's wait on over a row that expands, and off over every other row. Over a folder's row in the
+/// sidebar, which does not expand, the system's wait therefore never starts, and `NSSpringLoadingDestination` is
+/// never told it is over (with a real pointer, the column view's folders opened and the sidebar's did not).
+/// Finder's sidebar reaches the outline view's hover-to-expand through a delegate call that is not public. So
+/// the wait is kept here, as the system keeps it: the user's own setting and delay (System Settings >
+/// Accessibility > Pointer Control) from the moment the pointer is held still, then the row blinks and the
+/// folder opens. A list that scrolls by itself under a pointer held still (at its top or its foot) does not
+/// start the wait over: the folder under the pointer when the wait is over opens, as in Finder. The folder
+/// opens once for each rest; moving the pointer starts a new one.
+@MainActor final class RestingDragSpring {
+    /// The folder under a point of the view, as anything that tells one folder from another (a row, a path);
+    /// nil when there is none there.
+    var target: ((NSPoint) -> AnyHashable?)?
+    /// Opens the folder `target` named.
+    var open: ((AnyHashable) -> Void)?
+    /// Turns the mark of the place of the drop on a folder's row off (false) and on again (true), for the blink
+    /// before the folder opens.
+    var mark: ((AnyHashable, Bool) -> Void)?
+    /// Whether folders spring open and after how long a rest, read when a drag comes in; nil: on, with the
+    /// system's default delay.
+    var settings: () -> SpringLoading? = { nil }
+    /// The clock (tests set their own).
+    var now: () -> TimeInterval = { ProcessInfo.processInfo.systemUptime }
+    /// How long each half of a blink lasts (the system blinks a folder twice before it opens it).
+    var blinkStep: TimeInterval = 0.07
+
+    /// How far the pointer may wander, in points, and still be resting.
+    static let stillness: CGFloat = 2
+
+    private weak var view: NSView?
+    private var isEnabled = true
+    private var delay = SpringLoading.defaultDelay
+    /// Where the pointer came to rest, in the window's coordinates; nil while no drag is over the view.
+    private var restingAt: NSPoint?
+    private var restingSince: TimeInterval = 0
+    /// Whether this rest has opened its folder (or is blinking to).
+    private var isDone = false
+    /// The folder blinking now, whose mark is put back if the blink is cut short.
+    private var blinking: AnyHashable?
+    /// Counts rests: a wait or a blink step that belongs to an earlier rest does nothing.
+    private var rest = 0
+
+    /// A drag came in over the view.
+    func entered(_ info: any NSDraggingInfo, in view: NSView) {
+        let found = settings()
+        isEnabled = found?.isEnabled ?? true
+        delay = found?.delay ?? SpringLoading.defaultDelay
+        self.view = view
+        restingAt = nil
+        moved(info)
+    }
+
+    /// The drag moved, or the system asks again while it is held still (it does, over and over).
+    func moved(_ info: any NSDraggingInfo) {
+        let location = info.draggingLocation
+        if let restingAt, abs(restingAt.x - location.x) <= Self.stillness, abs(restingAt.y - location.y) <= Self.stillness {
+            check()
+            return
+        }
+        // The pointer moved: a new rest begins, and the wait starts over.
+        stopBlinking()
+        restingAt = location
+        restingSince = now()
+        isDone = false
+        rest += 1
+        let this = rest
+        DispatchQueue.main.asyncAfter(deadline: .now() + delay) { [weak self] in
+            MainActor.assumeIsolated {
+                guard let self, self.rest == this else { return }
+                self.check()
+            }
+        }
+    }
+
+    /// The drag left the view, was dropped or ended.
+    func left() {
+        stopBlinking()
+        restingAt = nil
+        rest += 1
+    }
+
+    /// When the wait is over and a folder is under the pointer, it blinks and opens. (Over a row that is no
+    /// folder the rest goes on: a folder the list brings under the pointer opens when it comes.)
+    func check() {
+        guard isEnabled, !isDone, let view, let restingAt, now() - restingSince >= delay,
+              let folder = target?(view.convert(restingAt, from: nil)) else { return }
+        isDone = true
+        blinking = folder
+        let this = rest
+        let steps = [false, true, false, true]
+        for (index, on) in steps.enumerated() {
+            DispatchQueue.main.asyncAfter(deadline: .now() + blinkStep * Double(index)) { [weak self] in
+                MainActor.assumeIsolated {
+                    guard let self, self.rest == this else { return }
+                    self.mark?(folder, on)
+                    guard index == steps.count - 1 else { return }
+                    self.blinking = nil
+                    self.open?(folder)
+                }
+            }
+        }
+    }
+
+    private func stopBlinking() {
+        if let blinking { mark?(blinking, true) }
+        blinking = nil
+    }
+}
+
 extension FileTableView: NSSpringLoadingDestination {
     public func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions { spring.updated(draggingInfo, in: self) }
     public func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions { spring.updated(draggingInfo, in: self) }
@@ -74,10 +187,3 @@ extension FileCollectionView: NSSpringLoadingDestination {
     func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {}
 }
 
-extension SidebarOutlineView: NSSpringLoadingDestination {
-    func springLoadingEntered(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions { spring.updated(draggingInfo, in: self) }
-    func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions { spring.updated(draggingInfo, in: self) }
-    func springLoadingExited(_ draggingInfo: any NSDraggingInfo) { spring.ended() }
-    func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) { spring.activated(activated, draggingInfo, in: self) }
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {}
-}
