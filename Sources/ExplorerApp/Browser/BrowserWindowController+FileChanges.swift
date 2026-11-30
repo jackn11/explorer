@@ -235,6 +235,8 @@ extension BrowserWindowController {
 
     /// Does what a drop was decided to do (on the file view, a sidebar row or a step of the path bar).
     func carryOutDrop(_ urls: [URL], into folder: URL, action: DropAction) {
+        // A drop in this window: a place a drag had sprung open stays shown.
+        springBack.dropped()
         guard !urls.isEmpty else { return }
         switch action {
         case .copy: copyItems(urls, into: folder)
@@ -253,6 +255,7 @@ extension BrowserWindowController {
 
     /// Files dropped on an application in the file view: opened with it, as in Finder.
     public func content(_ content: any BrowserContentView, open urls: [URL], withApplication app: URL) {
+        springBack.dropped()
         guard content === self.content, !urls.isEmpty else { return }
         services.workspace.open(urls, withApplicationAt: app)
     }

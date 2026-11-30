@@ -99,7 +99,7 @@ final class InfoWindowController: NSWindowController, NSWindowDelegate, NSTextFi
     private(set) var isLoaded = false
 
     let page = InfoPageView()
-    let iconView = NSImageView()
+    let iconView = DisplayImageView()
     let nameLabel = NSTextField(labelWithString: "")
     let sizeLabel = NSTextField(labelWithString: "")
     let modifiedCaption = NSTextField(labelWithString: "Modified:")

@@ -57,4 +57,13 @@ if [ -n "$unasked" ]; then
   echo "$unasked" | sed 's/^/  /'
   status=1
 fi
+# A picture is shown in a DisplayImageView. The system's image view signs up to be given dragged files even
+# when it takes none, and a drag over it then goes to it and not to the list or the page it lies in: files
+# could not be dropped on a folder's picture in the icon view.
+plain=$(grep -rnE 'NSImageView\(|:[[:space:]]*NSImageView\b' Sources --include='*.swift' | grep -v '^Sources/ExplorerApp/Views/DisplayImageView.swift:' | grep -vE ':[0-9]+:[[:space:]]*//' || true)
+if [ -n "$plain" ]; then
+  echo "check-sources: a picture is shown in the system's image view, which takes drags away from what it lies in (use DisplayImageView):"
+  echo "$plain" | sed 's/^/  /'
+  status=1
+fi
 exit $status

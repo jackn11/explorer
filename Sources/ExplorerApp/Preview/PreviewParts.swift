@@ -196,7 +196,7 @@ final class PreviewContentView: FlippedView {
     let tags = PreviewTagsView()
     /// In gallery view the item is large in the middle of the window, and the preview pane shows its icon
     /// small at the left of the name instead of the picture's box (Finder's gallery view, 2026-11-26).
-    let headerIcon = NSImageView()
+    let headerIcon = DisplayImageView()
     /// True for the gallery's form: the icon beside the name, no picture's box.
     var isGalleryForm = false {
         didSet {
@@ -736,7 +736,7 @@ final class PreviewTagsView: FlippedView, NSTokenFieldDelegate {
 /// both in the middle). The button itself draws nothing; it takes the click.
 final class PreviewActionButton: NSButton {
     static let titleFont = NSFont.systemFont(ofSize: 11)
-    private let icon = NSImageView()
+    private let icon = DisplayImageView()
     /// The word under the symbol.
     let label = NSTextField(labelWithString: "")
 

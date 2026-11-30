@@ -7,7 +7,7 @@ import AppKit
 ///  - A Command-click or a right-click lists the enclosing folders, as a Command-click on a window's
 ///    title does.
 ///  - A plain click starts editing the path, like a click anywhere else in the bar.
-final class ProxyIconView: NSImageView, NSDraggingSource {
+final class ProxyIconView: DisplayImageView, NSDraggingSource {
     /// The folder the icon stands for; nil for a place that is not a folder (nothing to drag).
     var url: URL?
     /// A plain click.

@@ -223,7 +223,7 @@ final class WheelButtonScroller {
 /// scroll, as Windows shows one. It takes no clicks.
 final class WheelScrollMarker: NSView {
     static let side: CGFloat = 28
-    private let sign = NSImageView()
+    private let sign = DisplayImageView()
 
     init() {
         super.init(frame: NSRect(x: 0, y: 0, width: Self.side, height: Self.side))

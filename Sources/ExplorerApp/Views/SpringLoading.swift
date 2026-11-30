@@ -14,10 +14,14 @@ final class SpringLoader {
     var target: ((NSPoint) -> AnyHashable?)?
     /// Opens the folder `target` named.
     var open: ((AnyHashable) -> Void)?
+    /// Told the folder the system flashes at this moment, before it springs it open, and nil when the flash is
+    /// off again or over: for a view that draws the folder's highlight itself (the icon view).
+    var flashed: ((AnyHashable?) -> Void)?
     /// The folder the drag is over now.
     private(set) var current: AnyHashable?
     /// Where the pointer was in the window when the drag was last looked at.
     private var pointer: NSPoint?
+    private var isFlashing = false
 
     /// The drag came in or moved: whether what is under it can be sprung open.
     ///
@@ -37,8 +41,22 @@ final class SpringLoader {
         return folder == nil ? [] : .enabled
     }
 
+    /// The system changed the highlight of the place under the drag. Before it springs a place open it
+    /// flashes it: the highlight is "emphasized" for a moment, back to the standard one, and so once more (on
+    /// macOS 26.7.3 a tenth of a second each, the folder opening less than a tenth after the last).
+    func highlightChanged(_ info: any NSDraggingInfo) {
+        flash(info.springLoadingHighlight == .emphasized)
+    }
+
+    private func flash(_ on: Bool) {
+        guard on != isFlashing else { return }
+        isFlashing = on
+        flashed?(on ? current : nil)
+    }
+
     /// The wait is over (or the press was hard enough): the folder under the pointer now opens.
     func activated(_ isActive: Bool, _ info: any NSDraggingInfo, in view: NSView) {
+        flash(false)
         guard isActive else { return }
         if let target { current = target(view.convert(info.draggingLocation, from: nil)) }
         guard let current else { return }
@@ -46,6 +64,7 @@ final class SpringLoader {
     }
 
     func ended() {
+        flash(false)
         current = nil
         pointer = nil
     }
@@ -214,6 +233,6 @@ extension FileCollectionView: NSSpringLoadingDestination {
     func springLoadingUpdated(_ draggingInfo: any NSDraggingInfo) -> NSSpringLoadingOptions { spring.updated(draggingInfo, in: self) }
     func springLoadingExited(_ draggingInfo: any NSDraggingInfo) { spring.ended() }
     func springLoadingActivated(_ activated: Bool, draggingInfo: any NSDraggingInfo) { spring.activated(activated, draggingInfo, in: self) }
-    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) {}
+    func springLoadingHighlightChanged(_ draggingInfo: any NSDraggingInfo) { spring.highlightChanged(draggingInfo) }
 }
 

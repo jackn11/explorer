@@ -92,7 +92,7 @@ final class SemanticFoldersWindowController: NSObject, NSTableViewDataSource, NS
 
     func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
         let cell = NSTableCellView()
-        let icon = NSImageView(image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage())
+        let icon = DisplayImageView(image: NSImage(systemSymbolName: "folder", accessibilityDescription: nil) ?? NSImage())
         let name = NSTextField(labelWithString: (folders[row].path as NSString).abbreviatingWithTildeInPath)
         name.lineBreakMode = .byTruncatingMiddle
         for view in [icon, name] as [NSView] {

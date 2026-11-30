@@ -848,6 +848,48 @@ extension UITests {
             outline.draggingExited(drag)
         }
 
+        /// A place a drag springs open is told to the window as that, not as a click, and the sidebar says when
+        /// a drag that has been over it is over and whether it was dropped on it: the window goes back to where
+        /// it was when the drag ends without a drop in it, as in Finder.
+        @Test func theSidebarTellsItsWindowOfAPlaceSprungOpenAndOfTheDragsEnd() async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try ScratchFolder()
+            let folder = scratch.url.appendingPathComponent("Projects", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = scratch.url.appendingPathComponent("notes.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let rig = try makeRig(Fixture.snapshot(favorites: [SidebarItem(id: "favorite:9", title: "Projects", kind: .folder(folder), url: folder)]))
+            rig.sidebar.drops.modifiers = { [] }
+            let outline = rig.outline
+            let resting = outline.restingDrag
+            var clock: TimeInterval = 100
+            resting.now = { clock }
+            resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            resting.flashStep = 0
+            resting.flashes = false
+
+            // Held on the folder until it springs open, then cancelled.
+            let cancelled = FakeDraggingInfo(files: [file], sequence: 1)
+            _ = outline.draggingEntered(cancelled)
+            #expect(try rig.hold(cancelled, over: "Projects") == .move)
+            clock += 1
+            _ = outline.draggingUpdated(cancelled)
+            #expect(rig.spy.sprung == [.folder(folder)])
+            #expect(rig.spy.chosen.map(\.location) == [.folder(folder)])
+            outline.draggingEnded(cancelled)
+            #expect(rig.spy.dragsEnded == [false])
+
+            // Dropped on the row: the system says that the drop is concluded and that the drag has ended.
+            let dropped = FakeDraggingInfo(files: [file], sequence: 2)
+            _ = outline.draggingEntered(dropped)
+            #expect(try rig.hold(dropped, over: "Projects") == .move)
+            #expect(outline.performDragOperation(dropped))
+            outline.concludeDragOperation(dropped)
+            outline.draggingEnded(dropped)
+            #expect(rig.spy.dragsEnded == [false, true, false])
+            #expect(rig.spy.dropped.count == 1)
+        }
+
         /// The system flashes a row from macOS 27 on, and its own Finder shows which it is.
         @Test func theSidebarFlashesWhereTheSystemDoes() {
             if #available(macOS 27.0, *) {

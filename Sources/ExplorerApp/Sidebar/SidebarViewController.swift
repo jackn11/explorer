@@ -122,7 +122,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         outlineView.onDragHeld = { [weak self] operation, info in self?.showDropPointer(for: operation, info: info) }
         outlineView.restingDrag.open = { [weak self] row in
             guard let self, let row = row as? Int else { return }
-            self.rowClicked(row, modifiers: [])
+            self.rowSprangOpen(row)
+        }
+        outlineView.onDragEnded = { [weak self] dropped in
+            guard let self else { return }
+            self.delegate?.sidebar(self, dragEndedWithDrop: dropped)
         }
         // The row flashes before it opens, as the system flashes a place it springs open.
         outlineView.restingDrag.flash = { [weak self] row, on in
@@ -304,6 +308,18 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         activate(item, modifiers: modifiers)
         // The click selected the row. What is highlighted is the place the window shows, which the
         // delegate has changed by now if it took the click as "go there".
+        applyHighlight()
+    }
+
+    /// A drag rested on the row and its place springs open. It is shown as for a click, and the window is
+    /// told that a drag did it: it goes back to where it was when the drag ends without a drop in it.
+    private func rowSprangOpen(_ row: Int) {
+        guard let item = (outlineView.item(atRow: row) as? SidebarNode)?.item else { return }
+        if case .show(let location) = destinations.action(for: item) {
+            delegate?.sidebar(self, dragSprangOpen: location)
+        } else {
+            activate(item, modifiers: [])
+        }
         applyHighlight()
     }
 

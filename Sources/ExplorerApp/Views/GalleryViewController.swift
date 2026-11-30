@@ -24,7 +24,7 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
     let previewRoom = NSView()
     /// A file only in iCloud is not handed to the preview view, which would fetch it to draw it: its kind's
     /// icon stands here instead, then the picture of it the system keeps, as in the preview pane.
-    let cloudPlaceholder = NSImageView()
+    let cloudPlaceholder = DisplayImageView()
     /// The item the large preview shows.
     public private(set) var shownItem: URL?
     /// True once the first item has been selected for a place with nothing else asked for.
@@ -341,6 +341,14 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
 
     public func content(_ content: any BrowserContentView, receivedPromisedFiles urls: [URL]) {
         delegate?.content(self, receivedPromisedFiles: urls)
+    }
+
+    public func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) {
+        delegate?.content(self, dragSprangOpen: item)
+    }
+
+    public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {
+        delegate?.content(self, dragEndedWithDrop: dropped)
     }
 }
 

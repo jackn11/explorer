@@ -69,6 +69,12 @@ final class ContentSpy: BrowserContentDelegate {
 
     private(set) var renames: [(item: FileItem, name: String)] = []
     func content(_ content: any BrowserContentView, rename item: FileItem, to name: String) { renames.append((item, name)) }
+
+    /// The folders a drag sprang open, and the drags a view said were over (true: dropped on it).
+    private(set) var sprung: [FileItem] = []
+    private(set) var dragsEnded: [Bool] = []
+    func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) { sprung.append(item) }
+    func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) { dragsEnded.append(dropped) }
 }
 
 /// An icon provider whose own icons arrive only when the test lets them.
@@ -116,6 +122,20 @@ final class RealViewComponents: BrowserComponentFactory {
     func makeQuickLook(for source: any QuickLookSource, services: AppServices) -> any QuickLookComponent {
         stubs.makeQuickLook(for: source, services: services)
     }
+}
+
+/// The views in `root`'s tree that have signed up for drags while lying inside another view that has, each as
+/// "Inner inside Outer". A drag goes to the innermost view under the pointer that has signed up, so such a view
+/// takes the drag away from the list or the page it lies in.
+@MainActor func dragTakersInsideDragTakers(in root: NSView) -> [String] {
+    var found: [String] = []
+    func walk(_ view: NSView, owner: NSView?) {
+        let takes = !view.registeredDraggedTypes.isEmpty
+        if takes, let owner { found.append("\(type(of: view)) inside \(type(of: owner))") }
+        for sub in view.subviews { walk(sub, owner: takes ? view : owner) }
+    }
+    walk(root, owner: nil)
+    return found
 }
 
 /// Folders that exist only in the test.

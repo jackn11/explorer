@@ -1373,6 +1373,8 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
                 guard let self else { return }
                 self.delegate?.content(self, receivedPromisedFiles: urls)
             }
+            // (The files come later; the drop is taken now.)
+            delegate?.content(self, dragEndedWithDrop: true)
             return true
         }
         delegate?.content(self, drop: FileDrops.urls(in: info), into: target.folder, action: action)

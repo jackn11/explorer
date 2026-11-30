@@ -149,6 +149,13 @@ public protocol BrowserContentDelegate: AnyObject {
     /// The user chose an order in the view itself (a click on a list's heading). The window makes it the
     /// place's order, as when it is chosen in a menu.
     func content(_ content: any BrowserContentView, didChooseSort rule: SortRule)
+    /// A drag rested on a folder in the view and the folder springs open in the window: it is opened as for
+    /// a double-click, and the window goes back to where it was if the drag ends without a drop in it
+    /// (`SpringBack`).
+    func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem)
+    /// A drag that had been over the view is over: dropped on the view (`dropped`), or dropped somewhere
+    /// else or cancelled.
+    func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool)
 }
 
 extension BrowserContentDelegate {
@@ -157,6 +164,10 @@ extension BrowserContentDelegate {
     public func content(_ content: any BrowserContentView, open urls: [URL], withApplication app: URL) {}
     public func content(_ content: any BrowserContentView, receivedPromisedFiles urls: [URL]) {}
     public func content(_ content: any BrowserContentView, didChooseSort rule: SortRule) {}
+    public func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) {
+        self.content(content, open: [item], modifiers: [])
+    }
+    public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {}
 }
 
 // MARK: Sidebar
@@ -207,6 +218,12 @@ public protocol SidebarComponentDelegate: AnyObject {
     func sidebar(_ sidebar: any SidebarComponent, tag urls: [URL], with name: String)
     /// Files were dropped on the Filing row: where they belong is asked about, on the Filing page.
     func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL])
+    /// A drag rested on a row that is a place and the place springs open: it is shown as for a click, and
+    /// the window goes back to where it was if the drag ends without a drop in it (`SpringBack`).
+    func sidebar(_ sidebar: any SidebarComponent, dragSprangOpen location: Location)
+    /// A drag that had been over the sidebar is over: dropped on the sidebar (`dropped`), or dropped
+    /// somewhere else or cancelled.
+    func sidebar(_ sidebar: any SidebarComponent, dragEndedWithDrop dropped: Bool)
 }
 
 extension SidebarComponentDelegate {
@@ -216,6 +233,10 @@ extension SidebarComponentDelegate {
     public func sidebar(_ sidebar: any SidebarComponent, trash urls: [URL]) {}
     public func sidebarEmptyTrash(_ sidebar: any SidebarComponent) {}
     public func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL]) {}
+    public func sidebar(_ sidebar: any SidebarComponent, dragSprangOpen location: Location) {
+        self.sidebar(sidebar, didChoose: location, modifiers: [])
+    }
+    public func sidebar(_ sidebar: any SidebarComponent, dragEndedWithDrop dropped: Bool) {}
 }
 
 // MARK: Preview

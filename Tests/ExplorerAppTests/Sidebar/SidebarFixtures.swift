@@ -90,6 +90,17 @@ final class SidebarSpy: SidebarComponentDelegate {
     func sidebar(_ sidebar: any SidebarComponent, tag urls: [URL], with name: String) { tagged.append((urls, name)) }
     private(set) var askedAbout: [[URL]] = []
     func sidebar(_ sidebar: any SidebarComponent, suggestPlacesFor urls: [URL]) { askedAbout.append(urls) }
+
+    /// The places a drag sprang open (each is also among the chosen ones: it is shown as for a click).
+    private(set) var sprung: [Location] = []
+    func sidebar(_ sidebar: any SidebarComponent, dragSprangOpen location: Location) {
+        sprung.append(location)
+        self.sidebar(sidebar, didChoose: location, modifiers: [])
+    }
+
+    /// The drags the sidebar said were over: true for one dropped on it.
+    private(set) var dragsEnded: [Bool] = []
+    func sidebar(_ sidebar: any SidebarComponent, dragEndedWithDrop dropped: Bool) { dragsEnded.append(dropped) }
 }
 
 /// A throwaway folder named `explorer-tests-<uuid>` under the temporary directory, removed when the test

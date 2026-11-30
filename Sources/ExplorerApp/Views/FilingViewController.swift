@@ -1194,7 +1194,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         triangle.isHidden = group.kind != .leave
         triangle.identifier = Self.leftTriangleIdentifier
         triangle.setAccessibilityLabel(isShowingLeft ? "Hide the files left where they are" : "Show the files left where they are")
-        let icon = NSImageView()
+        let icon = DisplayImageView()
         let symbol: String
         switch group.kind {
         case .move: symbol = group.isNew ? "folder.badge.plus" : "folder"
@@ -1324,7 +1324,7 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
 
     private func nameCell(_ url: URL, dimmed: Bool, isFolder: Bool = false, note: String? = nil) -> NSTableCellView {
         let cell = text(FileNames.shown(url.lastPathComponent), color: dimmed ? .tertiaryLabelColor : .labelColor, truncating: .byTruncatingMiddle)
-        let icon = NSImageView()
+        let icon = DisplayImageView()
         icon.image = services.icons.typeIcon(for: Self.item(for: url, isFolder: isFolder))
         icon.alphaValue = dimmed ? 0.5 : 1
         icon.translatesAutoresizingMaskIntoConstraints = false

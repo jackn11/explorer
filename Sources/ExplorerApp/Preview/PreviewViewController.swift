@@ -49,7 +49,7 @@ public final class PreviewViewController: NSViewController, PreviewComponent {
     let content = PreviewContentView()
     let actionsBar = PreviewActionsBar()
     /// Stands in for the preview of an item that is not handed to the preview view (see `showSingle`).
-    private let placeholderIcon = NSImageView()
+    private let placeholderIcon = DisplayImageView()
     /// The lines under "Information", as in Finder's preview: a caption at the left, the value at the right.
     let createdRow = PreviewInfoRow(caption: "Created")
     let modifiedRow = PreviewInfoRow(caption: "Modified")

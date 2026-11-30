@@ -15,6 +15,12 @@ final class SidebarOutlineView: DropFollowingOutlineView {
     /// Called when a drag leaves the sidebar, is dropped or ends.
     var onDragLeft: (() -> Void)?
 
+    /// Called when a drag that had been over the sidebar is over: true when it was dropped on the sidebar,
+    /// false when it was dropped somewhere else or cancelled.
+    var onDragEnded: ((Bool) -> Void)?
+    /// Whether the drag being ended was dropped here.
+    private var tookDrop = false
+
     /// Called at every move of a drag over the sidebar, with what a drop there would do. The system's list has
     /// settled on a place by then: for one position of the pointer it tries several (a gap between rows, then
     /// the row itself) and asks about each in turn.
@@ -40,10 +46,17 @@ final class SidebarOutlineView: DropFollowingOutlineView {
         onDragLeft?()
     }
 
+    override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        let done = super.performDragOperation(sender)
+        if done { tookDrop = true }
+        return done
+    }
+
     override func concludeDragOperation(_ sender: (any NSDraggingInfo)?) {
         super.concludeDragOperation(sender)
         restingDrag.left()
         onDragLeft?()
+        dragIsOver()
     }
 
     /// The drag ended, here or somewhere else. The system's list has no method of its own for this (it is one of
@@ -55,6 +68,15 @@ final class SidebarOutlineView: DropFollowingOutlineView {
         if Self.systemListEndsDrags { super.draggingEnded(sender) }
         restingDrag.left()
         onDragLeft?()
+        dragIsOver()
+    }
+
+    /// Says once that the drag is over, and whether it was dropped here. (After a drop the system says both
+    /// that the drop is concluded and that the drag has ended.)
+    private func dragIsOver() {
+        let dropped = tookDrop
+        tookDrop = false
+        onDragEnded?(dropped)
     }
 
     /// Whether the system's list answers the end of a drag itself (on macOS 26 and 27 it does not).
@@ -220,7 +242,7 @@ final class SidebarRowView: NSTableRowView {
 /// The icon and the title are the cell view's standard `imageView` and `textField`, so AppKit sizes them for
 /// the system's sidebar icon size; the button is placed here.
 final class SidebarCellView: NSTableCellView {
-    let iconView = NSImageView()
+    let iconView = DisplayImageView()
     let titleField = SidebarTitleField(labelWithString: "")
     let ejectButton = SidebarEjectButton()
 

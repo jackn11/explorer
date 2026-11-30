@@ -112,13 +112,13 @@ public final class FileNameCellView: NSTableCellView {
     public private(set) var item: FileItem?
     /// The sizes the cell is laid out with.
     public private(set) var metrics = FileRowMetrics(textSize: 13)
-    public let iconView = NSImageView()
+    public let iconView = DisplayImageView()
     public let nameField = NSTextField(labelWithString: "")
     public let tagDots = TagDotsView()
     /// The cloud status mark; hidden when the item needs none.
-    public let cloudView = NSImageView()
+    public let cloudView = DisplayImageView()
     /// The arrow at the right edge of a folder's row in a column pane; hidden everywhere else.
-    public let folderArrow = NSImageView()
+    public let folderArrow = DisplayImageView()
     /// The size the folder arrow is drawn at now (see `FileRowMetrics.arrowPointSize`).
     public private(set) var arrowPointSize: CGFloat = 0
     /// True in a column pane: the room for the folder arrow is kept on every row, arrow or not.

@@ -510,7 +510,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         var leading = cell.leadingAnchor
         var gap: CGFloat = 4
         if id.rawValue == "name" {
-            let icon = NSImageView()
+            let icon = DisplayImageView()
             icon.imageScaling = .scaleProportionallyUpOrDown
             icon.translatesAutoresizingMaskIntoConstraints = false
             cell.addSubview(icon)

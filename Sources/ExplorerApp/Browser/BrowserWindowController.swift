@@ -126,6 +126,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private var tracksPaneWidths = false
     private var isClosed = false
 
+    /// Where the window goes back to when a drag that sprang a place open in it ends without a drop here.
+    let springBack = SpringBack()
+
     /// The place shown.
     public var location: Location { state.location }
     public var history: NavigationHistory { state.history }
@@ -235,6 +238,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         addressBar.placeFolder = { [weak self] place in self?.folder(of: place) }
         addressBar.recentFolders = { [weak self] in self?.manager?.recentFolders() ?? [] }
         sidebar.delegate = self
+        springBack.windowFrame = { [weak self] in self?.window?.frame }
+        springBack.goBack = { [weak self] location in self?.open(location) }
         pathBar.onChoose = { [weak self] url in self?.open(.folder(url)) }
         pathBar.onDrop = { [weak self] urls, folder, action in self?.carryOutDrop(urls, into: folder, action: action) }
         pathBar.onMenu = { [weak self] url, isFolder in self?.pathBarMenu(for: url, isFolder: isFolder) }
@@ -1129,6 +1134,18 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         open(items, in: openTarget(for: modifiers))
     }
 
+    /// A drag rested on a folder in the file view: the folder is shown, and the window goes back to this
+    /// place when the drag ends without a drop in the window.
+    public func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) {
+        let before = state.location
+        open([item], in: .here)
+        if state.location != before { springBack.willSpring(from: before) }
+    }
+
+    public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {
+        if dropped { springBack.dropped() } else { springBack.ended() }
+    }
+
     public func content(_ content: any BrowserContentView, menuFor items: [FileItem]) -> NSMenu? {
         contextMenuProvider?(items)
     }
@@ -1157,6 +1174,20 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     public func sidebar(_ sidebar: any SidebarComponent, reveal url: URL) {
         open(.folder(url.deletingLastPathComponent()), selecting: [url])
         content.focus()
+    }
+
+    /// A drag rested on a place in the sidebar: the place is shown, and the window goes back to this one
+    /// when the drag ends without a drop in the window.
+    public func sidebar(_ sidebar: any SidebarComponent, dragSprangOpen location: Location) {
+        let before = state.location
+        guard location != before else { return }
+        open(location)
+        content.focus()
+        if state.location != before { springBack.willSpring(from: before) }
+    }
+
+    public func sidebar(_ sidebar: any SidebarComponent, dragEndedWithDrop dropped: Bool) {
+        if dropped { springBack.dropped() } else { springBack.ended() }
     }
 
     // MARK: QuickLookSource

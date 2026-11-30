@@ -30,6 +30,8 @@ protocol ColumnPaneOwner: AnyObject {
     func pane(_ pane: ColumnPane, open urls: [URL], withApplication app: URL)
     /// Files another app had promised were dropped on the pane and have been written by that app.
     func pane(_ pane: ColumnPane, receivedPromisedFiles urls: [URL])
+    /// Files another app has promised were dropped on the pane just now (they come later).
+    func paneTookPromisedDrop(_ pane: ColumnPane)
     /// Right (forward) or Left was pressed in the pane.
     func paneMoveKeyboard(from pane: ColumnPane, forward: Bool)
     func paneGotKeyboard(_ pane: ColumnPane)
@@ -670,6 +672,7 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
                 guard let self else { return }
                 self.owner?.pane(self, receivedPromisedFiles: urls)
             }
+            owner?.paneTookPromisedDrop(self)
             return true
         }
         owner?.pane(self, drop: FileDrops.urls(in: info), into: target.folder, action: action)

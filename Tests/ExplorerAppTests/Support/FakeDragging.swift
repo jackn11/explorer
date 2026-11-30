@@ -34,6 +34,7 @@ final class FakeDraggingInfo: NSObject, NSDraggingInfo {
     func enumerateDraggingItems(options enumOpts: NSDraggingItemEnumerationOptions = [], for view: NSView?, classes classArray: [AnyClass],
                                 searchOptions: [NSPasteboard.ReadingOptionKey: Any] = [:],
                                 using block: (NSDraggingItem, Int, UnsafeMutablePointer<ObjCBool>) -> Void) {}
-    var springLoadingHighlight: NSSpringLoadingHighlight { .none }
+    /// What the system says about the highlight of the place the drag would spring open.
+    var springLoadingHighlight: NSSpringLoadingHighlight = .none
     func resetSpringLoading() { springLoadingResets += 1 }
 }

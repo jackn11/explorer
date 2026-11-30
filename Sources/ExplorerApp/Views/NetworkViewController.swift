@@ -300,7 +300,7 @@ final class NetworkComputerItem: NSCollectionViewItem {
     static let pictureSize: CGFloat = 64
     static let cellSize = NSSize(width: 150, height: 122)
 
-    let pictureView = NSImageView()
+    let pictureView = DisplayImageView()
     let nameLabel = NSTextField(wrappingLabelWithString: "")
     private let pictureBackdrop = NSView()
     private let nameBackdrop = NSView()

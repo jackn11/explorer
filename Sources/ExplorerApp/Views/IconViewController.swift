@@ -510,6 +510,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
 
     public func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                                willBeginAt screenPoint: NSPoint, forItemsAt indexPaths: Set<IndexPath>) {
+        keepDraggedIconsShown(at: indexPaths)
         guard let window = view.window else { return }
         let start = collection.convert(window.convertPoint(fromScreen: screenPoint), from: nil)
         ownDrag = (start, indexPaths.compactMap { row(at: $0) })
@@ -518,6 +519,21 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
     public func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                                endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
         ownDrag = nil
+    }
+
+    /// The folder the system flashes before a drag springs it open (nil: none): the square behind its icon
+    /// goes for those moments (`IconItem.springFlashIsOff`).
+    private func showSpringFlash(on path: String?) {
+        for case let item as IconItem in collection.visibleItems() {
+            item.springFlashIsOff = path != nil && item.file?.url.path == path
+        }
+    }
+
+    /// The icons a drag carries stay in their places while they are dragged, as in Finder. (The system's
+    /// collection view hides the icons it drags, by the time it says that the drag begins, until the drag is
+    /// over.)
+    func keepDraggedIconsShown(at indexPaths: Set<IndexPath>) {
+        for path in indexPaths { collection.item(at: path)?.view.isHidden = false }
     }
 
     /// True for a drag of this view's own icons that ends on the view while its icons are put by hand:
@@ -625,7 +641,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
                 self.collection.backgroundView = nil
                 return
             }
-            let view = NSImageView(image: image)
+            let view = DisplayImageView(image: image)
             view.imageScaling = .scaleNone
             view.imageAlignment = .alignTopLeft
             self.collection.backgroundViewScrollsWithContent = true
@@ -743,7 +759,12 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         }
         collection.spring.open = { [weak self] folder in
             guard let self, let path = folder as? String, let item = self.list?.items.first(where: { $0.url.path == path }) else { return }
-            self.delegate?.content(self, open: [item], modifiers: [])
+            self.delegate?.content(self, dragSprangOpen: item)
+        }
+        collection.spring.flashed = { [weak self] folder in self?.showSpringFlash(on: folder as? String) }
+        collection.onDragEnded = { [weak self] in
+            guard let self else { return }
+            self.delegate?.content(self, dragEndedWithDrop: false)
         }
         keys.responder = self
         keys.returnOpens = { [weak self] in self?.services.settings.current.returnOpens ?? true }
@@ -792,6 +813,9 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
             self.delegate?.content(self, didMoveTo: self.location, because: .relocated)
         }
         self.list = list
+        // (A drag of this view's icons that is still held belongs to the place shown before: let go here,
+        // it is a drop of files like any other, not icons of this place being put somewhere else.)
+        ownDrag = nil
         namesByIdentity = [:]
         placesByIdentity = [:]
         placementNeedsSaving = false
@@ -1183,6 +1207,8 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
                 guard let self else { return }
                 self.delegate?.content(self, receivedPromisedFiles: urls)
             }
+            // (The files come later; the drop is taken now.)
+            delegate?.content(self, dragEndedWithDrop: true)
             return true
         }
         delegate?.content(self, drop: FileDrops.urls(in: draggingInfo), into: target.folder, action: action)
@@ -1429,6 +1455,18 @@ final class IconGroupHeadingView: NSView, NSCollectionViewElement {
 final class FileCollectionView: NSCollectionView {
     /// Folders spring open under a drag (`SpringLoading.swift`).
     let spring = SpringLoader()
+    /// Called when a drag that had been over the view is over, dropped somewhere or cancelled.
+    var onDragEnded: (() -> Void)?
+
+    /// The drag ended, here or somewhere else. (One of a drag destination's optional calls: passed on only
+    /// where the system's view has it, as in the sidebar's list.)
+    override func draggingEnded(_ sender: any NSDraggingInfo) {
+        if Self.systemViewEndsDrags { super.draggingEnded(sender) }
+        onDragEnded?()
+    }
+
+    /// Whether the system's collection view answers the end of a drag itself.
+    static let systemViewEndsDrags = NSCollectionView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:)))
     var keys: FileViewKeyHandler?
     /// Characters that select by name, with the time they were typed.
     var onType: ((String, TimeInterval) -> Void)?
@@ -1631,16 +1669,22 @@ final class IconLabelCell: NSTextFieldCell {
             return
         }
         let room = max(cellFrame.width - 2 * Self.sideInset, 1)
+        // The control is flipped (as every text field is): lines go down from the top.
+        Self.draw(ownLines(width: room), font: font, colour: textColor ?? .labelColor, in: cellFrame, flipped: controlView.isFlipped)
+    }
+
+    /// Draws a name's lines in a cell's frame: each in the middle of the width, from the top down.
+    static func draw(_ lines: [String], font: NSFont, colour: NSColor, in frame: NSRect, flipped: Bool) {
+        let room = max(frame.width - 2 * sideInset, 1)
         let style = NSMutableParagraphStyle()
         style.alignment = .center
         style.lineBreakMode = .byClipping
-        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: textColor ?? .labelColor, .paragraphStyle: style]
-        let height = Self.lineHeight(of: font)
-        for (index, line) in ownLines(width: room).enumerated() {
-            // The control is flipped (as every text field is): lines go down from the top.
-            let y = controlView.isFlipped ? cellFrame.minY + CGFloat(index) * height : cellFrame.maxY - CGFloat(index + 1) * height
+        let attributes: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: colour, .paragraphStyle: style]
+        let height = lineHeight(of: font)
+        for (index, line) in lines.enumerated() {
+            let y = flipped ? frame.minY + CGFloat(index) * height : frame.maxY - CGFloat(index + 1) * height
             // One point more than the line needs, so a line is never left out for a fraction of a point.
-            (line as NSString).draw(in: NSRect(x: cellFrame.minX + Self.sideInset, y: y, width: room, height: height + 1), withAttributes: attributes)
+            (line as NSString).draw(in: NSRect(x: frame.minX + sideInset, y: y, width: room, height: height + 1), withAttributes: attributes)
         }
     }
 }
@@ -1675,7 +1719,7 @@ final class IconItem: NSCollectionViewItem {
     static let topInset: CGFloat = 6
     static let nameGap: CGFloat = 9
 
-    let iconView = NSImageView()
+    let iconView = DisplayImageView()
     let nameField: NSTextField = IconLabelField.make()
     /// The rounded shapes behind the icon and the name of a selected item.
     private let iconBackdrop = NSView()
@@ -1817,6 +1861,7 @@ final class IconItem: NSCollectionViewItem {
         file = nil
         iconView.image = nil
         info = nil
+        springFlashIsOff = false
     }
 
     override var isSelected: Bool {
@@ -1827,11 +1872,72 @@ final class IconItem: NSCollectionViewItem {
         didSet { updateSelectionLook() }
     }
 
+    /// True for the moments in which the system flashes the folder before a drag springs it open. The square
+    /// behind the icon goes for them and the name stays as it is, as in Finder (macOS 26.7.3, in a screen
+    /// recording of a drag resting on a folder's icon: the square goes and comes back twice, about a tenth of
+    /// a second each, and the folder opens a tenth after the last).
+    var springFlashIsOff = false {
+        didSet { if springFlashIsOff != oldValue { updateSelectionLook() } }
+    }
+
+    /// Whether the square behind the icon and the selection colour behind the name are shown.
+    var showsSelectionSquare: Bool { !iconBackdrop.isHidden }
+    var showsNameSelected: Bool { !nameBackdrop.isHidden }
+
+    /// The picture that follows the pointer while the item is dragged: its icon, and its name as a selected
+    /// item's name is shown, in white on the selection colour, as in Finder. (Left to the system, the picture is
+    /// what the item's view draws by itself: the icon and the name in the colour of an unselected one, the
+    /// colour behind a selected name being a layer's.)
+    override var draggingImageComponents: [NSDraggingImageComponent] {
+        guard let picture = iconView.image, iconView.frame.width > 0, picture.size.width > 0, picture.size.height > 0 else {
+            return super.draggingImageComponents
+        }
+        // (The parts are placed in the item's room counted from its bottom edge, whichever way its view counts.)
+        let height = view.bounds.height
+        func fromBelow(_ frame: NSRect) -> NSRect {
+            view.isFlipped ? NSRect(x: frame.minX, y: height - frame.maxY, width: frame.width, height: frame.height) : frame
+        }
+        let icon = NSDraggingImageComponent(key: .icon)
+        icon.contents = picture
+        icon.frame = fromBelow(Self.fitted(picture.size, in: iconView.frame))
+        guard showsName, nameField.frame.width > 0, let font = nameField.font else { return [icon] }
+        let label = NSDraggingImageComponent(key: .label)
+        label.contents = draggedName(font: font)
+        label.frame = fromBelow(nameBackdrop.frame)
+        return [icon, label]
+    }
+
+    /// Where a picture of `size` lies in `room` when it is shown as large as fits, in the middle.
+    static func fitted(_ size: NSSize, in room: NSRect) -> NSRect {
+        let scale = min(room.width / size.width, room.height / size.height)
+        let fitted = NSSize(width: size.width * scale, height: size.height * scale)
+        return NSRect(x: room.midX - fitted.width / 2, y: room.midY - fitted.height / 2, width: fitted.width, height: fitted.height)
+    }
+
+    /// The name as a selected item's is drawn: the lines the item shows, in white on the selection colour.
+    private func draggedName(font: NSFont) -> NSImage {
+        let room = nameBackdrop.frame.size
+        let text = NSRect(x: nameField.frame.minX - nameBackdrop.frame.minX, y: nameField.frame.minY - nameBackdrop.frame.minY,
+                          width: nameField.frame.width, height: nameField.frame.height)
+        let lines = IconLabelCell.lines(of: nameField.stringValue, font: font, width: max(text.width - 2 * IconLabelCell.sideInset, 1))
+        let radius = min(nameBackdrop.layer?.cornerRadius ?? 8, room.height / 2)
+        let appearance = view.effectiveAppearance
+        return NSImage(size: room, flipped: false) { rect in
+            appearance.performAsCurrentDrawingAppearance {
+                NSColor.selectedContentBackgroundColor.setFill()
+                NSBezierPath(roundedRect: rect, xRadius: radius, yRadius: radius).fill()
+                IconLabelCell.draw(lines, font: font, colour: .alternateSelectedControlTextColor, in: text, flipped: false)
+            }
+            return true
+        }
+    }
+
     /// A selected item has a soft rounded square behind its icon and its name on the selection colour, as
-    /// in Finder.
+    /// in Finder. So has a folder that a drag would be dropped on (Finder on macOS 26.7.3, in a screen
+    /// recording: the same square and the same name, from the moment the drag comes over the folder).
     private func updateSelectionLook() {
-        let selected = isSelected || highlightState == .forSelection
-        iconBackdrop.isHidden = !selected
+        let selected = isSelected || highlightState == .forSelection || highlightState == .asDropTarget
+        iconBackdrop.isHidden = !selected || springFlashIsOff
         nameBackdrop.isHidden = !selected || !showsName
         // In the gallery's strip Finder's square is a lighter grey, with corners of 5 points (its colour on
         // the strip's ground is that of the tertiary label colour; measured 2026-11-26).

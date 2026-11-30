@@ -35,7 +35,7 @@ final class ClipboardWindowController: NSObject {
     private let services: AppServices
     private(set) var panel: ExplorerPanel?
     let textView = NSTextView()
-    let imageView = NSImageView()
+    let imageView = DisplayImageView()
     let kindLabel = NSTextField(labelWithString: "")
     private(set) var contents: Contents = .nothing
 

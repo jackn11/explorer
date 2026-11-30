@@ -72,7 +72,7 @@ public final class AirDropViewController: NSViewController, BrowserContentView {
     private let services: AppServices
     private let account: Account
     let page = AirDropPageView()
-    let pictureView = NSImageView()
+    let pictureView = DisplayImageView()
     let badge = AirDropGlyphView()
     let useAsLabel = NSTextField(labelWithString: Wording.useAs)
     let nameLabel = NSTextField(labelWithString: "")

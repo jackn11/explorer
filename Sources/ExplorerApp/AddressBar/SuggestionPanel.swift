@@ -146,7 +146,7 @@ final class SuggestionPanel: ExplorerPanel, NSTableViewDataSource, NSTableViewDe
         } else {
             cell = SuggestionCell()
             cell.identifier = identifier
-            let image = NSImageView()
+            let image = DisplayImageView()
             image.imageScaling = .scaleProportionallyUpOrDown
             image.translatesAutoresizingMaskIntoConstraints = false
             let label = NSTextField(labelWithString: "")
