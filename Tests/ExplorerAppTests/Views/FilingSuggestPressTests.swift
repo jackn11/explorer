@@ -39,9 +39,10 @@ extension UITests {
             private let lock = NSLock()
             private var kept: [String] = []
             var requests: [String] { lock.lock(); defer { lock.unlock() }; return kept }
+            private func keep(_ request: String) { lock.lock(); kept.append(request); lock.unlock() }
 
             func answer(_ request: String, schema: Data) async throws -> FilingReply {
-                lock.lock(); kept.append(request); lock.unlock()
+                keep(request)
                 let asked = request.range(of: "LOOSE FILES\n").map { request[$0.upperBound...].split(separator: "\n").filter { !$0.hasPrefix(" ") }.map(String.init) } ?? []
                 let files = asked.filter { !$0.isEmpty && !$0.hasSuffix(":") }.map { ["file": $0, "action": "move", "to": "Documents/Recipes", "reason": "A recipe"] }
                 let text = String(decoding: try JSONSerialization.data(withJSONObject: ["files": files]), as: UTF8.self)

@@ -121,7 +121,7 @@ public enum FilingPrompt {
         return lines.joined(separator: "\n")
     }
 
-    static let wantedMoved = "    they want this moved: suggest a folder other than where it is now"
+    public static let wantedMoved = "    they want this moved: suggest a folder other than where it is now"
 
     /// The line under an item the user wants moved (Suggest Another Place): somewhere other than where it is now,
     /// and other than `turnedDown`, the folders the user turned down for it before (paths from the home). None
