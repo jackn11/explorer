@@ -325,6 +325,18 @@ public final class FileTableView: NSTableView, FileTable {
 public final class FileOutlineView: DropFollowingOutlineView, FileTable {
     /// Folders spring open under a drag (`SpringLoading.swift`).
     let spring = SpringLoader()
+    /// Called when a drag that had been over the list is over, dropped somewhere or cancelled.
+    var onDragEnded: (() -> Void)?
+
+    /// The drag ended, here or somewhere else. (One of a drag destination's optional calls: passed on only
+    /// where the system's outline view has it.)
+    public override func draggingEnded(_ sender: any NSDraggingInfo) {
+        if Self.systemOutlineEndsDrags { super.draggingEnded(sender) }
+        onDragEnded?()
+    }
+
+    /// Whether the system's outline view answers the end of a drag itself.
+    static let systemOutlineEndsDrags = NSOutlineView.instancesRespond(to: #selector(NSDraggingDestination.draggingEnded(_:)))
     public var keys: FileViewKeyHandler?
     public var extraKeys: ((NSEvent) -> Bool)?
     public var contextMenu: ((Int) -> NSMenu?)?
@@ -398,9 +410,23 @@ public final class FileOutlineView: DropFollowingOutlineView, FileTable {
     /// AppKit calls this with `expandChildren` true for an Option-click on a triangle (seen on macOS
     /// 27.0); the delegate then knows the folders that appear later are to be opened as well.
     public override func expandItem(_ item: Any?, expandChildren: Bool) {
+        // (The folder a drop was made on stays closed: `performDragOperation`.)
+        guard !isTakingDrop else { return }
         if expandChildren { deepExpansions += 1 }
         defer { if expandChildren { deepExpansions -= 1 } }
         super.expandItem(item, expandChildren: expandChildren)
+    }
+
+    /// True while the system carries out a drop on the list.
+    private var isTakingDrop = false
+
+    /// The system's outline view opens the folder a drop was made on, as it takes the drop. Finder's list
+    /// leaves the folder closed (macOS 26.7.3: a file dropped on a closed folder's row goes into the folder,
+    /// and the row stays as it was), and so does this one.
+    public override func performDragOperation(_ sender: any NSDraggingInfo) -> Bool {
+        isTakingDrop = true
+        defer { isTakingDrop = false }
+        return super.performDragOperation(sender)
     }
 
     /// The triangle stands a point higher than AppKit puts it, where Finder's is (measured pixel by pixel

@@ -153,6 +153,9 @@ public protocol BrowserContentDelegate: AnyObject {
     /// a double-click, and the window goes back to where it was if the drag ends without a drop in it
     /// (`SpringBack`).
     func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem)
+    /// A drag rested on a folder in the view and the view opened it in place (a list, the folder's rows under
+    /// its own). `undo` closes it again: the window calls it if the drag ends without a drop in it.
+    func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void)
     /// A drag that had been over the view is over: dropped on the view (`dropped`), or dropped somewhere
     /// else or cancelled.
     func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool)
@@ -167,6 +170,7 @@ extension BrowserContentDelegate {
     public func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) {
         self.content(content, open: [item], modifiers: [])
     }
+    public func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void) {}
     public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {}
 }
 

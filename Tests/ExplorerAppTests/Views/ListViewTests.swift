@@ -67,6 +67,19 @@ extension UITests {
             // Open already: nothing more to spring.
             drag.draggingLocation = try point("Alpha")
             #expect(outline.springLoadingUpdated(drag) == [])
+
+            // The window is handed what closes the folder again (it calls it when the drag ends without a drop
+            // in the window), and is told when the drag is over.
+            #expect(rig.spy.sprungInPlace.count == 1)
+            outline.draggingEnded(drag)
+            #expect(rig.spy.dragsEnded == [false])
+            #expect(outline.isItemExpanded(alpha))
+            rig.spy.sprungInPlace[0]()
+            #expect(!outline.isItemExpanded(alpha))
+            // Closed by hand in the meantime, or no longer in the list: nothing to close.
+            rig.spy.sprungInPlace[0]()
+            #expect(!outline.isItemExpanded(alpha))
+            #expect(!self.rows(rig).contains("-one.txt"))
         }
 
         /// The list scrolls under a drag held still (near its top or its foot it scrolls by itself): the folder
@@ -112,6 +125,115 @@ extension UITests {
             #expect(isTarget(beta) && !isTarget(alpha))
             outline.draggingExited(drag)
             #expect(!isTarget(beta) && !isTarget(alpha))
+        }
+
+        /// A file dropped on a closed folder's row goes into the folder and the row stays closed, as in Finder's
+        /// list. (The system's outline view opens the folder a drop was made on, as it takes the drop.)
+        @Test func aFolderStaysClosedWhenAFileIsDroppedOnItsRow() async throws {
+            defer { HiddenWindows.closeAll() }
+            // On the disk, since what takes a drop is read from the disk.
+            let scratch = try ScratchFolder()
+            let shown = scratch.url.appendingPathComponent("Shown", isDirectory: true)
+            let folder = shown.appendingPathComponent("Alpha", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = scratch.url.appendingPathComponent("x.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            world.places.roots = [Fixtures.folder(shown.path)]
+            world.sources.folders[Fixtures.folder(shown.path)] = [.fixture(folder.path, isDirectory: true, file: 1)]
+            let rig = try ViewRigs.list(world)
+            await show(rig, shown.path)
+            rig.content.drops.modifiers = { [] }
+            let outline = rig.content.outline
+            let alpha = try #require(node(rig, named: "Alpha"))
+            let rect = outline.rect(ofRow: outline.row(forItem: alpha))
+            let drag = FakeDraggingInfo(files: [file], sequence: 51)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.minX + 40, y: rect.midY), to: nil)
+            let over = outline.draggingEntered(drag)
+            try #require(!over.isEmpty && outline.draggingUpdated(drag) == over)
+            #expect(outline.performDragOperation(drag))
+            #expect(rig.spy.drops.count == 1)
+            #expect(rig.spy.drops.first?.urls == [file] && rig.spy.drops.first?.folder.path == folder.path)
+            #expect(!outline.isItemExpanded(alpha))
+            // Its triangle opens it as ever.
+            outline.expandItem(alpha)
+            #expect(outline.isItemExpanded(alpha))
+        }
+
+        /// A folder opens in place under a drag held on its row, and the drag is let go right there: the files go
+        /// into that folder, and it stays open. (Under a real drag the system's outline view, with the folder's
+        /// rows shown under its own, no longer had any place for the drop until the pointer moved, and nothing was
+        /// dropped. Under a test's stand-in for a drag it keeps the place, so what is checked here is that the list
+        /// looks anew at the drag once a folder has been opened under it: `freshLooks`.)
+        @Test func filesLetGoOnAFolderThatSprangOpenUnderTheDragGoIntoIt() async throws {
+            defer { HiddenWindows.closeAll() }
+            // On the disk, since what takes a drop is read from the disk.
+            let scratch = try ScratchFolder()
+            let shown = scratch.url.appendingPathComponent("Shown", isDirectory: true)
+            let folder = shown.appendingPathComponent("Alpha", isDirectory: true)
+            let empty = shown.appendingPathComponent("Blank", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try FileManager.default.createDirectory(at: empty, withIntermediateDirectories: true)
+            let file = scratch.url.appendingPathComponent("x.txt")
+            FileManager.default.createFile(atPath: file.path, contents: Data("x".utf8))
+            let world = TestWorld()
+            world.places.roots = [Fixtures.folder(shown.path)]
+            world.sources.folders[Fixtures.folder(shown.path)] = [
+                .fixture(folder.path, isDirectory: true, file: 1), .fixture(empty.path, isDirectory: true, file: 2),
+            ]
+            world.sources.folders[Fixtures.folder(folder.path)] = [
+                .fixture(folder.appendingPathComponent("one.txt").path, file: 3), .fixture(folder.appendingPathComponent("two.txt").path, file: 4),
+            ]
+            world.sources.folders[Fixtures.folder(empty.path)] = []
+            let rig = try ViewRigs.list(world)
+            await show(rig, shown.path)
+            rig.content.drops.modifiers = { [] }
+            let outline = rig.content.outline
+            func isTarget(_ node: ListNode) -> Bool {
+                outline.rowView(atRow: outline.row(forItem: node), makeIfNecessary: false)?.isTargetForDropOperation ?? false
+            }
+            for (number, name) in ["Alpha", "Blank"].enumerated() {
+                let node = try #require(self.node(rig, named: name))
+                let rect = outline.rect(ofRow: outline.row(forItem: node))
+                let drag = FakeDraggingInfo(files: [file], sequence: 60 + number)
+                drag.draggingLocation = outline.convert(NSPoint(x: rect.minX + 40, y: rect.midY), to: nil)
+                let over = outline.draggingEntered(drag)
+                try #require(!over.isEmpty && outline.draggingUpdated(drag) == over && isTarget(node))
+                // Held still: the system asks again and again, and the list has nothing to look at anew.
+                let looks = outline.freshLooks
+                #expect(outline.draggingUpdated(drag) == over && outline.freshLooks == looks)
+                // The rest is over: the folder opens in place (an empty one too, which changes no row), and at
+                // the system's next asking the list looks anew, once.
+                #expect(outline.springLoadingUpdated(drag) == .enabled)
+                outline.springLoadingActivated(true, draggingInfo: drag)
+                #expect(outline.isItemExpanded(node))
+                if name == "Alpha" { #expect(await HiddenWindows.waitUntil { self.rows(rig).contains("-one.txt") }) }
+                #expect(outline.draggingUpdated(drag) == over)
+                #expect(outline.freshLooks == looks + 1)
+                #expect(outline.draggingUpdated(drag) == over && outline.freshLooks == looks + 1)
+                #expect(isTarget(node), "\(name) is the place of the drop")
+                // Let go there.
+                #expect(outline.performDragOperation(drag))
+                #expect(rig.spy.drops.count == number + 1)
+                #expect(rig.spy.drops.last?.urls == [file] && rig.spy.drops.last?.folder.path == node.item.url.path)
+                #expect(outline.isItemExpanded(node))
+            }
+
+            // Let go at once after the folder opened, before the system asked again: dropped all the same.
+            outline.collapseItem(try #require(node(rig, named: "Alpha")))
+            let alpha = try #require(node(rig, named: "Alpha"))
+            let rect = outline.rect(ofRow: outline.row(forItem: alpha))
+            let drag = FakeDraggingInfo(files: [file], sequence: 70)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.minX + 40, y: rect.midY), to: nil)
+            _ = outline.draggingEntered(drag)
+            _ = outline.draggingUpdated(drag)
+            _ = outline.springLoadingUpdated(drag)
+            outline.springLoadingActivated(true, draggingInfo: drag)
+            #expect(outline.isItemExpanded(alpha))
+            let looks = outline.freshLooks
+            #expect(outline.performDragOperation(drag))
+            #expect(outline.freshLooks == looks + 1)
+            #expect(rig.spy.drops.count == 3 && rig.spy.drops.last?.folder.path == folder.path)
         }
 
         // MARK: Columns

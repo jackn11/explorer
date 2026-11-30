@@ -1142,6 +1142,12 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         if state.location != before { springBack.willSpring(from: before) }
     }
 
+    /// A drag rested on a folder's row in a list and the list opened it in place: it is closed again when
+    /// the drag ends without a drop in the window.
+    public func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void) {
+        springBack.sprang(undo: undo)
+    }
+
     public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {
         if dropped { springBack.dropped() } else { springBack.ended() }
     }

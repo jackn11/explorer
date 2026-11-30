@@ -347,6 +347,10 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
         delegate?.content(self, dragSprangOpen: item)
     }
 
+    public func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void) {
+        delegate?.content(self, dragSprangOpenInPlace: undo)
+    }
+
     public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {
         delegate?.content(self, dragEndedWithDrop: dropped)
     }

@@ -518,7 +518,9 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         outline.doubleAction = #selector(doubleClicked(_:))
         outline.keys = keys
         keys.view = outline
-        // A drag that rests on a folder's row opens its triangle, as in Finder's list.
+        // A drag that rests on a folder's row opens the folder in place, its rows under its own. Dropped in the
+        // window, the folder stays open; cancelled or dropped somewhere else, it is closed again (the window is
+        // told how, and when: `SpringBack`).
         outline.spring.target = { [weak self] point in
             guard let self else { return nil }
             let row = self.outline.row(at: point)
@@ -531,9 +533,17 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
             for row in 0..<self.outline.numberOfRows {
                 if let node = self.outline.item(atRow: row) as? ListNode, node.item.url.path == path {
                     self.outline.expandItem(node)
+                    self.delegate?.content(self, dragSprangOpenInPlace: { [weak self, weak node] in
+                        guard let self, let node, self.outline.row(forItem: node) >= 0, self.outline.isItemExpanded(node) else { return }
+                        self.outline.collapseItem(node)
+                    })
                     return
                 }
             }
+        }
+        outline.onDragEnded = { [weak self] in
+            guard let self else { return }
+            self.delegate?.content(self, dragEndedWithDrop: false)
         }
         keys.responder = self
         keys.returnOpens = { [weak self] in self?.services.settings.current.returnOpens ?? true }

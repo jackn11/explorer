@@ -70,11 +70,18 @@ final class ContentSpy: BrowserContentDelegate {
     private(set) var renames: [(item: FileItem, name: String)] = []
     func content(_ content: any BrowserContentView, rename item: FileItem, to name: String) { renames.append((item, name)) }
 
-    /// The folders a drag sprang open, and the drags a view said were over (true: dropped on it).
+    /// The folders a drag sprang open, what closes again the ones a view opened in place, and the drags a
+    /// view said were over (true: dropped on it).
     private(set) var sprung: [FileItem] = []
+    private(set) var sprungInPlace: [() -> Void] = []
     private(set) var dragsEnded: [Bool] = []
     func content(_ content: any BrowserContentView, dragSprangOpen item: FileItem) { sprung.append(item) }
+    func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void) { sprungInPlace.append(undo) }
     func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) { dragsEnded.append(dropped) }
+
+    /// The drops a view handed over: what was dropped, and the folder it goes into.
+    private(set) var drops: [(urls: [URL], folder: URL)] = []
+    func content(_ content: any BrowserContentView, drop urls: [URL], into folder: URL, action: DropAction) { drops.append((urls, folder)) }
 }
 
 /// An icon provider whose own icons arrive only when the test lets them.

@@ -116,6 +116,63 @@ extension UITests {
             #expect(rig.wentBack == [place("/fixtures/a")])
         }
 
+        /// A folder a list opened in place under the drag is closed again by the same rule: when the drag ends
+        /// without a drop in the window or is carried out of it, the last one opened first, before the window
+        /// goes back; not when the drag is dropped in the window.
+        @Test func whatAViewOpenedInPlaceIsClosedAgainWhenTheDragEndsWithoutADropHere() {
+            let rig = Rig()
+            var closed: [String] = []
+            rig.spring.sprang(undo: { closed.append("first") })
+            rig.spring.sprang(undo: { closed.append("second") })
+            #expect(rig.spring.isWaiting && rig.spring.origin == nil)
+            rig.spring.look()
+            #expect(closed.isEmpty)
+            rig.spring.ended()
+            #expect(closed.isEmpty)
+            rig.spring.look()
+            #expect(closed == ["second", "first"])
+            #expect(rig.wentBack.isEmpty && !rig.spring.isWaiting)
+            rig.spring.look()
+            #expect(closed.count == 2)
+
+            // Dropped in the window: it stays open.
+            closed = []
+            rig.spring.sprang(undo: { closed.append("kept") })
+            rig.spring.dropped()
+            rig.spring.ended()
+            rig.spring.look()
+            #expect(closed.isEmpty)
+
+            // Carried out of the window, with a place sprung open too: closed, then the window goes back.
+            rig.spring.sprang(undo: { closed.append("list") })
+            rig.spring.willSpring(from: place("/fixtures/a"))
+            rig.pointer = NSPoint(x: 500, y: 50)
+            rig.spring.look()
+            #expect(closed == ["list"])
+            #expect(rig.wentBack == [place("/fixtures/a")])
+        }
+
+        /// In a window: what a list opened in place is closed when the drag is cancelled, kept when it is
+        /// dropped in the window.
+        @Test func aWindowClosesWhatAListOpenedInPlaceWhenTheDragIsCancelled() {
+            let world = TestWorld()
+            let (controller, files) = makeBrowser(world)
+            var closed = 0
+            controller.content(files, dragSprangOpenInPlace: { closed += 1 })
+            controller.content(files, dragEndedWithDrop: false)
+            #expect(closed == 0)
+            controller.springBack.look()
+            #expect(closed == 1)
+            #expect(controller.location == place("/fixtures/a"))
+            #expect(controller.history.backList.isEmpty)
+
+            controller.content(files, dragSprangOpenInPlace: { closed += 1 })
+            controller.content(files, drop: [], into: URL(fileURLWithPath: "/fixtures/a/inner", isDirectory: true), action: .move)
+            controller.content(files, dragEndedWithDrop: false)
+            controller.springBack.look()
+            #expect(closed == 1)
+        }
+
         /// In a window: a place sprung open from the sidebar is shown; cancelled, the window is back where it
         /// was in a step of its own, so that Back leads to the place that had sprung open, as in Finder.
         @Test func aWindowGoesBackWhenADragThatSprangAPlaceOpenFromTheSidebarIsCancelled() {
