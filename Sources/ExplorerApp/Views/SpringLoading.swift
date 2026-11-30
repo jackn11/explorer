@@ -61,10 +61,11 @@ final class SpringLoader {
 /// the wait is kept here, with the system's steps and times: the user's own setting and delay (System Settings >
 /// Accessibility > Pointer Control) from the moment the pointer is held still; then the system's four steps a tenth
 /// of a second apart, in which it flashes a place before springing it open (an outline view's row does not show
-/// them); then the row flashes twice, on, off and on a tenth of a second each, as an outline view flashes a row it
-/// springs open; then the folder opens. A list that scrolls by itself under a pointer held still (at its top or its
-/// foot) does not start the wait over: the folder under the pointer when the wait is over opens, as in Finder. The
-/// folder opens once for each rest; moving the pointer starts a new one.
+/// them); then, where the system does that (`systemFlashes`), the row flashes twice, on, off and on a tenth of a
+/// second each, as an outline view flashes a row it springs open; then the folder opens. A list that scrolls by
+/// itself under a pointer held still (at its top or its foot) does not start the wait over: the folder under the
+/// pointer when the wait is over opens, as in Finder. The folder opens once for each rest; moving the pointer
+/// starts a new one.
 @MainActor final class RestingDragSpring {
     /// The folder under a point of the view, as anything that tells one folder from another (a row, a path);
     /// nil when there is none there.
@@ -82,6 +83,17 @@ final class SpringLoader {
     var flashStep: TimeInterval = 0.1
     /// The system's steps after the delay before it springs a place open.
     static let stepsBeforeOpening = 4
+    /// Whether the system flashes a row before it springs it open. From macOS 27 it does. On macOS 26 it does
+    /// not: the folder opens when the steps are over, the row's mark the same from the first frame to the last
+    /// (Finder's sidebar on 26.7.3 in screen recordings: the folder opens 0.95 to 0.97 s after the pointer stops
+    /// with the delay at half a second; the sidebar here, waiting three tenths more for a flash that never
+    /// showed, opened it 1.22 to 1.23 s after).
+    nonisolated static let systemFlashes: Bool = {
+        if #available(macOS 27.0, *) { return true }
+        return false
+    }()
+    /// Whether the row flashes before its folder opens: as the system does (tests set it either way).
+    var flashes = RestingDragSpring.systemFlashes
 
     /// How far the pointer may wander, in points, and still be resting.
     static let stillness: CGFloat = 2
@@ -138,15 +150,21 @@ final class SpringLoader {
         rest += 1
     }
 
-    /// How long a rest lasts before the row starts to flash: the delay, then the system's steps.
+    /// How long a rest lasts before the row starts to flash, or the folder opens where there is no flash: the
+    /// delay, then the system's steps.
     private var wait: TimeInterval { delay + flashStep * Double(Self.stepsBeforeOpening) }
 
-    /// When the wait is over and a folder is under the pointer, its row flashes and it opens. (Over a row that is
-    /// no folder the rest goes on: a folder the list brings under the pointer opens when it comes.)
+    /// When the wait is over and a folder is under the pointer, its row flashes, where the system flashes, and
+    /// it opens. (Over a row that is no folder the rest goes on: a folder the list brings under the pointer opens
+    /// when it comes.)
     func check() {
         guard isEnabled, !isDone, let view, let restingAt, now() - restingSince >= wait,
               let folder = target?(view.convert(restingAt, from: nil)) else { return }
         isDone = true
+        guard flashes else {
+            open?(folder)
+            return
+        }
         flashing = folder
         flashSteps([true, false, true, false][...], of: folder, rest: rest)
     }

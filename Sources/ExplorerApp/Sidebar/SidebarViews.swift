@@ -169,7 +169,9 @@ final class SidebarEjectButton: NSButton {
 /// only for rows it is asked about through a call that is not public. Here the same colour layer gets the same
 /// colour: in pictures of both, the system's flash and this one are alike to the last pixel, in both appearances.
 /// In a window that is not the key one the system flashes the grey mark through settings that are not public;
-/// there the row does not flash.
+/// there the row does not flash. All of this is macOS 27's: on macOS 26 the system does not flash a row before it
+/// springs it open, its mark is another view, and the sidebar does not ask for the flash there
+/// (`RestingDragSpring.systemFlashes`).
 final class SidebarRowView: NSTableRowView {
     /// The colour layer that holds the flash, and the colours it had before and has during it.
     private var flashed: (layer: CALayer, before: CGColor, during: CGColor)?

@@ -757,10 +757,11 @@ extension UITests {
             #expect(rig.spy.tagged.map(\.tag) == ["Work", "Work", "Red"])
         }
 
-        /// Before a folder springs open its row flashes, with the system's steps and times: after the user's delay the
-        /// system's four steps of a tenth of a second (which an outline view's row does not show), then on, off, on,
-        /// a tenth each, then the flash goes and the folder opens (as Finder's sidebar does, seen in a recording).
-        /// A pointer moved during the flash takes it away and nothing opens.
+        /// Before a folder springs open its row flashes, where the system flashes one (macOS 27), with the system's
+        /// steps and times: after the user's delay the system's four steps of a tenth of a second (which an outline
+        /// view's row does not show), then on, off, on, a tenth each, then the flash goes and the folder opens (as
+        /// Finder's sidebar does, seen in a recording). A pointer moved during the flash takes it away and nothing
+        /// opens.
         @Test func aFolderRowFlashesTwiceBeforeItSpringsOpen() async throws {
             defer { HiddenWindows.closeAll() }
             let rig = try makeRig()
@@ -770,6 +771,7 @@ extension UITests {
             resting.now = { clock }
             resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
             resting.flashStep = 0.02
+            resting.flashes = true
             var flashes: [(row: Int, on: Bool, at: TimeInterval)] = []
             let started = ProcessInfo.processInfo.systemUptime
             resting.flash = { row, on in flashes.append((row as? Int ?? -1, on, ProcessInfo.processInfo.systemUptime - started)) }
@@ -809,10 +811,57 @@ extension UITests {
             outline.draggingExited(again)
         }
 
+        /// Where the system does not flash a row (macOS 26: Finder's sidebar there opens the folder when the steps
+        /// are over, its row's mark unchanged throughout, seen in recordings), nor does the sidebar: after the
+        /// user's delay and the system's four steps the folder opens at once, with no flash and no three tenths
+        /// of a second waited for one.
+        @Test func whereTheSystemDoesNotFlashTheFolderOpensWhenTheStepsAreOver() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let outline = rig.outline
+            let resting = outline.restingDrag
+            var clock: TimeInterval = 100
+            resting.now = { clock }
+            resting.settings = { SpringLoading(isEnabled: true, delay: 0.5) }
+            resting.flashStep = 0.02
+            resting.flashes = false
+            var flashes = 0
+            resting.flash = { _, _ in flashes += 1 }
+            let projects = try #require(rig.row("Projects"))
+            let rect = outline.rect(ofRow: projects)
+            let drag = FakeDraggingInfo(files: [URL(fileURLWithPath: "/fixtures/elsewhere/x.txt")], sequence: 1)
+            drag.draggingLocation = outline.convert(NSPoint(x: rect.midX, y: rect.midY), to: nil)
+            _ = outline.draggingEntered(drag)
+            // The delay is over, but not yet the system's four steps after it.
+            clock += 0.5 + 0.02 * 3
+            _ = outline.draggingUpdated(drag)
+            #expect(rig.spy.chosen.isEmpty)
+            // The steps are over: the folder opens in that same call, with nothing waited for.
+            clock += 0.03
+            _ = outline.draggingUpdated(drag)
+            #expect(rig.spy.chosen.count == 1)
+            #expect(flashes == 0)
+            // Once for each rest.
+            clock += 1
+            _ = outline.draggingUpdated(drag)
+            #expect(rig.spy.chosen.count == 1)
+            outline.draggingExited(drag)
+        }
+
+        /// The system flashes a row from macOS 27 on, and its own Finder shows which it is.
+        @Test func theSidebarFlashesWhereTheSystemDoes() {
+            if #available(macOS 27.0, *) {
+                #expect(RestingDragSpring.systemFlashes)
+            } else {
+                #expect(!RestingDragSpring.systemFlashes)
+            }
+        }
+
         /// The flash itself: on a row that is the place of a drop in the key window, the colour of its mark turns to
         /// that colour's "pressed" variant and back, as the system flashes a row; in a window that is not the key
-        /// one, where the system flashes through settings that are not public, nothing is changed.
-        @Test func theFlashTurnsTheMarksColourToItsPressedVariantAndBack() async throws {
+        /// one, where the system flashes through settings that are not public, nothing is changed. (Only where the
+        /// system flashes: on macOS 26 the mark is built differently and nothing flashes it.)
+        @Test(.enabled(if: RestingDragSpring.systemFlashes)) func theFlashTurnsTheMarksColourToItsPressedVariantAndBack() async throws {
             defer { HiddenWindows.closeAll() }
             let scratch = try ScratchFolder()
             let folder = scratch.url.appendingPathComponent("Projects", isDirectory: true)
