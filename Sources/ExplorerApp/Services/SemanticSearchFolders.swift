@@ -1,7 +1,7 @@
 import Foundation
 
-/// The folders Semantic Search reads: the ones chosen in Explorer's Settings, kept in the app's store, or
-/// the usual places for documents until any are chosen.
+/// The folders Semantic Search reads: the ones chosen behind its page's "Folders…" button, kept in the
+/// app's store, or the usual places for documents until any are chosen.
 public enum SemanticSearchFolders {
     /// Where the chosen folders are kept (their paths), in the app's store.
     public static let key = "SemanticSearchFolders"

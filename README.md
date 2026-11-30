@@ -83,7 +83,7 @@ Explorer asks for what a feature needs, when it first needs it:
 ### Semantic Search
 
 Semantic Search is in the sidebar. It reads your Documents, Desktop and Downloads folders, or the folders
-you choose in Explorer's Settings, the files you opened or changed most recently first.
+you choose with the **Folders…** button on its page, the files you opened or changed most recently first.
 
 The first time it is used, Explorer downloads its search model once (about 200 MB): Snowflake's
 [arctic-embed-m v1.5](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v1.5) (Apache License 2.0),

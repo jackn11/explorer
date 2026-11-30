@@ -6,8 +6,8 @@ import Testing
 extension UITests {
     /// Explorer > Settings… and Edit > Show Clipboard: two small windows of the app's own.
     @Suite struct SettingsAndClipboardTests {
-        /// The Settings window holds Explorer's own settings: its boxes say what they are, change them, and
-        /// follow a change made elsewhere.
+        /// The Settings window holds Explorer's own settings and nothing else: its boxes say what they are,
+        /// change them, and follow a change made elsewhere.
         @Test func theSettingsWindowChangesExplorersOwnSettings() throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
@@ -31,9 +31,33 @@ extension UITests {
             // Changed somewhere else (Shift-Command-Period in a window): the box follows.
             world.settings.update { $0.showsHiddenFiles = false }
             #expect(controller.hiddenFilesBox.state == .off)
-            // It says what follows Finder.
-            #expect(controller.note.stringValue.contains("Finder’s own settings"))
+            // The boxes are all there is in it: no words about Finder's settings, no list of folders.
+            let column = try #require(controller.window?.contentView?.subviews.first as? NSStackView)
+            #expect(column.arrangedSubviews == [controller.reopensWindowsBox, controller.hiddenFilesBox, controller.returnOpensBox,
+                                                controller.sidebarBox, controller.updatesBox, controller.fileViewerBox])
+            // The window is as tall as the boxes it shows: a box that does not apply here (there is nothing
+            // to look for updates with) leaves no gap, and the margin under the last box is the one over
+            // the first.
+            #expect(controller.updatesBox.isHidden && !controller.fileViewerBox.isHidden)
+            let content = try #require(controller.window?.contentView)
+            content.layoutSubtreeIfNeeded()
+            let first = controller.reopensWindowsBox.convert(controller.reopensWindowsBox.bounds, to: content)
+            let last = controller.fileViewerBox.convert(controller.fileViewerBox.bounds, to: content)
+            #expect(abs((content.bounds.maxY - first.maxY) - last.minY) <= 2)
             try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A look at the Settings window (scripts/uitest.sh). Behind the wallpaper, never on screen.
+        @Test(.enabled(if: HiddenWindows.picturesPossible)) func pictureOfTheSettingsWindow() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            let controller = SettingsWindowController(services: world.services)
+            controller.show()
+            let window = try #require(controller.window)
+            try HiddenWindows.show(window, .belowDesktop)
+            await HiddenWindows.settle(0.4)
+            try HiddenWindows.checkNothingVisible()
+            try HiddenWindows.saveSnapshot(window, named: "settings-window")
         }
 
         /// The box for Finder's sidebar is the yes given once: off where the list cannot be changed;

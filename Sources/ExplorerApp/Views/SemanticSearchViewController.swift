@@ -32,7 +32,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     private(set) var status = SemanticIndexStatus()
     let field = NSSearchField()
     let statusLabel = NSTextField(labelWithString: "")
-    /// Opens Explorer's Settings, where the folders read are chosen.
+    /// Opens the window of the folders read, where they are chosen (`SemanticFoldersWindowController`).
     let foldersButton = NSButton(title: "Folders…", target: nil, action: nil)
     let table = SemanticTableView()
     let scrollView = NSScrollView()
@@ -289,9 +289,9 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     }
 
     /// The line under the field: what is indexed, or how far the indexing is.
-    /// The folders are chosen in Explorer's Settings.
+    /// The folders are chosen in a window of their own, which holds nothing else.
     @objc func chooseFolders(_ sender: Any?) {
-        SettingsWindowController.show(services: services)
+        SemanticFoldersWindowController.show(services: services)
     }
 
     /// The line itself, kept short: how many documents are indexed, or how far the indexing is. The whole of
