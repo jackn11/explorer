@@ -13,6 +13,14 @@ import PDFKit
 //
 // The model: an open one trained for search, run with Apple's Core ML (`CoreMLTextEmbedding`), when its files
 // are on this Mac; Apple's own general model (`AppleTextEmbedding`) otherwise, which finds far less.
+//
+// Exact words: a model's vector does not hold a number, a code or an unusual name exactly, so the index also
+// keeps, for each file, which such words it holds (`RareWords`), and a file that holds the ones asked for
+// stands higher for it.
+//
+// Pictures: with a picture model on this Mac as well (`PictureEmbedding`), a picture is also turned into a
+// list of numbers by what it shows, and a search looks among the pictures with the same words; a file is
+// then as close as the closer of the two, its words or its picture.
 
 /// One file found by meaning.
 public struct SemanticMatch: Sendable, Equatable {
@@ -69,6 +77,8 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     /// True when the search model could not be fetched: Apple's general model is used until the app
     /// starts again, when it is tried once more.
     public var modelDownloadFailed = false
+    /// How many of the files are pictures and films read by what they show (none without a picture model).
+    public var pictures = 0
 
     public init() {}
 }
@@ -395,7 +405,9 @@ public enum DocumentText {
         return lstat(url.path, &info) == 0 && info.st_flags & 0x4000_0000 != 0
     }
 
-    public static func text(of url: URL) -> String? {
+    /// `namingWhatPicturesShow`: whether a picture's text also says, in a few words, what it is a picture of
+    /// (not needed where a picture model reads that off the picture itself).
+    public static func text(of url: URL, namingWhatPicturesShow: Bool = true) -> String? {
         guard let kind = kind(of: url), !isElsewhere(url) else { return nil }
         switch kind {
         case .plain, .data:
@@ -430,7 +442,7 @@ public enum DocumentText {
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return words(inDrawing: String(decoding: data.prefix(3_000_000), as: UTF8.self))
         case .picture:
-            return ImageText.text(of: url)
+            return ImageText.text(of: url, describing: namingWhatPicturesShow)
         case .iWork:
             // What the document says; when that cannot be read (an older or a newer format), its first page.
             if let text = IWorkText.text(of: url), text.contains(where: { !$0.isWhitespace }) { return text }
@@ -615,12 +627,25 @@ public enum DocumentText {
     /// When the files under some folders were last opened, by path, as Spotlight keeps it: one query for the
     /// files that have the date at all (those ever opened), so that it costs the same for a million files as
     /// for a hundred. Empty where Spotlight keeps nothing (a folder it does not index).
-    static func lastOpenedDates(under roots: [URL]) -> [String: TimeInterval] {
+    ///
+    /// Spotlight is waited for no longer than `limit` seconds: while it is busy (thousands of files have just
+    /// arrived, say) it can take minutes to answer, and the dates only order what is read. Without them the
+    /// documents go by when they were last changed.
+    static func lastOpenedDates(under roots: [URL], waitingAtMost limit: TimeInterval = 5) -> [String: TimeInterval] {
         guard !roots.isEmpty,
               let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemLastUsedDate == *" as CFString, [kMDItemPath, kMDItemLastUsedDate] as CFArray, nil)
         else { return [:] }
         MDQuerySetSearchScope(query, roots.map(\.path) as CFArray, 0)
-        guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [:] }
+        let answered = DispatchSemaphore(value: 0)
+        nonisolated(unsafe) let asked = query
+        nonisolated(unsafe) var ran = false
+        Thread.detachNewThread {
+            ran = MDQueryExecute(asked, CFOptionFlags(kMDQuerySynchronous.rawValue))
+            answered.signal()
+        }
+        // Not answered in time: the question is left to end by itself, on its own thread, and nobody waits
+        // for it. (Stopping it from here would wait for the very answer that is late.)
+        guard answered.wait(timeout: .now() + limit) == .success, ran else { return [:] }
         var dates: [String: TimeInterval] = [:]
         for row in 0..<MDQueryGetResultCount(query) {
             guard let raw = MDQueryGetResultAtIndex(query, row) else { continue }
@@ -652,6 +677,64 @@ public enum DocumentText {
     }
 }
 
+/// The words a search by meaning is weak at, which are kept for each file as they are written: numbers and
+/// codes (anything with a digit in it), and words the model has no piece of its own for (names, terms of a
+/// trade, unusual forms), which it reads only as a row of fragments.
+public enum RareWords {
+    /// No more than this many are kept for one file, and fewer for a file of rows or records (a table of
+    /// numbers has a great many, and is seldom looked for by one of them): eight bytes each, in memory and on
+    /// disk, for every file in the index.
+    static let mostPerFile = 1000
+    static let mostPerDataFile = 200
+
+    /// The runs of letters and digits in a text, in lower case, each at least two characters long.
+    static func words(in text: String) -> [String] {
+        var found: [String] = []
+        var current = String.UnicodeScalarView()
+        func close() {
+            if current.count >= 2 { found.append(String(current).lowercased()) }
+            current = String.UnicodeScalarView()
+        }
+        for scalar in text.unicodeScalars {
+            if scalar.properties.isAlphabetic || scalar.properties.numericType != nil {
+                current.append(scalar)
+            } else {
+                close()
+            }
+        }
+        close()
+        return found
+    }
+
+    /// Whether a word (as `words(in:)` gives it) is one to keep: it has a digit in it, or the model cuts it
+    /// into more than one piece.
+    static func isRare(_ word: String, cost: (String) -> Int) -> Bool {
+        if word.unicodeScalars.contains(where: { $0.properties.numericType != nil }) { return true }
+        return word.unicodeScalars.count >= 3 && cost(word) > 1
+    }
+
+    /// A word as it is kept: 64 bits made of its bytes (FNV-1a), so that a file's words are a row of numbers.
+    static func mark(_ word: String) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in word.utf8 {
+            hash ^= UInt64(byte)
+            hash = hash &* 0x0000_0100_0000_01b3
+        }
+        return hash
+    }
+
+    /// The rare words of a text as they are kept: each once, in rising order, the first `most` of them.
+    static func marks(in text: String, most: Int = mostPerFile, cost: (String) -> Int) -> [UInt64] {
+        var seen = Set<String>()
+        var marks: [UInt64] = []
+        for word in words(in: text) where seen.insert(word).inserted && isRare(word, cost: cost) {
+            marks.append(mark(word))
+            if marks.count >= most { break }
+        }
+        return Array(Set(marks)).sorted()
+    }
+}
+
 /// The passages of some documents as vectors, and the search over them. Building and searching block: both
 /// are called off the main thread (`LiveSemanticSearch` does).
 public final class SemanticIndex: @unchecked Sendable {
@@ -673,8 +756,13 @@ public final class SemanticIndex: @unchecked Sendable {
     /// For each passage: which file it is from, and how it starts.
     private var passageFile: [Int] = []
     private var snippets: [String] = []
-    /// The passages' vectors as the model gave them, one after another.
+    /// The passages' vectors as the model gave them, one after another: kept only for a model whose vectors
+    /// have the mean taken off (the mean changes with every build, so it is taken off afresh). For any other
+    /// model `unit` is all there is, which halves what the index holds in memory.
     private var vectors: [Float] = []
+    /// The passages' vectors as a build keeps them for a file that has not changed, and as they are saved.
+    /// (Called with the lock held.)
+    private var keptVectors: [Float] { embedding.needsCentring ? vectors : unit }
     /// The mean of all of them. Every vector has much in common with every other (the model's vectors for
     /// any English text point roughly the same way); with the mean taken off, what differs is what counts.
     private var centre: [Float] = []
@@ -683,11 +771,37 @@ public final class SemanticIndex: @unchecked Sendable {
     private var state = SemanticIndexStatus()
     /// What is said in films and recordings; nil when they are found by their names alone.
     private let transcripts: TranscriptStore?
+    /// The model that reads pictures by what they show; nil when pictures are found by their words alone.
+    private let pictures: (any PictureEmbedding)?
+    /// A few pictures out of a film, which the picture model reads as it reads a picture (tests put a
+    /// stand-in in its place).
+    var filmFrames: @Sendable (URL) -> [CGImage] = { FilmFrames.frames(of: $0) }
+    /// Only so many films are read by their pictures: the ones opened or changed most recently (a library
+    /// of thousands of clips would keep the Mac busy for hours). The others are found by their names and by
+    /// what is said in them.
+    var mostFilmsShown = 300
+    /// Whether the picture model may be run now. Reading pictures is the heaviest work the index does, so
+    /// it waits while the Mac saves power or runs hot: new and changed pictures and films are then left for
+    /// a later look, and what is in the index stays as it is.
+    var mayReadPictures: @Sendable () -> Bool = {
+        !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+    }
+    /// What the picture model made of each film read so far, by its path, with the file's size and date:
+    /// a film waiting for its transcript is read again and again, its pictures only once.
+    private var filmsShown: [String: (stamp: Stamp, vectors: [[Float]])] = [:]
+    /// For each picture read by that model: which file it is, and its vector at length 1, one after another.
+    private var pictureFile: [Int] = []
+    private var pictureUnit: [Float] = []
+    /// The rare words of each file (`RareWords.marks`), one file's after another's, and where each file's begin
+    /// (one more entry than there are files).
+    private var rareMarks: [UInt64] = []
+    private var rareStarts: [Int] = [0]
 
-    public init(embedding: any TextEmbedding, folder: URL?, transcripts: TranscriptStore? = nil) {
+    public init(embedding: any TextEmbedding, folder: URL?, transcripts: TranscriptStore? = nil, pictures: (any PictureEmbedding)? = nil) {
         self.embedding = embedding
         self.folder = folder
         self.transcripts = transcripts
+        self.pictures = pictures
     }
 
     public var status: SemanticIndexStatus {
@@ -717,10 +831,15 @@ public final class SemanticIndex: @unchecked Sendable {
         static let unfinished = Stamp(size: -2, modified: -1)
     }
 
-    private struct Read {
+    private struct Read: Sendable {
         var path: String
         var stamp: Stamp
         var passages: [(snippet: String, vector: [Float])]
+        /// What the picture model made of the file, each at length 1: one vector for a picture, a few for
+        /// a film (of pictures out of it); none for other files, and when there is no picture model.
+        var pictures: [[Float]] = []
+        /// The file's rare words, as they are kept.
+        var words: [UInt64] = []
     }
 
     /// What stands in front of every passage of a file before it is turned into a vector: the folders that
@@ -761,6 +880,9 @@ public final class SemanticIndex: @unchecked Sendable {
         /// words did best in testing).
         public var spokenWords: Int
         public var spokenOverlap: Int
+        /// Whether a picture's text names, in a few words, what the picture shows, beside the words written
+        /// on it. Nil for: only when no picture model reads the pictures.
+        public var picturesNamed: Bool?
 
         /// 350 words with 60 repeated did best of the ways tried; a passage for the name alone changed
         /// nothing.
@@ -799,7 +921,9 @@ public final class SemanticIndex: @unchecked Sendable {
         state.isBuilding = true
         state.filesFound = 0
         state.filesRead = 0
-        let (oldFiles, oldStamps, oldPassageFile, oldSnippets, oldVectors) = (files, stamps, passageFile, snippets, vectors)
+        let (oldFiles, oldStamps, oldPassageFile, oldSnippets, oldVectors) = (files, stamps, passageFile, snippets, keptVectors)
+        let (oldPictureFile, oldPictureUnit) = (pictureFile, pictureUnit)
+        let (oldWords, oldWordStarts) = (rareMarks, rareStarts)
         let keeping = !fresh && !oldFiles.isEmpty && oldStamps.count == oldFiles.count
         state.changedOnly = keeping
         // How long reading everything took is kept while only what changed is read.
@@ -816,6 +940,20 @@ public final class SemanticIndex: @unchecked Sendable {
             for passage in 0...oldPassageFile.count where passage == oldPassageFile.count || oldPassageFile[passage] != oldPassageFile[first] {
                 if passage > first { places[oldFiles[oldPassageFile[first]]] = (oldStamps[oldPassageFile[first]], first..<passage) }
                 first = passage
+            }
+        }
+        // What the picture model made of each picture and film, by the file's path.
+        var shownBefore: [String: [[Float]]] = [:]
+        if keeping, let size = pictures?.dimension, size > 0 {
+            for (place, file) in oldPictureFile.enumerated() where file < oldFiles.count && (place + 1) * size <= oldPictureUnit.count {
+                shownBefore[oldFiles[file], default: []].append(Array(oldPictureUnit[(place * size)..<((place + 1) * size)]))
+            }
+        }
+        // Each file's rare words, by its path.
+        var wordsBefore: [String: [UInt64]] = [:]
+        if keeping, oldWordStarts.count == oldFiles.count + 1 {
+            for (place, path) in oldFiles.enumerated() where oldWordStarts[place + 1] <= oldWords.count {
+                wordsBefore[path] = Array(oldWords[oldWordStarts[place]..<oldWordStarts[place + 1]])
             }
         }
         var kept: [Read] = []
@@ -842,11 +980,24 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         let found = DocumentText.newestFirst(walked, opened: lastOpened(roots))
         let leftOut = max(0, found.count - maxDocuments)
+        // The films read by their pictures: the most recent ones.
+        let filmsToShow = pictures == nil ? Set<String>() : Set(found.prefix(maxDocuments).lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
+        // While the picture model may not be run, pictures and films that are new or have changed wait
+        // for a later look: one already in the index stays as it was, a new one is not in it yet.
+        let picturesWait = pictures != nil && !mayReadPictures()
         for (url, stamp) in found.prefix(maxDocuments) {
+            if picturesWait, DocumentText.kind(of: url) == .picture || filmsToShow.contains(url.path), places[url.path]?.stamp != stamp {
+                if let known = places[url.path] {
+                    kept.append(Read(path: url.path, stamp: known.stamp, passages: known.passages.map { passage in
+                        (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
+                    }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? []))
+                }
+                continue
+            }
             if let known = places[url.path], known.stamp == stamp {
                 kept.append(Read(path: url.path, stamp: stamp, passages: known.passages.map { passage in
                     (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
-                }))
+                }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? []))
             } else {
                 toRead.append((url, stamp))
             }
@@ -857,13 +1008,14 @@ public final class SemanticIndex: @unchecked Sendable {
         let documents = toRead
         // A changed document keeps its old passages until it is read again, so that it is not missing from a
         // search made in the meantime.
-        var earlier: [String: [(snippet: String, vector: [Float])]] = [:]
+        var stillFound: [String: Read] = [:]
         for (url, _) in documents {
             guard let known = places[url.path] else { continue }
-            earlier[url.path] = known.passages.map { passage in
+            stillFound[url.path] = Read(path: url.path, stamp: .unfinished, passages: known.passages.map { passage in
                 (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
-            }
+            }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? [])
         }
+        let earlier = stillFound
         let unchanged = keeping && documents.isEmpty && kept.count == oldFiles.count
         lock.lock()
         state.filesFound = documents.count
@@ -872,6 +1024,7 @@ public final class SemanticIndex: @unchecked Sendable {
         if !documents.isEmpty { onProgress?(status) }
 
         let embedding = self.embedding
+        let pictures = self.pictures
         let progress = NSLock()
         nonisolated(unsafe) var next = 0
         nonisolated(unsafe) var read: [Read] = kept
@@ -898,7 +1051,7 @@ public final class SemanticIndex: @unchecked Sendable {
                     waiting = said == nil
                     text = said ?? ""
                 } else {
-                    text = DocumentText.text(of: url) ?? ""
+                    text = DocumentText.text(of: url, namingWhatPicturesShow: passaging.picturesNamed ?? (pictures == nil)) ?? ""
                 }
                 let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
                 let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
@@ -922,10 +1075,31 @@ public final class SemanticIndex: @unchecked Sendable {
                 if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
                     passages.append((passages.first?.snippet ?? "", vector))
                 }
+                // A picture is read by what it shows as well, and a film by a few pictures out of it: by the
+                // picture model, when there is one.
+                var shown: [[Float]] = []
+                let kind = DocumentText.kind(of: url)
+                let isFilm = filmsToShow.contains(url.path)
+                if let pictures, !passages.isEmpty, kind == .picture || isFilm, !DocumentText.isElsewhere(url) {
+                    if now() - started >= budget {
+                        cutShort = true
+                    } else if isFilm {
+                        shown = self.shown(ofFilm: url, stamp: stamp, by: pictures)
+                    } else if let vector = pictures.vector(forPictureAt: url) {
+                        shown = [Self.unitVector(vector, centre: [])]
+                    }
+                } else if pictures != nil, Self.isFilm(url) {
+                    // A film no longer among the most recent keeps the pictures it was read by.
+                    shown = earlier[url.path]?.pictures ?? []
+                }
                 progress.lock()
                 // A file the time ran out on is found by what was read of it, and is read again by the next
                 // build: it is kept under a stamp no file has, so that it never counts as unchanged.
-                if !passages.isEmpty { read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages)) }
+                if !passages.isEmpty {
+                    read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages, pictures: shown,
+                                     words: RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
+                                                            cost: embedding.cost)))
+                }
                 let report = Date().timeIntervalSince(lastReport) > 0.25
                 if report { lastReport = Date() }
                 // Time to make what is read so far searchable (one worker does it; the others read on).
@@ -962,9 +1136,9 @@ public final class SemanticIndex: @unchecked Sendable {
             onProgress?(same)
             return same
         }
-        let (files, stamps, passageFile, snippets, vectors) = Self.laidOut(read)
+        let laid = Self.laidOut(read)
         lock.lock()
-        adopt(files: files, stamps: stamps, passageFile: passageFile, snippets: snippets, vectors: vectors)
+        adopt(laid)
         state.isBuilding = false
         state.changedOnly = false
         state.seconds = keeping ? lastFullRead : now() - started
@@ -975,40 +1149,83 @@ public final class SemanticIndex: @unchecked Sendable {
         return done
     }
 
-    /// The documents read, in the order of their paths, as the index keeps them.
-    private static func laidOut(_ read: [Read]) -> (files: [String], stamps: [Stamp], passageFile: [Int], snippets: [String], vectors: [Float]) {
+    /// What the index keeps of the documents read.
+    private struct Laid {
         var files: [String] = []
         var stamps: [Stamp] = []
         var passageFile: [Int] = []
         var snippets: [String] = []
         var vectors: [Float] = []
+        var pictureFile: [Int] = []
+        var pictureUnit: [Float] = []
+        var rareMarks: [UInt64] = []
+        var rareStarts: [Int] = [0]
+    }
+
+    /// The documents read, in the order of their paths, as the index keeps them.
+    private static func laidOut(_ read: [Read]) -> Laid {
+        var laid = Laid()
         for (index, file) in read.sorted(by: { $0.path < $1.path }).enumerated() {
-            files.append(file.path)
-            stamps.append(file.stamp)
+            laid.files.append(file.path)
+            laid.stamps.append(file.stamp)
             for passage in file.passages {
-                passageFile.append(index)
-                snippets.append(passage.snippet)
-                vectors.append(contentsOf: passage.vector)
+                laid.passageFile.append(index)
+                laid.snippets.append(passage.snippet)
+                laid.vectors.append(contentsOf: passage.vector)
             }
+            for picture in file.pictures {
+                laid.pictureFile.append(index)
+                laid.pictureUnit.append(contentsOf: picture)
+            }
+            laid.rareMarks.append(contentsOf: file.words)
+            laid.rareStarts.append(laid.rareMarks.count)
         }
-        return (files, stamps, passageFile, snippets, vectors)
+        return laid
+    }
+
+    /// Whether a file is a film (not a sound recording).
+    static func isFilm(_ url: URL) -> Bool {
+        DocumentText.kind(of: url) == .media && DocumentText.movieEndings.contains(url.pathExtension.lowercased())
+    }
+
+    /// What the picture model makes of a few pictures out of a film, each at length 1. A film that is as it
+    /// was the last time (the same size and date) is not read again.
+    private func shown(ofFilm url: URL, stamp: Stamp, by pictures: any PictureEmbedding) -> [[Float]] {
+        if let known = lock.withLock({ filmsShown[url.path] }), known.stamp == stamp { return known.vectors }
+        let vectors = filmFrames(url).compactMap { pictures.vector(forPicture: $0) }.map { Self.unitVector($0, centre: []) }
+        lock.withLock { filmsShown[url.path] = (stamp, vectors) }
+        return vectors
     }
 
     /// While a build runs: what it has read so far is searched, with the changed documents not read again yet
     /// still found by their earlier passages. Nothing is saved: the build saves when it is done.
-    private func makeSearchable(_ read: [Read], keepingEarlier earlier: [String: [(snippet: String, vector: [Float])]]) {
+    private func makeSearchable(_ read: [Read], keepingEarlier earlier: [String: Read]) {
         let done = Set(read.map(\.path))
-        let waiting = earlier.filter { !done.contains($0.key) }.map { Read(path: $0.key, stamp: .unfinished, passages: $0.value) }
-        let (files, stamps, passageFile, snippets, vectors) = Self.laidOut(read + waiting)
+        let waiting = earlier.filter { !done.contains($0.key) }.map(\.value)
+        let laid = Self.laidOut(read + waiting)
         lock.lock()
-        adopt(files: files, stamps: stamps, passageFile: passageFile, snippets: snippets, vectors: vectors)
+        adopt(laid)
         lock.unlock()
     }
 
     /// Takes the passages as the index's own and makes them ready to be compared. (Called with the lock held.)
-    private func adopt(files: [String], stamps: [Stamp], passageFile: [Int], snippets: [String], vectors: [Float]) {
+    private func adopt(_ laid: Laid) {
+        let (files, stamps, passageFile, snippets, vectors) = (laid.files, laid.stamps, laid.passageFile, laid.snippets, laid.vectors)
         let dimension = embedding.dimension
         let count = dimension > 0 ? vectors.count / dimension : 0
+        pictureFile = laid.pictureFile
+        pictureUnit = laid.pictureUnit
+        state.pictures = Set(laid.pictureFile).count
+        // (Films no longer in the index are forgotten.)
+        let held = Set(laid.files)
+        filmsShown = filmsShown.filter { held.contains($0.key) }
+        if laid.rareStarts.count == laid.files.count + 1, laid.rareStarts.last == laid.rareMarks.count {
+            rareMarks = laid.rareMarks
+            rareStarts = laid.rareStarts
+        } else {
+            rareMarks = []
+            rareStarts = [Int](repeating: 0, count: laid.files.count + 1)
+        }
         self.files = files
         self.stamps = stamps
         names = files.map { path in
@@ -1017,7 +1234,7 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         self.passageFile = passageFile
         self.snippets = snippets
-        self.vectors = vectors
+        self.vectors = embedding.needsCentring ? vectors : []
         var centre = [Float](repeating: 0, count: dimension)
         if embedding.needsCentring {
             for row in 0..<count {
@@ -1112,8 +1329,16 @@ public final class SemanticIndex: @unchecked Sendable {
     /// A file whose best passage says nearly the same as that of a file already listed is held back to the
     /// end of the list, so that one set of look-alikes does not fill its top; pass nil for `holdingBackAlike`
     /// to leave them where they are.
+    ///
+    /// With a picture model, the pictures are asked too: a picture's score is how close it lies to the
+    /// words, read on the scale of the text model's scores (`PictureEmbedding.close`), and a picture counts
+    /// by the better of its two scores, what is written on it or what it shows.
+    ///
+    /// A file that holds the rare words asked for (`RareWords`: numbers, codes, words the model has no piece
+    /// of its own for) scores `wordsWeight` higher when it holds them all, and by the square of the share it
+    /// holds otherwise; 0 leaves the words out of it.
     public func search(_ query: String, limit: Int = 30, holdingBackAlike alike: Float? = SemanticIndex.alike,
-                       namesFirst: Bool = true) -> [SemanticMatch] {
+                       namesFirst: Bool = true, wordsWeight: Float = SemanticIndex.wordsWeight) -> [SemanticMatch] {
         let asked = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !asked.isEmpty, let raw = embedding.vector(for: asked, isQuery: true) else { return [] }
         lock.lock()
@@ -1121,16 +1346,49 @@ public final class SemanticIndex: @unchecked Sendable {
         let count = dimension > 0 ? unit.count / dimension : 0
         let unit = self.unit, centre = self.centre, files = self.files, passageFile = self.passageFile, snippets = self.snippets
         let names = self.names
+        let pictureFile = self.pictureFile, pictureUnit = self.pictureUnit
+        let rareMarks = self.rareMarks, rareStarts = self.rareStarts
         lock.unlock()
         guard count > 0, raw.count == dimension else { return [] }
         let wanted = Self.unitVector(raw, centre: centre)
         var scores = [Float](repeating: 0, count: count)
         vDSP_mmul(unit, 1, wanted, 1, &scores, 1, vDSP_Length(count), 1, vDSP_Length(dimension))
-        var best: [Int: (score: Float, passage: Int)] = [:]
+        // For each file: its best score, the passage that gave its best score among passages (whose start is
+        // shown), and the picture, when what the picture shows is what scored best.
+        var best: [Int: (score: Float, passage: Int, picture: Int?)] = [:]
         for passage in 0..<count {
             let file = passageFile[passage]
             if let known = best[file], known.score >= scores[passage] { continue }
-            best[file] = (scores[passage], passage)
+            best[file] = (scores[passage], passage, nil)
+        }
+        let pictureSize = pictures?.dimension ?? 0
+        if let pictures, pictureSize > 0, !pictureFile.isEmpty, pictureUnit.count == pictureFile.count * pictureSize,
+           let words = pictures.vector(forWords: asked), words.count == pictureSize {
+            let sought = Self.unitVector(words, centre: [])
+            var closeness = [Float](repeating: 0, count: pictureFile.count)
+            vDSP_mmul(pictureUnit, 1, sought, 1, &closeness, 1, vDSP_Length(pictureFile.count), 1, vDSP_Length(pictureSize))
+            for (picture, file) in pictureFile.enumerated() {
+                let score = Self.score(ofPictureAt: closeness[picture], by: pictures, besideTextCloseAt: embedding.closeScore)
+                guard let known = best[file] else { continue }
+                if score > known.score { best[file] = (score, known.passage, picture) }
+            }
+        }
+        // Exact words: the rare words asked for, and which files hold them.
+        let sought = Array(Set(RareWords.words(in: asked).filter { RareWords.isRare($0, cost: embedding.cost) }.map(RareWords.mark)))
+        if wordsWeight > 0, !sought.isEmpty, rareStarts.count == files.count + 1 {
+            var raised: [(file: Int, by: Float)] = []
+            rareMarks.withUnsafeBufferPointer { all in
+                for file in best.keys {
+                    let held = sought.filter { Self.holds(all, from: rareStarts[file], to: rareStarts[file + 1], $0) }.count
+                    if held > 0 {
+                        let share = Float(held) / Float(sought.count)
+                        raised.append((file, wordsWeight * share * share))
+                    }
+                }
+            }
+            for (file, by) in raised {
+                if let known = best[file] { best[file] = (known.score + by, known.passage, known.picture) }
+            }
         }
         // The files named by what was typed, the most fully named first, the closer one first among equals.
         var named: [(file: Int, share: Float, score: Float)] = []
@@ -1145,19 +1403,31 @@ public final class SemanticIndex: @unchecked Sendable {
             named = Array(named.prefix(limit))
         }
         let byName = Set(named.map(\.file))
-        var listed = Array(best.filter { !byName.contains($0.key) }.sorted { $0.value.score > $1.value.score }.prefix(limit - named.count))
+        // (Ties go by the file's place, so that the same search lists the same way every time.)
+        var listed = Array(best.filter { !byName.contains($0.key) }
+            .sorted { $0.value.score != $1.value.score ? $0.value.score > $1.value.score : $0.key < $1.key }.prefix(limit - named.count))
         if let alike {
-            var front: [(key: Int, value: (score: Float, passage: Int))] = []
-            var held: [(key: Int, value: (score: Float, passage: Int))] = []
+            var front: [(key: Int, value: (score: Float, passage: Int, picture: Int?))] = []
+            var held: [(key: Int, value: (score: Float, passage: Int, picture: Int?))] = []
             unit.withUnsafeBufferPointer { all in
-                guard let base = all.baseAddress else { return }
-                for candidate in listed {
-                    let isAlike = front.contains { other in
-                        var closeness: Float = 0
-                        vDSP_dotpr(base + candidate.value.passage * dimension, 1, base + other.value.passage * dimension, 1, &closeness, vDSP_Length(dimension))
-                        return closeness >= alike
+                pictureUnit.withUnsafeBufferPointer { shown in
+                    guard let base = all.baseAddress else { return }
+                    for candidate in listed {
+                        // Two files found by their words are alike when the passages are; two found by
+                        // what they show, when the pictures are; one of each is not compared, nor a film
+                        // with a picture (a film that holds a picture is no copy of it).
+                        let isAlike = front.contains { other in
+                            var closeness: Float = 0
+                            if let first = candidate.value.picture, let second = other.value.picture, let pictures = shown.baseAddress,
+                               Self.isFilm(URL(fileURLWithPath: files[candidate.key])) == Self.isFilm(URL(fileURLWithPath: files[other.key])) {
+                                vDSP_dotpr(pictures + first * pictureSize, 1, pictures + second * pictureSize, 1, &closeness, vDSP_Length(pictureSize))
+                            } else if candidate.value.picture == nil, other.value.picture == nil {
+                                vDSP_dotpr(base + candidate.value.passage * dimension, 1, base + other.value.passage * dimension, 1, &closeness, vDSP_Length(dimension))
+                            }
+                            return closeness >= alike
+                        }
+                        if isAlike { held.append(candidate) } else { front.append(candidate) }
                     }
-                    if isAlike { held.append(candidate) } else { front.append(candidate) }
                 }
             }
             listed = front + held
@@ -1170,6 +1440,35 @@ public final class SemanticIndex: @unchecked Sendable {
         }
     }
 
+    /// Gets the picture model ready to be asked for words (it loads when first used, which takes a moment):
+    /// called when a search is likely to follow.
+    public func prepareToSearch() {
+        guard pictures != nil, lock.withLock({ !pictureFile.isEmpty }) else { return }
+        pictures?.prepare()
+    }
+
+    /// How much higher a file scores that holds every rare word asked for.
+    public static let wordsWeight: Float = 0.1
+
+    /// Whether a rising row of marks holds one, between two places.
+    private static func holds(_ marks: UnsafeBufferPointer<UInt64>, from: Int, to: Int, _ mark: UInt64) -> Bool {
+        var low = from, high = to
+        while low < high {
+            let middle = (low + high) / 2
+            if marks[middle] < mark { low = middle + 1 } else { high = middle }
+        }
+        return low < to && marks[low] == mark
+    }
+
+    /// How a picture's closeness to the words reads beside the text model's scores: the picture model's
+    /// mark for a picture that shows what was asked stands at the text model's mark for a close match
+    /// (`textClose`), and closeness above or below it counts as the picture model says. Where either mark
+    /// is unknown the closeness is taken as it is.
+    static func score(ofPictureAt closeness: Float, by pictures: any PictureEmbedding, besideTextCloseAt textClose: Float?) -> Float {
+        guard let mark = pictures.close, let textClose else { return closeness }
+        return textClose + (closeness - mark) * pictures.scale
+    }
+
     // MARK: Keeping
 
     private struct Saved: Codable {
@@ -1177,8 +1476,10 @@ public final class SemanticIndex: @unchecked Sendable {
         /// passages by the model's own measure with an overlap, a passage for a file without text; 3: many
         /// more kinds of file, and the kind named after the file's name; 4: each file's size and date, so
         /// that a file that has not changed is not read again; 5: what is said in films and recordings in
-        /// passages of 120 words, so an index of version 4 is taken up with its films read again).
-        static let current = 5
+        /// passages of 120 words; 6: each file's rare words, the pictures as the picture model reads them, and
+        /// the vectors in 16 bits a number: an earlier index is taken up with everything read again, and one
+        /// made with another picture model or with none with its pictures read again).
+        static let current = 6
         var version = Saved.current
         var model: String
         var dimension: Int
@@ -1187,42 +1488,83 @@ public final class SemanticIndex: @unchecked Sendable {
         var passageFile: [Int]
         var snippets: [String]
         var seconds: Double
+        /// The picture model the pictures were read with (nil for none), and which file each is.
+        var pictureModel: String?
+        var pictureDimension: Int?
+        var pictureFile: [Int]?
+        /// Where each file's rare words begin in the row of them (one more entry than there are files).
+        var wordStarts: [Int]?
     }
 
     private func save(seconds: Double) {
         guard let folder else { return }
         lock.lock()
         let saved = Saved(model: embedding.name, dimension: embedding.dimension, files: files, stamps: stamps, passageFile: passageFile,
-                          snippets: snippets, seconds: seconds)
-        let numbers = vectors
+                          snippets: snippets, seconds: seconds, pictureModel: pictures?.name, pictureDimension: pictures?.dimension,
+                          pictureFile: pictures == nil ? nil : pictureFile, wordStarts: rareStarts)
+        let numbers = keptVectors
+        let shown = pictures == nil ? [] : pictureUnit
+        let marks = rareMarks
         lock.unlock()
         try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         guard let json = try? JSONEncoder().encode(saved) else { return }
+        // The pictures and the words first: an index file is never beside pictures or words that are not its
+        // own. The vectors are kept in 16 bits a number (`HalfFloats`).
+        try? HalfFloats.data(shown).write(to: folder.appendingPathComponent("pictures.bin"), options: .atomic)
+        let wordData = marks.withUnsafeBufferPointer { Data(buffer: $0) }
+        try? wordData.write(to: folder.appendingPathComponent("words.bin"), options: .atomic)
         try? json.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
-        let data = numbers.withUnsafeBufferPointer { Data(buffer: $0) }
-        try? data.write(to: folder.appendingPathComponent("vectors.bin"), options: .atomic)
+        try? HalfFloats.data(numbers).write(to: folder.appendingPathComponent("vectors.bin"), options: .atomic)
     }
 
     /// Takes up the index kept on disk. False when there is none that fits this model.
     @discardableResult
     public func load() -> Bool {
         guard let folder, let json = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
-              var saved = try? JSONDecoder().decode(Saved.self, from: json), saved.version == Saved.current || saved.version == 4,
+              let saved = try? JSONDecoder().decode(Saved.self, from: json), (4...Saved.current).contains(saved.version),
               saved.model == embedding.name, saved.dimension == embedding.dimension,
               let data = try? Data(contentsOf: folder.appendingPathComponent("vectors.bin")),
-              data.count == saved.passageFile.count * saved.dimension * MemoryLayout<Float>.size,
+              // (An index kept before version 6 has its vectors in 32 bits a number.)
+              data.count == saved.passageFile.count * saved.dimension * (saved.version == Saved.current ? 2 : MemoryLayout<Float>.size),
               saved.snippets.count == saved.passageFile.count, saved.stamps.count == saved.files.count,
               saved.passageFile.allSatisfy({ $0 >= 0 && $0 < saved.files.count }) else { return false }
-        let numbers = data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        if saved.version == 4 {
-            // Its films and recordings were cut into passages as documents are: the next build reads them
-            // again (only them), with the passages of speech.
-            for (place, path) in saved.files.enumerated() where DocumentText.kind(of: URL(fileURLWithPath: path)) == .media {
-                saved.stamps[place] = .unfinished
+        let numbers = saved.version == Saved.current ? HalfFloats.floats(data) : data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+        var laid = Laid(files: saved.files, stamps: saved.stamps, passageFile: saved.passageFile, snippets: saved.snippets, vectors: numbers)
+        // Each file's rare words. An index kept before they were (or whose words do not add up) is taken
+        // up as it is, found as before, and everything in it is read again by the next build.
+        if saved.version == Saved.current, let starts = saved.wordStarts, starts.count == saved.files.count + 1, starts.first == 0,
+           zip(starts, starts.dropFirst()).allSatisfy({ $0 <= $1 }),
+           let kept = try? Data(contentsOf: folder.appendingPathComponent("words.bin")), kept.count == (starts.last ?? 0) * MemoryLayout<UInt64>.size {
+            laid.rareMarks = kept.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
+            laid.rareStarts = starts
+        } else {
+            laid.rareStarts = [Int](repeating: 0, count: laid.files.count + 1)
+            for place in laid.stamps.indices { laid.stamps[place] = .unfinished }
+        }
+        // The pictures as the picture model read them, when they were read with the one in use now.
+        var picturesKept = false
+        if let pictures, saved.pictureModel == pictures.name, saved.pictureDimension == pictures.dimension, let which = saved.pictureFile,
+           which.allSatisfy({ $0 >= 0 && $0 < saved.files.count }),
+           let shown = try? Data(contentsOf: folder.appendingPathComponent("pictures.bin")),
+           shown.count == which.count * pictures.dimension * 2 {
+            laid.pictureFile = which
+            // (Back from 16 bits a number, each is brought to length 1 again.)
+            let size = pictures.dimension
+            let halves = HalfFloats.floats(shown)
+            laid.pictureUnit.reserveCapacity(halves.count)
+            for picture in 0..<which.count { laid.pictureUnit.append(contentsOf: Self.unitVector(Array(halves[(picture * size)..<((picture + 1) * size)]), centre: [])) }
+            picturesKept = true
+        }
+        if pictures != nil, !picturesKept {
+            // Read without the picture model, or with another: the next build reads the pictures again
+            // (only them).
+            for (place, path) in laid.files.enumerated() {
+                let url = URL(fileURLWithPath: path)
+                if DocumentText.kind(of: url) == .picture || Self.isFilm(url) { laid.stamps[place] = .unfinished }
             }
         }
         lock.lock()
-        adopt(files: saved.files, stamps: saved.stamps, passageFile: saved.passageFile, snippets: saved.snippets, vectors: numbers)
+        adopt(laid)
         state.seconds = saved.seconds
         lock.unlock()
         return true
@@ -1278,6 +1620,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// The model kept in a models folder, if one loads; and the model used when there is none.
     private let modelIn: @Sendable (URL) -> (any TextEmbedding)?
     private let fallback: @Sendable () -> (any TextEmbedding)?
+    /// The picture model kept in a models folder, if there is one: pictures are then read by what they show.
+    private let picturesIn: @Sendable (URL) -> (any PictureEmbedding)?
     /// How far a fetch of the model is (nil when none runs), whether one was tried this launch, and
     /// whether it failed. Guarded by `lock`.
     private var downloadProgress: Double?
@@ -1326,19 +1670,21 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     public convenience init(folders: [URL], store: URL, models: URL? = nil, download: (any SemanticModelFetching)? = nil,
                             transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
         self.init(folders: folders, store: store, models: models, download: download,
-                  modelIn: { CoreMLTextEmbedding.first(in: $0) }, fallback: { AppleTextEmbedding() }, transcriber: transcriber)
+                  modelIn: { CoreMLTextEmbedding.first(in: $0) }, fallback: { AppleTextEmbedding() }, transcriber: transcriber,
+                  picturesIn: { CoreMLPictureEmbedding.first(in: $0) })
     }
 
     /// For tests: stand-ins for the models a folder holds and for Apple's model.
     init(folders: [URL], store: URL, models: URL?, download: (any SemanticModelFetching)?,
          modelIn: @escaping @Sendable (URL) -> (any TextEmbedding)?, fallback: @escaping @Sendable () -> (any TextEmbedding)?,
-         transcriber: (any MediaTranscribing)?) {
+         transcriber: (any MediaTranscribing)?, picturesIn: @escaping @Sendable (URL) -> (any PictureEmbedding)? = { _ in nil }) {
         chosenFolders = folders
         self.store = store
         self.models = models
         self.download = download
         self.modelIn = modelIn
         self.fallback = fallback
+        self.picturesIn = picturesIn
         self.transcriber = transcriber
         transcripts = transcriber == nil ? nil : TranscriptStore(file: store.appendingPathComponent("transcripts.json"))
     }
@@ -1359,6 +1705,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         download = nil
         modelIn = { _ in nil }
         fallback = { nil }
+        picturesIn = { _ in nil }
         self.transcripts = transcripts
         self.transcriber = transcriber
         self.index = index
@@ -1391,7 +1738,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     }
 
     private func adopt(_ embedding: any TextEmbedding) -> SemanticIndex {
-        let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts)
+        let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts, pictures: models.flatMap(picturesIn))
         made.load()
         lock.withLock {
             index = made
@@ -1471,6 +1818,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// What the index holds, at once: while a build runs this says so and how far it is.
     public func status() async -> SemanticIndexStatus {
         let known = lock.withLock { index }
+        // Whoever asks what the index holds is about to search it (the page asks when it is shown).
+        if let known { asking.async { known.prepareToSearch() } }
         if let known { return told(known.status) }
         return await onQueue { [self] in
             guard let index = ready() else { return notReady() }

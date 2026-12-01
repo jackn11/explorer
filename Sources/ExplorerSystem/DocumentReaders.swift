@@ -579,12 +579,12 @@ enum ImageText {
     /// A picture smaller than this on either side is an icon or a rule: not read.
     static let smallest = 48
 
-    static func text(of url: URL) -> String? {
+    static func text(of url: URL, describing: Bool = true) -> String? {
         let options: [CFString: Any] = [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceCreateThumbnailWithTransform: true,
                                         kCGImageSourceThumbnailMaxPixelSize: 4096]
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
               let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
-        return text(in: image, describing: true)
+        return text(in: image, describing: describing)
     }
 
     /// The words in a picture, top to bottom, and (when asked) what it is a picture of.

@@ -27,3 +27,40 @@ asked; under it the page greys a match out as only the nearest there is.
 
 Explorer cuts text into the model's pieces with its own tokenizer (`WordPieceTokenizer`), which gives the
 same numbers as the original for this model.
+
+# Pictures by what they show: the picture model
+
+With a second model on the Mac, a picture is also found by what it shows ("a dog on a beach"), not only by
+the words written on it. Explorer uses the first picture model it finds in
+`~/Library/Application Support/Explorer/SemanticModels/<name>/`, beside the text model, and reads the
+pictures in its folders with it; a search then asks both models, and a picture counts by the better of its
+two scores.
+
+The one Explorer was tuned with is Google's EmbeddingGemma 2 (Apache 2.0): its text part and its picture
+part, converted for Core ML. `convert_pictures.py` makes the folder Explorer reads from a published
+conversion that holds `EmbeddingGemma2Text.mlpackage`, `EmbeddingGemma2Vision.mlpackage`,
+`embeddings.bf16`, `position_embeddings.f16`, `tokenizer.json` and `config.json`:
+
+    env/bin/python convert_pictures.py SOURCE OUT --compile     # needs coremltools
+    mv OUT ~/Library/Application\ Support/Explorer/SemanticModels/embeddinggemma-2-pictures
+
+`OUT` then holds `picture.json` (what Explorer needs to know: the lengths the text part takes, how many
+pieces a picture gets, and the two numbers that say how a picture's closeness reads beside the text model's
+scores), `tokenizer.bin` (the model's vocabulary as `PairMergeTokenizer` reads it), the model's two tables,
+and the two compiled models. About 830 MB in all.
+
+Explorer cuts words into the model's pieces with its own tokenizer (`PairMergeTokenizer`), which gives the
+same numbers as the original over ten thousand texts compared (questions, documents, source code, odd
+characters), and brings a picture to the model's size and patches with its own code (`PictureSizing`,
+`CoreMLPictureEmbedding`).
+
+Measured on the Flickr30k test set (1,000 photographs with five captions each; the question is a caption,
+the answer its photograph, among the other 999): the right photograph comes first for 84 or 85 captions in
+100 and is among the first ten for 98.
+
+# Exact words
+
+A model's vector does not hold a number, a code or an unusual name exactly. So the index also keeps, for
+each file, the words of that kind it holds (anything with a digit in it, and words the text model has no
+piece of its own for), and a file that holds the ones asked for stands higher (`RareWords`,
+`SemanticIndex.wordsWeight`). Words the model knows count by meaning alone, as before.

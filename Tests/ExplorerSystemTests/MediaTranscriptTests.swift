@@ -134,9 +134,9 @@ import Testing
         #expect(await index.built(roots: [folder]).revision == read.revision)
     }
 
-    /// An index kept before what is said in films had passages of its own (version 4) is taken up as it
-    /// is, but its films and recordings are read again by the next build, and nothing else is.
-    @Test func anIndexOfTheVersionBeforeReadsItsFilmsAgain() async throws {
+    /// An index kept by an earlier version (before each file's rare words were kept) is taken up as it is,
+    /// and everything in it is read again by the next build.
+    @Test func anIndexOfAnEarlierVersionIsTakenUpAndReadAgain() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let docs = folder.appendingPathComponent("shelf", isDirectory: true)
@@ -152,8 +152,13 @@ import Testing
         // As an older Explorer would have kept it.
         let kept = store.appendingPathComponent("index.json")
         var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? [String: Any])
-        saved["version"] = 4
+        saved["version"] = 5
+        saved["wordStarts"] = nil
         try JSONSerialization.data(withJSONObject: saved).write(to: kept)
+        // (Its vectors in 32 bits a number, as they were kept then.)
+        let vectors = store.appendingPathComponent("vectors.bin")
+        let wide = HalfFloats.floats(try Data(contentsOf: vectors))
+        try wide.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: vectors)
         let later = SemanticIndex(embedding: WordCounts(), folder: store, transcripts: transcripts)
         #expect(later.load())
         #expect(later.status.files == 2)
@@ -166,7 +171,12 @@ import Testing
             found.lock.withLock { if status.isBuilding { found.most = max(found.most, status.filesFound) } }
         }
         #expect(done.files == 2)
-        #expect(found.lock.withLock { found.most } == 1, "only the film is read again")
+        #expect(found.lock.withLock { found.most } == 2, "both are read again")
+        // Read with this version, it is taken up as it stands from now on.
+        let again = SemanticIndex(embedding: WordCounts(), folder: store, transcripts: transcripts)
+        #expect(again.load())
+        let before = again.status.revision
+        #expect(await again.built(roots: [docs]).revision == before)
     }
 
     /// Everything read anew, asked for while an update by itself is reading what changed, is not answered
