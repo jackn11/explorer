@@ -748,6 +748,10 @@ public final class ColumnStripViewController: NSViewController, BrowserContentVi
         delegate?.content(self, dragEndedWithDrop: true)
     }
 
+    func pane(_ pane: ColumnPane, draggedToTrash urls: [URL]) {
+        delegate?.content(self, draggedToTrash: urls)
+    }
+
     // MARK: Renaming
 
     /// The pane that holds the selection the window sees (the deepest one with something selected).

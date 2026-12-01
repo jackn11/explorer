@@ -159,6 +159,10 @@ public protocol BrowserContentDelegate: AnyObject {
     /// A drag that had been over the view is over: dropped on the view (`dropped`), or dropped somewhere
     /// else or cancelled.
     func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool)
+    /// Items dragged out of the view were dropped on the Trash in the Dock, which leaves them to the view
+    /// they came from (`FileDrags.filesDroppedOnTrash`). The window moves them to the Trash, as for Move to
+    /// Trash.
+    func content(_ content: any BrowserContentView, draggedToTrash urls: [URL])
 }
 
 extension BrowserContentDelegate {
@@ -172,6 +176,7 @@ extension BrowserContentDelegate {
     }
     public func content(_ content: any BrowserContentView, dragSprangOpenInPlace undo: @escaping () -> Void) {}
     public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {}
+    public func content(_ content: any BrowserContentView, draggedToTrash urls: [URL]) {}
 }
 
 // MARK: Sidebar

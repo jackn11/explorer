@@ -462,6 +462,11 @@ extension BrowserWindowController {
         trashItems(urls)
     }
 
+    /// Items dragged out of the file view and dropped on the Trash in the Dock.
+    public func content(_ content: any BrowserContentView, draggedToTrash urls: [URL]) {
+        trashItems(urls)
+    }
+
     /// Moves items to the Trash, saying which could not go.
     ///
     /// What Finder asks first is asked here, in Finder's words, before anything moves (`TrashPlan`): each

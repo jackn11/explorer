@@ -519,6 +519,14 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
     public func collectionView(_ collectionView: NSCollectionView, draggingSession session: NSDraggingSession,
                                endedAt screenPoint: NSPoint, dragOperation operation: NSDragOperation) {
         ownDrag = nil
+        dragOutEnded(operation, carrying: session.draggingPasteboard)
+    }
+
+    /// What follows a drag of the view's icons: ended on the Trash in the Dock, the dragged items go to the
+    /// Trash.
+    func dragOutEnded(_ operation: NSDragOperation, carrying pasteboard: NSPasteboard) {
+        let trashed = FileDrags.filesDroppedOnTrash(operation: operation, pasteboard: pasteboard)
+        if !trashed.isEmpty { delegate?.content(self, draggedToTrash: trashed) }
     }
 
     /// The folder the system flashes before a drag springs it open (nil: none): the square behind its icon
@@ -744,8 +752,8 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
                             withIdentifier: IconGroupHeadingView.identifier)
         collection.register(StripGroupHeadingView.self, forSupplementaryViewOfKind: NSCollectionView.elementKindSectionHeader,
                             withIdentifier: StripGroupHeadingView.identifier)
-        // Other apps may copy or link what is dragged out of the app.
-        collection.setDraggingSourceOperationMask([.copy, .link, .generic], forLocal: false)
+        // Icons can be dragged to other apps.
+        collection.setDraggingSourceOperationMask(FileDrags.allowedOutsideTheApp, forLocal: false)
         // Files can be dropped on a folder's icon, or anywhere else for the folder shown.
         collection.registerForDraggedTypes(FileDrops.draggedTypes)
         collection.setAccessibilityLabel(style == .grid ? "Icons" : "Gallery")

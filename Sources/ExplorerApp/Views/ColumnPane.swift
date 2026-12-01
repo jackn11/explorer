@@ -32,6 +32,8 @@ protocol ColumnPaneOwner: AnyObject {
     func pane(_ pane: ColumnPane, receivedPromisedFiles urls: [URL])
     /// Files another app has promised were dropped on the pane just now (they come later).
     func paneTookPromisedDrop(_ pane: ColumnPane)
+    /// Rows dragged out of the pane were dropped on the Trash in the Dock.
+    func pane(_ pane: ColumnPane, draggedToTrash urls: [URL])
     /// Right (forward) or Left was pressed in the pane.
     func paneMoveKeyboard(from pane: ColumnPane, forward: Bool)
     func paneGotKeyboard(_ pane: ColumnPane)
@@ -621,6 +623,18 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
     func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         guard let item = item(atRow: row) else { return nil }
         return FileTables.pasteboardWriter(for: item)
+    }
+
+    /// A drag of the pane's rows is over, wherever it ended.
+    func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint, operation: NSDragOperation) {
+        dragOutEnded(operation, carrying: session.draggingPasteboard)
+    }
+
+    /// What follows a drag of the pane's rows: ended on the Trash in the Dock, the dragged items go to the
+    /// Trash.
+    func dragOutEnded(_ operation: NSDragOperation, carrying pasteboard: NSPasteboard) {
+        let trashed = FileDrags.filesDroppedOnTrash(operation: operation, pasteboard: pasteboard)
+        if !trashed.isEmpty { owner?.pane(self, draggedToTrash: trashed) }
     }
 
     // MARK: Drops

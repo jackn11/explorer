@@ -23,6 +23,15 @@ final class PathControl: NSPathControl {
         if controlClickIsAClick, event.type == .leftMouseDown, event.modifierFlags.contains(.control) { return nil }
         return ContextMenus.shown(contextMenu?(event))
     }
+
+    /// What a dragged step may do in other apps, as the control was last told. (The system's control has
+    /// no way of asking it.)
+    private(set) var allowedOutsideTheApp: NSDragOperation = []
+
+    override func setDraggingSourceOperationMask(_ mask: NSDragOperation, forLocal isLocal: Bool) {
+        if !isLocal { allowedOutsideTheApp = mask }
+        super.setDraggingSourceOperationMask(mask, forLocal: isLocal)
+    }
 }
 
 public final class PathBarController: NSSplitViewItemAccessoryViewController, NSPathControlDelegate {
@@ -80,7 +89,8 @@ public final class PathBarController: NSSplitViewItemAccessoryViewController, NS
         pathControl.target = self
         pathControl.action = #selector(pathClicked(_:))
         pathControl.delegate = self
-        pathControl.setDraggingSourceOperationMask([.copy, .link, .generic], forLocal: false)
+        // A folder of the path can be dragged to other apps.
+        pathControl.setDraggingSourceOperationMask(FileDrags.allowedOutsideTheAppForThePlaceShown, forLocal: false)
         // Files can be dropped on a folder of the path, as in Finder.
         pathControl.registerForDraggedTypes(FileDrops.draggedTypes)
         pathControl.setAccessibilityLabel("Path")

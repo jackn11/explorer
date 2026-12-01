@@ -65,9 +65,8 @@ public enum FileTables {
         table.allowsMultipleSelection = true
         table.allowsEmptySelection = true
         table.allowsTypeSelect = true
-        // Other apps may copy or link what is dragged out of the app. (A table lets nothing leave the app
-        // until it is told to.)
-        table.setDraggingSourceOperationMask([.copy, .link, .generic], forLocal: false)
+        // Rows can be dragged to other apps. (A table lets nothing leave the app until it is told to.)
+        table.setDraggingSourceOperationMask(FileDrags.allowedOutsideTheApp, forLocal: false)
         // Files can be dropped on it: on a folder row, or anywhere else for the folder the table shows.
         table.registerForDraggedTypes(FileDrops.draggedTypes)
         table.draggingDestinationFeedbackStyle = .regular

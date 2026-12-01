@@ -86,9 +86,8 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         table.rowHeight = 24
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
-        // Matches can be dragged to other apps, as the rows of a file view can. (A table lets nothing leave
-        // the app until it is told to.)
-        table.setDraggingSourceOperationMask([.copy, .link, .generic], forLocal: false)
+        // Matches can be dragged to other apps. (A table lets nothing leave the app until it is told to.)
+        table.setDraggingSourceOperationMask(FileDrags.allowedOutsideTheApp, forLocal: false)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.dataSource = self
         table.delegate = self
@@ -543,6 +542,19 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     /// What a dragged row carries: the file.
     public func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
         matches.indices.contains(row) ? matches[row].url as NSURL : nil
+    }
+
+    /// A drag of the page's rows is over, wherever it ended.
+    public func tableView(_ tableView: NSTableView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                          operation: NSDragOperation) {
+        dragOutEnded(operation, carrying: session.draggingPasteboard)
+    }
+
+    /// What follows a drag of the page's rows: ended on the Trash in the Dock, the dragged files go to the
+    /// Trash.
+    func dragOutEnded(_ operation: NSDragOperation, carrying pasteboard: NSPasteboard) {
+        let trashed = FileDrags.filesDroppedOnTrash(operation: operation, pasteboard: pasteboard)
+        if !trashed.isEmpty { delegate?.content(self, draggedToTrash: trashed) }
     }
 
     // MARK: Opening

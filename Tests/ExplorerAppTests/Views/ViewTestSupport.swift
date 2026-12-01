@@ -82,6 +82,10 @@ final class ContentSpy: BrowserContentDelegate {
     /// The drops a view handed over: what was dropped, and the folder it goes into.
     private(set) var drops: [(urls: [URL], folder: URL)] = []
     func content(_ content: any BrowserContentView, drop urls: [URL], into folder: URL, action: DropAction) { drops.append((urls, folder)) }
+
+    /// What a view said was dragged out of it onto the Trash in the Dock, one list per drag.
+    private(set) var trashed: [[URL]] = []
+    func content(_ content: any BrowserContentView, draggedToTrash urls: [URL]) { trashed.append(urls) }
 }
 
 /// An icon provider whose own icons arrive only when the test lets them.

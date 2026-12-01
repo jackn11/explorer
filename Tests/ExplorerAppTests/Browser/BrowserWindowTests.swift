@@ -1904,6 +1904,25 @@ extension UITests {
             #expect(world.trash.names.isEmpty)
         }
 
+        /// Items dragged out of the file view and dropped on the Trash in the Dock go to the Trash as for Move
+        /// to Trash (the Trash leaves them to the app they were dragged from), and Undo brings them back.
+        @Test(arguments: [ViewStyle.list, .column, .icon]) func itemsDraggedOntoTheTrashInTheDockGoToTheTrash(style: ViewStyle) async throws {
+            defer { HiddenWindows.closeAll() }
+            let scratch = try Scratch()
+            let (controller, world, project) = try await openProject(style, scratch)
+            controller.content(controller.content, draggedToTrash: [project.appendingPathComponent("notes.txt")])
+            await controller.fileChange?.value
+            #expect(world.trash.names == ["notes.txt"])
+            #expect(names(in: project) == ["README.md", "Package.swift", "Sources"])
+            #expect(world.windows.asked.isEmpty)
+            #expect(world.operations.undoManager.undoMenuItemTitle == "Undo Move of “notes.txt”")
+            world.operations.undoManager.undo()
+            await world.operations.idle()
+            #expect(names(in: project) == ["README.md", "notes.txt", "Package.swift", "Sources"])
+            #expect(world.trash.names.isEmpty)
+            controller.window?.close()
+        }
+
         /// A project window whose answers about items on their way to the Trash are the test's own.
         private func openProject(_ scratch: Scratch, probe: TrashPlan.Probe,
                                  change: (inout BrowserSettings) -> Void = { _ in }) async throws -> (BrowserWindowController, TestWorld, URL) {

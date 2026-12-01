@@ -354,6 +354,10 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
     public func content(_ content: any BrowserContentView, dragEndedWithDrop dropped: Bool) {
         delegate?.content(self, dragEndedWithDrop: dropped)
     }
+
+    public func content(_ content: any BrowserContentView, draggedToTrash urls: [URL]) {
+        delegate?.content(self, draggedToTrash: urls)
+    }
 }
 
 

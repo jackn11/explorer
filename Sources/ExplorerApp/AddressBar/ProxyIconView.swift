@@ -61,6 +61,6 @@ final class ProxyIconView: DisplayImageView, NSDraggingSource {
     }
 
     func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
-        [.copy, .link, .generic]
+        FileDrags.allowedOutsideTheAppForThePlaceShown
     }
 }

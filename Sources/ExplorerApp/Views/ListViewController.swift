@@ -1334,6 +1334,19 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         (item as? ListNode).map { FileTables.pasteboardWriter(for: $0.item) }
     }
 
+    /// A drag of the list's rows is over, wherever it ended.
+    public func outlineView(_ outlineView: NSOutlineView, draggingSession session: NSDraggingSession, endedAt screenPoint: NSPoint,
+                            operation: NSDragOperation) {
+        dragOutEnded(operation, carrying: session.draggingPasteboard)
+    }
+
+    /// What follows a drag of the list's rows: ended on the Trash in the Dock, the dragged items go to the
+    /// Trash.
+    func dragOutEnded(_ operation: NSDragOperation, carrying pasteboard: NSPasteboard) {
+        let trashed = FileDrags.filesDroppedOnTrash(operation: operation, pasteboard: pasteboard)
+        if !trashed.isEmpty { delegate?.content(self, draggedToTrash: trashed) }
+    }
+
     // MARK: Drops
 
     /// Where a drop goes: on a folder's row, into that folder; anywhere else, into the folder the rows
