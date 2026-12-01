@@ -86,6 +86,9 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         table.rowHeight = 24
         table.usesAlternatingRowBackgroundColors = true
         table.allowsMultipleSelection = true
+        // Matches can be dragged to other apps, as the rows of a file view can. (A table lets nothing leave
+        // the app until it is told to.)
+        table.setDraggingSourceOperationMask([.copy, .link, .generic], forLocal: false)
         table.columnAutoresizingStyle = .uniformColumnAutoresizingStyle
         table.dataSource = self
         table.delegate = self
