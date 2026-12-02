@@ -496,6 +496,14 @@ import UniformTypeIdentifiers
         #expect(next.load() && next.owedCount == 0)
         #expect(next.build(roots: [drawer]).filesFound == 0 && later.handed == 0)
         #expect(names(next.search("a heron")).first == "scan0042.pdf")
+        // A scanned page stands a little behind a picture that shows the same (`pageOffset`): a page of
+        // writing lies closer to any words on its subject than a photograph does to what it shows.
+        try picture(showing: "heron", at: drawer.appendingPathComponent("IMG_7.png"))
+        #expect(index.build(roots: [drawer]).files == 3)
+        let herons = index.search("a heron", holdingBackAlike: nil)
+        #expect(names(herons).prefix(2) == ["IMG_7.png", "scan0042.pdf"])
+        #expect(herons.count >= 2 && abs((herons[0].score - herons[1].score) - SemanticIndex.pageOffset) < 0.001)
+        try FileManager.default.removeItem(at: drawer.appendingPathComponent("IMG_7.png"))
         // Without a picture model the scan is found by its name alone.
         let plain = SemanticIndex(embedding: ThingsNamed(), folder: nil)
         #expect(plain.build(roots: [drawer]).files == 2)

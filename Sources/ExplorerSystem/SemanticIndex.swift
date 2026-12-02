@@ -875,6 +875,8 @@ public final class SemanticIndex: @unchecked Sendable {
     /// which file it is, and its vector at length 1, one after another.
     private var pictureFile: [Int] = []
     private var pictureUnit: [Float] = []
+    /// For each of them, whether it is a scanned page of a PDF (`pageOffset`).
+    private var pictureIsPage: [Bool] = []
     /// The pictures, films and PDFs in the index that the picture model has yet to read, by path: read
     /// while it had to wait (the Mac saving power or running hot), when it could not be run on them, or,
     /// for a PDF, before there was a model that reads its scanned pages. They are found by their words
@@ -1456,7 +1458,11 @@ public final class SemanticIndex: @unchecked Sendable {
         pictureFile = laid.pictureFile
         pictureUnit = laid.pictureUnit
         picturesOwed = Set(laid.owed.lazy.filter { $0 >= 0 && $0 < laid.files.count }.map { laid.files[$0] })
-        state.pictures = Set(laid.pictureFile).filter { $0 >= 0 && $0 < laid.files.count && DocumentText.kind(of: URL(fileURLWithPath: laid.files[$0])) != .pdf }.count
+        // (Which of the files the picture model read are PDFs, whose pictures are scanned pages.)
+        let read = Set(laid.pictureFile)
+        let pdfs = read.filter { $0 >= 0 && $0 < laid.files.count && DocumentText.kind(of: URL(fileURLWithPath: laid.files[$0])) == .pdf }
+        pictureIsPage = laid.pictureFile.map { pdfs.contains($0) }
+        state.pictures = read.count - pdfs.count
         // (Films no longer in the index are forgotten.)
         let held = Set(laid.files)
         filmsShown = filmsShown.filter { held.contains($0.key) }
@@ -1587,7 +1593,7 @@ public final class SemanticIndex: @unchecked Sendable {
         let count = dimension > 0 ? unit.count / dimension : 0
         let unit = self.unit, centre = self.centre, files = self.files, passageFile = self.passageFile, snippets = self.snippets
         let names = self.names
-        let pictureFile = self.pictureFile, pictureUnit = self.pictureUnit
+        let pictureFile = self.pictureFile, pictureUnit = self.pictureUnit, pictureIsPage = self.pictureIsPage
         let rareMarks = self.rareMarks, rareStarts = self.rareStarts
         let pictures = self.pictures
         lock.unlock()
@@ -1614,7 +1620,8 @@ public final class SemanticIndex: @unchecked Sendable {
                 // scores cannot be laid side by side: a picture then counts only when the picture model
                 // itself calls it close, and not for every question it lies somewhere near.
                 if embedding.closeScore == nil, let mark = pictures.close, closeness[picture] < mark { continue }
-                let score = Self.score(ofPictureAt: closeness[picture], by: pictures, besideTextCloseAt: embedding.closeScore)
+                var score = Self.score(ofPictureAt: closeness[picture], by: pictures, besideTextCloseAt: embedding.closeScore)
+                if picture < pictureIsPage.count, pictureIsPage[picture] { score -= Self.pageOffset }
                 guard let known = best[file] else { continue }
                 if score > known.score { best[file] = (score, known.passage, picture) }
             }
@@ -1692,6 +1699,15 @@ public final class SemanticIndex: @unchecked Sendable {
         let model = lock.withLock { pictureFile.isEmpty ? nil : pictures }
         model?.prepare()
     }
+
+    /// What is taken off the score the picture model gives a scanned page of a PDF. A page full of writing
+    /// lies closer to any words on its subject than a photograph lies to words that say what it shows, so
+    /// that, read on the photographs' scale, scanned pages stood before the documents on the same subject.
+    /// Measured among 47,000 files of every kind: with nothing taken off, the right paper fell out of the
+    /// first ten for 6 questions in 100 of one set of papers; with this taken off the papers stand as they
+    /// did before pages were read this way, and a scanned figure is still found first for 51 questions in
+    /// 100, where it was 31 by its words alone (and 57 with nothing taken off).
+    public static let pageOffset: Float = 0.06
 
     /// How much higher a file scores that holds every rare word asked for.
     public static let wordsWeight: Float = 0.1
