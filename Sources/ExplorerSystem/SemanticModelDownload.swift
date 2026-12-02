@@ -77,9 +77,10 @@ public struct SemanticModelDownload: SemanticModelFetching {
     public func install(into models: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
         let files = FileManager.default
         try files.createDirectory(at: models, withIntermediateDirectories: true)
+        Self.removeLeftovers(in: models)
         // Everything happens in a hidden folder beside the models (the same disk, so the last step is a
         // rename); the folder goes whatever happens.
-        let work = models.appendingPathComponent(".incoming-\(UUID().uuidString)", isDirectory: true)
+        let work = models.appendingPathComponent(Self.workPrefix + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: work) }
         let zip = work.appendingPathComponent("model.zip")
@@ -90,10 +91,36 @@ public struct SemanticModelDownload: SemanticModelFetching {
         let model = unpacked.appendingPathComponent(name, isDirectory: true)
         guard isModel(model) else { throw Failure.unpack }
         let destination = models.appendingPathComponent(name, isDirectory: true)
-        // One that came in meanwhile (another copy of Explorer) is kept as it is.
-        if files.fileExists(atPath: destination.path) { return }
+        if files.fileExists(atPath: destination.path) {
+            // One that came in meanwhile (another copy of Explorer) is kept as it is. A folder of that
+            // name that is no model (half of one, left by something else) makes way for the one fetched:
+            // kept, it would be fetched for again and again.
+            if isModel(destination) {
+                progress(1)
+                return
+            }
+            try files.removeItem(at: destination)
+        }
         try files.moveItem(at: model, to: destination)
         progress(1)
+    }
+
+    /// What the hidden folders a fetch works in are named after.
+    static let workPrefix = ".incoming-"
+    /// A work folder older than this was left by a fetch that did not end (the program was ended in the
+    /// middle of it): no fetch takes so long.
+    static let leftoverAge: TimeInterval = 6 * 3600
+
+    /// Takes away the work folders earlier fetches left behind (each can hold the whole zip and what was
+    /// unpacked of it). One that is new enough to belong to a fetch still running (in another copy of the
+    /// program) stays.
+    static func removeLeftovers(in models: URL, olderThan age: TimeInterval = leftoverAge) {
+        let files = FileManager.default
+        for folder in (try? files.contentsOfDirectory(at: models, includingPropertiesForKeys: [.creationDateKey], options: [])) ?? []
+        where folder.lastPathComponent.hasPrefix(workPrefix) {
+            let made = (try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+            if Date().timeIntervalSince(made) > age { try? files.removeItem(at: folder) }
+        }
     }
 
     /// The SHA-256 of a file, in hex, read a megabyte at a time.

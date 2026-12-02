@@ -59,9 +59,12 @@ import UniformTypeIdentifiers
         /// (the connection costs), nil when it goes through.
         private var failure: SemanticModelDownload.Failure = .download("no connection")
         private var sparedFailure: SemanticModelDownload.Failure?
-        init(fails: Bool = false, waits: Bool = false) {
+        /// True for a fetch that says it went through and leaves nothing that can be read as a model.
+        private let putsNothing: Bool
+        init(fails: Bool = false, waits: Bool = false, putsNothing: Bool = false) {
             self.fails = fails
             self.waits = waits
+            self.putsNothing = putsNothing
         }
         func failsFromNowOn(with failure: SemanticModelDownload.Failure) {
             lock.withLock {
@@ -104,6 +107,7 @@ import UniformTypeIdentifiers
                 }
             }
             guard !fails else { throw failure }
+            guard !putsNothing else { return }
             try PictureModelFetchTests.putPictureModel(in: models)
             progress(1)
         }
@@ -156,7 +160,8 @@ import UniformTypeIdentifiers
     /// A service over a folder with one note and (unless `withPictures` is false) two pictures, with the
     /// stand-ins.
     private func search(over folder: URL, fetch: Fetch, room: Room, pictures: Bool? = nil, withPictures: Bool = true,
-                        model: (any PictureEmbedding)? = nil) throws -> LiveSemanticSearch {
+                        model: (any PictureEmbedding)? = nil,
+                        connectionChanges: (@Sendable (@escaping @Sendable () -> Void) -> (@Sendable () -> Void))? = nil) throws -> LiveSemanticSearch {
         let docs = folder.appendingPathComponent("docs", isDirectory: true)
         try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
         try "a note about the heron".write(to: docs.appendingPathComponent("heron.txt"), atomically: true, encoding: .utf8)
@@ -170,7 +175,7 @@ import UniformTypeIdentifiers
             folders: [docs], store: folder.appendingPathComponent("store", isDirectory: true), models: models, download: nil,
             modelIn: { _ in Named() }, fallback: { Named() }, transcriber: nil,
             picturesIn: { PictureModelFetchTests.hasPictureModel($0) ? (model ?? Shows()) : nil },
-            pictures: pictures, pictureDownload: fetch, freeRoom: { _ in room.free })
+            pictures: pictures, pictureDownload: fetch, freeRoom: { _ in room.free }, connectionChanges: connectionChanges)
     }
 
     /// Builds, then asks for the status until it says what is wanted (at most 15 seconds).
@@ -317,6 +322,99 @@ import UniformTypeIdentifiers
         #expect(done.pictures == 2 && !done.pictureModelWaits && !done.pictureModelDownloadFailed && fetch.fetches == 1)
     }
 
+    /// The same without anyone looking at the folders meanwhile: the fetch is asked for again by itself
+    /// once its wait is over.
+    @Test func aWaitingFetchIsAskedForAgainByItself() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch()
+        fetch.theConnectionCosts(true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
+        service.pictureRetryOnCostly = 0.2
+        _ = try await status(of: service) { $0.pictureModelWaits && $0.files == 3 && !$0.isBuilding }
+        fetch.theConnectionCosts(false)
+        // (Only asked what it holds from here on: nothing brings the index up to date but the service itself.)
+        var seen = await service.status()
+        for _ in 0..<150 where seen.pictures != 2 || seen.isBuilding {
+            try await Task.sleep(for: .milliseconds(100))
+            seen = await service.status()
+        }
+        #expect(seen.pictures == 2 && !seen.pictureModelWaits && fetch.fetches == 1)
+    }
+
+    /// Where the system tells when the connection changed, the waiting fetch is asked for again then, and
+    /// not on a clock.
+    @Test func aWaitingFetchIsAskedForAgainWhenTheConnectionChanges() async throws {
+        final class Connection: @unchecked Sendable {
+            private let lock = NSLock()
+            private var told: [@Sendable () -> Void] = []
+            private var ended = 0
+            var watchers: Int { lock.withLock { told.count } }
+            var endings: Int { lock.withLock { ended } }
+            func watch(_ changed: @escaping @Sendable () -> Void) -> (@Sendable () -> Void) {
+                lock.withLock { told.append(changed) }
+                return { [self] in lock.withLock { ended += 1 } }
+            }
+            func change() { lock.withLock { told }.forEach { $0() } }
+        }
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch()
+        fetch.theConnectionCosts(true)
+        let connection = Connection()
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty), connectionChanges: { connection.watch($0) })
+        _ = try await status(of: service) { $0.pictureModelWaits && $0.files == 3 && !$0.isBuilding && connection.watchers == 1 }
+        #expect(connection.watchers == 1)
+        // The connection changes and still costs: refused again, still waiting, still one watcher.
+        let before = fetch.sparingFetches
+        connection.change()
+        for _ in 0..<100 where fetch.sparingFetches == before { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(fetch.sparingFetches == before + 1 && fetch.fetches == 0)
+        // It changes to one that does not: fetched, and the watching ends.
+        fetch.theConnectionCosts(false)
+        connection.change()
+        var seen = await service.status()
+        for _ in 0..<150 where seen.pictures != 2 || seen.isBuilding {
+            try await Task.sleep(for: .milliseconds(100))
+            seen = await service.status()
+        }
+        #expect(seen.pictures == 2 && !seen.pictureModelWaits && fetch.fetches == 1 && connection.watchers == 1)
+        for _ in 0..<100 where connection.endings == 0 { try await Task.sleep(for: .milliseconds(20)) }
+        #expect(connection.endings == 1)
+    }
+
+    /// Ticked on an earlier day, with the model not here (the fetch was cut off): when the program starts
+    /// on a connection that costs, it is not fetched over it. Only the tick itself goes over any connection.
+    @Test func chosenOnAnEarlierDayTheModelIsNotFetchedOverAConnectionThatCosts() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch()
+        fetch.theConnectionCosts(true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.little), pictures: true)
+        let waiting = try await status(of: service) { $0.pictureModelWaits && $0.files == 3 && !$0.isBuilding }
+        #expect(waiting.pictureModelWaits && fetch.fetches == 0 && fetch.sparingFetches >= 1 && service.readsPictures)
+        // Ticked again now: over it all the same.
+        service.setPictures(true)
+        let done = try await status(of: service) { $0.pictures == 2 && !$0.isBuilding }
+        #expect(done.pictures == 2 && fetch.fetches == 1)
+    }
+
+    /// A fetch that says it went through and leaves nothing that can be read as a model counts as failed,
+    /// and is not asked for again at every look.
+    @Test func aFetchThatLeavesNoModelIsNotAskedForAgainAndAgain() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch(putsNothing: true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
+        service.pictureRetryAfterFailure = 0.1
+        let failed = try await status(of: service) { $0.pictureModelDownloadFailed && $0.files == 3 && !$0.isBuilding }
+        #expect(failed.pictureModelDownloadFailed && failed.pictures == 0)
+        try await Task.sleep(for: .milliseconds(400))
+        _ = await service.build(fresh: false) { _ in }
+        _ = await service.build(fresh: false) { _ in }
+        #expect(fetch.fetches == 1)
+    }
+
     /// Ticked by hand on such a connection, it is fetched over it all the same.
     @Test func askedForByHandTheModelIsFetchedOverAConnectionThatCosts() async throws {
         let folder = try scratch()
@@ -436,6 +534,42 @@ import UniformTypeIdentifiers
         service.prepareToSearch()
         for _ in 0..<100 where model.readied == 0 { try await Task.sleep(for: .milliseconds(20)) }
         #expect(model.readied == 1)
+    }
+
+    /// When the Mac stops saving power (or cools down), the pictures that waited for the picture model are
+    /// read by it a moment later, without anything in the folders having changed.
+    @Test func whenTheMacStopsSavingPowerThePicturesOwedAReadingGetIt() async throws {
+        final class Allowed: @unchecked Sendable {
+            private let lock = NSLock()
+            private var on = false
+            var isOn: Bool {
+                get { lock.withLock { on } }
+                set { lock.withLock { on = newValue } }
+            }
+        }
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let docs = folder.appendingPathComponent("docs", isDirectory: true)
+        try FileManager.default.createDirectory(at: docs, withIntermediateDirectories: true)
+        try picture(at: docs.appendingPathComponent("IMG_1.png"))
+        try picture(at: docs.appendingPathComponent("IMG_2.png"))
+        let allowed = Allowed()
+        let index = SemanticIndex(embedding: Named(), folder: nil, pictures: Shows())
+        index.mayReadPictures = { allowed.isOn }
+        let service = LiveSemanticSearch(folders: [docs], index: index)
+        service.lookAfterPowerChange = 0.1
+        let first = await service.build(fresh: false) { _ in }
+        #expect(first.files == 2 && first.pictures == 0 && index.owedCount == 2)
+        service.startWatching(firstLookAfter: 3600)
+        defer { service.stopWatching() }
+        allowed.isOn = true
+        NotificationCenter.default.post(name: .NSProcessInfoPowerStateDidChange, object: nil)
+        var seen = await service.status()
+        for _ in 0..<100 where seen.pictures != 2 || seen.isBuilding {
+            try await Task.sleep(for: .milliseconds(50))
+            seen = await service.status()
+        }
+        #expect(seen.pictures == 2 && index.owedCount == 0)
     }
 
     @Test func theFetchNobodyAskedForIsTheSameFileKeptOffConnectionsThatCost() throws {

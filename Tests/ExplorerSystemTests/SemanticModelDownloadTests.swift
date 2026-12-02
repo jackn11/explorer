@@ -71,6 +71,51 @@ import Testing
         #expect(contents(of: models).isEmpty)
     }
 
+    /// A folder of the model's name that is no model (half of one, left by something else) makes way for
+    /// the one fetched; kept, it would be fetched for again and again. One that is a model stays as it is.
+    @Test func aFolderOfTheModelsNameThatIsNoModelMakesWayForTheOneFetched() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let zip = try zip(named: "model-x", in: folder)
+        let sum = try SemanticModelDownload.sha256(of: zip)
+        let models = folder.appendingPathComponent("models", isDirectory: true)
+        let place = models.appendingPathComponent("model-x", isDirectory: true)
+        try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+        try "half of something".write(to: place.appendingPathComponent("other.txt"), atomically: true, encoding: .utf8)
+        try await download(zip, sha256: sum).install(into: models) { _ in }
+        #expect(FileManager.default.fileExists(atPath: place.appendingPathComponent("info.json").path))
+        #expect(!FileManager.default.fileExists(atPath: place.appendingPathComponent("other.txt").path))
+        // Now a model is there: another fetch leaves it as it is.
+        try "kept".write(to: place.appendingPathComponent("mark.txt"), atomically: true, encoding: .utf8)
+        let heard = Heard()
+        try await download(zip, sha256: sum).install(into: models) { heard.add($0) }
+        #expect(FileManager.default.fileExists(atPath: place.appendingPathComponent("mark.txt").path) && heard.all.last == 1)
+        #expect(contents(of: models) == ["model-x"])
+    }
+
+    /// The hidden folder a fetch works in holds the whole zip and what is unpacked of it; when the
+    /// program is ended in the middle, it stays. The next fetch (and the next start) takes away the ones
+    /// that are too old to belong to a fetch still running.
+    @Test func workFoldersLeftByFetchesThatDidNotEndAreTakenAway() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let models = folder.appendingPathComponent("models", isDirectory: true)
+        let old = models.appendingPathComponent(SemanticModelDownload.workPrefix + "old", isDirectory: true)
+        let new = models.appendingPathComponent(SemanticModelDownload.workPrefix + "new", isDirectory: true)
+        for place in [old, new, models.appendingPathComponent("model-y", isDirectory: true)] {
+            try FileManager.default.createDirectory(at: place, withIntermediateDirectories: true)
+            try "something".write(to: place.appendingPathComponent("model.zip"), atomically: true, encoding: .utf8)
+        }
+        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -7 * 3600)], ofItemAtPath: old.path)
+        SemanticModelDownload.removeLeftovers(in: models)
+        #expect(contents(of: models) == [SemanticModelDownload.workPrefix + "new", "model-y"])
+        // A fetch does the same before it starts.
+        try FileManager.default.setAttributes([.creationDate: Date(timeIntervalSinceNow: -7 * 3600)], ofItemAtPath: new.path)
+        let zip = try zip(named: "model-x", in: folder)
+        try await download(zip, sha256: try SemanticModelDownload.sha256(of: zip)).install(into: models) { _ in }
+        #expect(contents(of: models) == ["model-x", "model-y"])
+    }
+
     /// The published model itself, fetched over the network into a scratch folder, checked, unpacked and
     /// loaded by Core ML. Runs only when EXPLORER_TEST_MODEL_DOWNLOAD is set: it fetches about 200 MB.
     @Test(.enabled(if: ProcessInfo.processInfo.environment["EXPLORER_TEST_MODEL_DOWNLOAD"] != nil))

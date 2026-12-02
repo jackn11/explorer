@@ -62,6 +62,8 @@ pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding` wi
 `PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads a picture's score on
 the passages' scale. The service fetches that model (`SemanticModelDownload.pictures`) when it was asked for in
 Settings (`SemanticSearchPictures`), or by itself when the disk has room to spare, and hands it to the index
-while it runs (`SemanticIndex.use(pictures:)`). Numbers, codes and words the text model cuts into pieces are
+while it runs (`SemanticIndex.use(pictures:)`). A picture the model cannot read at the moment (the Mac is
+saving power or running hot, or the model could not be run) is in the index by its words and is owed the
+reading (`picturesOwed`), which a later look gives it. Numbers, codes and words the text model cuts into pieces are
 kept per file as they are written (`RareWords`), so that a file that holds the exact ones asked for stands
 higher.

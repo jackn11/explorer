@@ -22,6 +22,10 @@ public protocol PictureEmbedding: Sendable {
     func vector(forPictureAt url: URL) -> [Float]?
     /// The same for a picture that is in memory already (a frame of a film).
     func vector(forPicture image: CGImage) -> [Float]?
+    /// The same, telling a picture there is nothing to read of from one the model could not be run on
+    /// this time (which is then tried again later).
+    func reading(ofPictureAt url: URL) -> PictureReading
+    func reading(ofPicture image: CGImage) -> PictureReading
     /// The words asked for, as a point among the pictures. Nil when the text gives nothing.
     func vector(forWords text: String) -> [Float]?
     /// Gets ready to be asked for words, so that the first search does not wait for the model to load.
@@ -30,6 +34,19 @@ public protocol PictureEmbedding: Sendable {
 
 public extension PictureEmbedding {
     func prepare() {}
+    func reading(ofPictureAt url: URL) -> PictureReading { vector(forPictureAt: url).map { .shown($0) } ?? .nothing }
+    func reading(ofPicture image: CGImage) -> PictureReading { vector(forPicture: image).map { .shown($0) } ?? .nothing }
+}
+
+/// What reading a picture with the picture model gave.
+public enum PictureReading: Sendable, Equatable {
+    /// The picture as a point among the pictures.
+    case shown([Float])
+    /// The picture cannot be read, or is too small to show anything: there is nothing to try again.
+    case nothing
+    /// The model could not be run on it this time (a part of it did not load, the system refused): the
+    /// picture is owed a reading.
+    case failed
 }
 
 /// The size a picture is brought to before the model sees it.
@@ -444,15 +461,25 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
     }
 
     public func vector(forPictureAt url: URL) -> [Float]? {
-        guard let picture = Self.points(of: url, budget: info.budget) else { return nil }
-        return vector(forPoints: picture.rgb, width: picture.width, height: picture.height, pieces: info.budget)
+        if case .shown(let vector) = reading(ofPictureAt: url) { return vector }
+        return nil
     }
 
     public func vector(forPicture image: CGImage) -> [Float]? {
+        if case .shown(let vector) = reading(ofPicture: image) { return vector }
+        return nil
+    }
+
+    public func reading(ofPictureAt url: URL) -> PictureReading {
+        guard let picture = Self.points(of: url, budget: info.budget) else { return .nothing }
+        return vector(forPoints: picture.rgb, width: picture.width, height: picture.height, pieces: info.budget).map { .shown($0) } ?? .failed
+    }
+
+    public func reading(ofPicture image: CGImage) -> PictureReading {
         let pieces = info.frameBudget.flatMap { info.budgets[String($0)] != nil ? $0 : nil } ?? info.budget
         guard let target = PictureSizing.target(height: image.height, width: image.width, budget: pieces),
-              let picture = Self.points(of: image, width: target.width, height: target.height) else { return nil }
-        return vector(forPoints: picture.rgb, width: picture.width, height: picture.height, pieces: pieces)
+              let picture = Self.points(of: image, width: target.width, height: target.height) else { return .nothing }
+        return vector(forPoints: picture.rgb, width: picture.width, height: picture.height, pieces: pieces).map { .shown($0) } ?? .failed
     }
 
     /// The vector of a picture given as its points (red, green, blue; rows from the top), its sides whole

@@ -39,12 +39,30 @@ import UniformTypeIdentifiers
         let scale: Float
         private let lock = NSLock()
         private var asked: [String] = []
+        private var broken = false
         var read: [String] { lock.withLock { asked } }
+        /// While true the model cannot be run: every picture it is asked for comes back as failed.
+        var fails: Bool {
+            get { lock.withLock { broken } }
+            set { lock.withLock { broken = newValue } }
+        }
 
         init(name: String = "things-shown", close: Float? = nil, scale: Float = 1) {
             self.name = name
             self.close = close
             self.scale = scale
+        }
+
+        func reading(ofPictureAt url: URL) -> PictureReading {
+            if fails {
+                lock.withLock { asked.append(url.lastPathComponent) }
+                return .failed
+            }
+            return vector(forPictureAt: url).map { .shown($0) } ?? .nothing
+        }
+
+        func reading(ofPicture image: CGImage) -> PictureReading {
+            fails ? .failed : vector(forPicture: image).map { .shown($0) } ?? .nothing
         }
 
         func vector(forPictureAt url: URL) -> [Float]? {
@@ -317,17 +335,20 @@ import UniformTypeIdentifiers
         #expect(herons.last?.url.lastPathComponent == "MVI_1.mov" && (herons.last?.score ?? 1) < 0.01)
     }
 
-    /// While the picture model may not be run (the Mac saves power, or runs hot), new and changed pictures
-    /// wait: what is in the index stays as it was, and they are read at the next look once it may.
-    @Test func picturesWaitWhileThePictureModelMayNotBeRun() throws {
-        final class Switch: @unchecked Sendable {
-            private let lock = NSLock()
-            private var on = false
-            var isOn: Bool {
-                get { lock.withLock { on } }
-                set { lock.withLock { on = newValue } }
-            }
+    /// A switch a test turns, read from any thread.
+    private final class Switch: @unchecked Sendable {
+        private let lock = NSLock()
+        private var on = false
+        var isOn: Bool {
+            get { lock.withLock { on } }
+            set { lock.withLock { on = newValue } }
         }
+    }
+
+    /// While the picture model may not be run (the Mac saves power, or runs hot), pictures are in the index
+    /// all the same, found by their names and words, and are owed their reading by the model: the first
+    /// look that may run it gives it to them, and no look before that reads them again.
+    @Test func picturesAreFoundByTheirWordsWhileThePictureModelMayNotBeRun() throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let shelf = try shelf(in: folder)
@@ -335,24 +356,76 @@ import UniformTypeIdentifiers
         let allowed = Switch()
         let index = SemanticIndex(embedding: ThingsNamed(), folder: nil, pictures: shown)
         index.mayReadPictures = { allowed.isOn }
-        // Not allowed: the note is read, the pictures are left for later.
+        // Not allowed: everything is in the index, the pictures without what they show.
         let first = index.build(roots: [shelf])
-        #expect(first.files == 1 && first.pictures == 0 && shown.read.isEmpty)
-        #expect(names(index.search("the kettle")) == ["morning.txt"])
-        // Allowed: the pictures come in.
+        #expect(first.files == 4 && first.pictures == 0 && shown.read.isEmpty && index.owedCount == 3)
+        #expect(names(index.search("the kettle")).first == "morning.txt")
+        // Another look while it still may not: nothing is read again.
+        let again = index.build(roots: [shelf])
+        #expect(again.filesFound == 0 && again.files == 4 && index.owedCount == 3 && shown.read.isEmpty)
+        // Allowed: the pictures are read by the model.
         allowed.isOn = true
         let second = index.build(roots: [shelf])
-        #expect(second.files == 4 && second.pictures == 3 && shown.read.count == 3)
-        // Not allowed again, and one picture changes: it stays in the index as it was until it may be read.
+        #expect(second.files == 4 && second.pictures == 3 && shown.read.count == 3 && index.owedCount == 0)
+        #expect(names(index.search("a heron")).first == "IMG_1.png")
+        // Not allowed again, and one picture changes: it is read by its words now and owed the rest.
         allowed.isOn = false
         try picture(showing: "tulips", at: shelf.appendingPathComponent("IMG_1.png"), side: 24)
         let third = index.build(roots: [shelf])
-        #expect(third.files == 4 && third.pictures == 3 && shown.read.count == 3)
-        #expect(names(index.search("a heron")).first == "IMG_1.png")
+        #expect(third.files == 4 && third.pictures == 2 && shown.read.count == 3 && index.owedCount == 1)
         allowed.isOn = true
-        index.build(roots: [shelf])
-        #expect(shown.read.count == 4)
+        let fourth = index.build(roots: [shelf])
+        #expect(fourth.pictures == 3 && shown.read.count == 4 && index.owedCount == 0)
         #expect(Set(names(index.search("red tulips", holdingBackAlike: nil)).prefix(2)) == ["IMG_1.png", "IMG_3.png"])
+    }
+
+    /// A picture the model could not be run on is not taken for read: it is found by its words, owed the
+    /// reading, left alone for as long as the program runs (a model that does not run is not asked again at
+    /// every look), and read when the program has started anew.
+    @Test func aPictureTheModelFailedOnIsOwedItsReadingAndGetsItAfterARestart() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shelf = try shelf(in: folder)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        let shown = ThingsShown()
+        shown.fails = true
+        let index = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: shown)
+        let first = index.build(roots: [shelf])
+        #expect(first.files == 4 && first.pictures == 0 && index.owedCount == 3 && shown.read.count == 3)
+        // The model runs again, but the same program does not ask it for those pictures again.
+        shown.fails = false
+        let again = index.build(roots: [shelf])
+        #expect(again.filesFound == 0 && again.pictures == 0 && shown.read.count == 3)
+        // A picture that is new is read.
+        try picture(showing: "heron", at: shelf.appendingPathComponent("IMG_4.png"))
+        let third = index.build(roots: [shelf])
+        #expect(third.files == 5 && third.pictures == 1 && index.owedCount == 3)
+        // Started anew (the index taken up from the disk): what is owed is read.
+        let later = ThingsShown()
+        let next = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: later)
+        #expect(next.load() && next.status.pictures == 1 && next.owedCount == 3)
+        let done = next.build(roots: [shelf])
+        #expect(done.files == 5 && done.pictures == 4 && next.owedCount == 0 && Set(later.read) == ["IMG_1.png", "IMG_2.png", "IMG_3.png"])
+        #expect(Set(names(next.search("a heron", holdingBackAlike: nil)).prefix(2)) == ["IMG_1.png", "IMG_4.png"])
+    }
+
+    /// An index kept with the pictures read by a model, taken up when none is in use (it was switched off
+    /// and the program ended before the pictures were read again): the pictures are read again, with the
+    /// few words for what they show that the model's reading had stood in for.
+    @Test func picturesReadByAModelAreReadAgainWhenTheIndexIsTakenUpWithoutOne() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shelf = try shelf(in: folder)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        let with = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: ThingsShown())
+        #expect(with.build(roots: [shelf]).pictures == 3)
+        let without = SemanticIndex(embedding: ThingsNamed(), folder: store)
+        #expect(without.load() && without.status.files == 4 && without.status.pictures == 0)
+        // The three pictures are read again, the note is not.
+        let seen = Asked()
+        let done = without.build(roots: [shelf]) { status in if status.filesFound == 3 { seen.note() } }
+        #expect(done.files == 4 && seen.count > 0)
+        #expect(without.build(roots: [shelf]).filesFound == 0)
     }
 
     @Test func aFilmsPicturesAreSpreadOverItsLength() {

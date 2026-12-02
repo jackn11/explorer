@@ -154,11 +154,12 @@ import Testing
         var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? [String: Any])
         saved["version"] = 5
         saved["wordStarts"] = nil
+        // (Its vectors in 32 bits a number, in a file of the one name they had then.)
+        let set = try #require(saved["set"] as? String)
+        saved["set"] = nil
         try JSONSerialization.data(withJSONObject: saved).write(to: kept)
-        // (Its vectors in 32 bits a number, as they were kept then.)
-        let vectors = store.appendingPathComponent("vectors.bin")
-        let wide = HalfFloats.floats(try Data(contentsOf: vectors))
-        try wide.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: vectors)
+        let wide = HalfFloats.floats(try Data(contentsOf: store.appendingPathComponent("vectors-\(set).bin")))
+        try wide.withUnsafeBufferPointer { Data(buffer: $0) }.write(to: store.appendingPathComponent("vectors.bin"))
         let later = SemanticIndex(embedding: WordCounts(), folder: store, transcripts: transcripts)
         #expect(later.load())
         #expect(later.status.files == 2)

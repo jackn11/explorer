@@ -114,7 +114,8 @@ import Testing
         #expect(names(again.search("INV-2041")).first == "b second.txt")
         #expect(names(again.search("qt-77")).first == "c third.txt")
         // An index whose words are gone from the disk is taken up as it is and read again.
-        try FileManager.default.removeItem(at: store.appendingPathComponent("words.bin"))
+        let words = try #require(try FileManager.default.contentsOfDirectory(atPath: store.path).first { $0.hasPrefix("words") })
+        try FileManager.default.removeItem(at: store.appendingPathComponent(words))
         let without = SemanticIndex(embedding: OneMeaning(), folder: store)
         #expect(without.load() && without.status.files == 3)
         #expect(names(without.search("INV-2041", holdingBackAlike: nil)).first == "a first.txt")

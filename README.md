@@ -95,9 +95,10 @@ Pictures and videos are found by what they show, with a second model: the text a
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (Apache License 2.0), in
 [FluidInference's conversion](https://huggingface.co/FluidInference/embeddinggemma-2-coreml) for Core ML. It is
 a 660 MB download and takes about 870 MB on the disk, so Explorer fetches it by itself only when the disk has
-more than 10 GB free. **Semantic Search finds pictures and videos by what they show** in Explorer > Settings…
-turns it on or off; turned off, the model is taken off the disk again and pictures are found by the words in
-them.
+more than 10 GB free, and not over a phone's hotspot or in Low Data Mode: there it waits for another
+connection. **Semantic Search finds pictures and videos by what they show** in Explorer > Settings… turns it
+on or off: ticked, the model is fetched at once over whatever connection there is; unticked, it is taken off
+the disk again and pictures are found by the words in them.
 
 The models, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
 
