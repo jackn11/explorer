@@ -423,14 +423,20 @@ public enum DocumentText {
             var text = ""
             var scanned = 0
             for index in 0..<min(document.pageCount, mostPages) {
-                guard let page = document.page(at: index) else { continue }
-                var words = page.string ?? ""
-                // A page without words that can be taken out is a scan: read as a picture.
-                if words.filter({ !$0.isWhitespace }).count < 20, scanned < mostScannedPages, let picture = ImageText.picture(of: page) {
-                    scanned += 1
-                    let seen = ImageText.text(in: picture, describing: false)
-                    if seen.count > words.count { words = seen }
+                // (A page at a time in a pool of its own: the picture a scanned page is drawn as goes before
+                // the next one is drawn.)
+                let words: String? = autoreleasepool {
+                    guard let page = document.page(at: index) else { return nil }
+                    var words = page.string ?? ""
+                    // A page without words that can be taken out is a scan: read as a picture.
+                    if words.filter({ !$0.isWhitespace }).count < 20, scanned < mostScannedPages, let picture = ImageText.picture(of: page) {
+                        scanned += 1
+                        let seen = ImageText.text(in: picture, describing: false)
+                        if seen.count > words.count { words = seen }
+                    }
+                    return words
                 }
+                guard let words else { continue }
                 text += words + "\n"
                 if text.utf8.count > mostCharacters { break }
             }
@@ -1034,95 +1040,102 @@ public final class SemanticIndex: @unchecked Sendable {
         nonisolated(unsafe) var makingSearchable = false
         DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : max(1, workers)) { _ in
             while true {
-                progress.lock()
-                let index = next
-                next += 1
-                progress.unlock()
-                guard index < documents.count, now() - started < budget else { return }
-                let (url, stamp) = documents[index]
-                var passages: [(snippet: String, vector: [Float])] = []
-                let header = Self.header(for: url, under: roots, namingKind: passaging.namesKind)
-                // A film or a recording not yet transcribed is found by its name and place until it is, and
-                // is kept under a stamp no file has, so that the build after the transcript reads it again.
-                var waiting = false
-                let text: String
-                if DocumentText.kind(of: url) == .media, let transcripts, !DocumentText.isElsewhere(url) {
-                    let said = transcripts.text(for: url, stamp: stamp)
-                    waiting = said == nil
-                    text = said ?? ""
-                } else {
-                    text = DocumentText.text(of: url, namingWhatPicturesShow: passaging.picturesNamed ?? (pictures == nil)) ?? ""
-                }
-                let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
-                let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
-                let most = DocumentText.kind(of: url).map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
-                let spoken = DocumentText.kind(of: url) == .media
-                var cutShort = false
-                for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
-                                                    overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
-                                                    cost: embedding.cost) {
-                    guard now() - started < budget else {
-                        cutShort = true
-                        break
-                    }
-                    let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
-                    if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
-                        passages.append((String(passage.prefix(220)), vector))
-                    }
-                }
-                // A file that gives no text (a scan, a page built by a script) is still found by its name
-                // and its place.
-                if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
-                    passages.append((passages.first?.snippet ?? "", vector))
-                }
-                // A picture is read by what it shows as well, and a film by a few pictures out of it: by the
-                // picture model, when there is one.
-                var shown: [[Float]] = []
-                let kind = DocumentText.kind(of: url)
-                let isFilm = filmsToShow.contains(url.path)
-                if let pictures, !passages.isEmpty, kind == .picture || isFilm, !DocumentText.isElsewhere(url) {
-                    if now() - started >= budget {
-                        cutShort = true
-                    } else if isFilm {
-                        shown = self.shown(ofFilm: url, stamp: stamp, by: pictures)
-                    } else if let vector = pictures.vector(forPictureAt: url) {
-                        shown = [Self.unitVector(vector, centre: [])]
-                    }
-                } else if pictures != nil, Self.isFilm(url) {
-                    // A film no longer among the most recent keeps the pictures it was read by.
-                    shown = earlier[url.path]?.pictures ?? []
-                }
-                progress.lock()
-                // A file the time ran out on is found by what was read of it, and is read again by the next
-                // build: it is kept under a stamp no file has, so that it never counts as unchanged.
-                if !passages.isEmpty {
-                    read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages, pictures: shown,
-                                     words: RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
-                                                            cost: embedding.cost)))
-                }
-                let report = Date().timeIntervalSince(lastReport) > 0.25
-                if report { lastReport = Date() }
-                // Time to make what is read so far searchable (one worker does it; the others read on).
-                var snapshot: [Read]?
-                if !makingSearchable, now() >= nextSearchable, index + 1 < documents.count {
-                    makingSearchable = true
-                    snapshot = read
-                }
-                progress.unlock()
-                if let snapshot {
-                    self.makeSearchable(snapshot, keepingEarlier: earlier)
+                // Each document in a pool of its own: what AppKit, PDFKit, Vision and Core ML hand out while one is
+                // read (a scanned page drawn as a picture alone is some fifteen megabytes) is given back when it
+                // is done, and not when the whole build is.
+                let goesOn: Bool = autoreleasepool {
                     progress.lock()
-                    makingSearchable = false
-                    searchableEvery = min(max(searchableEvery * 2, 1), 60)
-                    nextSearchable = now() + searchableEvery
+                    let index = next
+                    next += 1
                     progress.unlock()
+                    guard index < documents.count, now() - started < budget else { return false }
+                    let (url, stamp) = documents[index]
+                    var passages: [(snippet: String, vector: [Float])] = []
+                    let header = Self.header(for: url, under: roots, namingKind: passaging.namesKind)
+                    // A film or a recording not yet transcribed is found by its name and place until it is, and
+                    // is kept under a stamp no file has, so that the build after the transcript reads it again.
+                    var waiting = false
+                    let text: String
+                    if DocumentText.kind(of: url) == .media, let transcripts, !DocumentText.isElsewhere(url) {
+                        let said = transcripts.text(for: url, stamp: stamp)
+                        waiting = said == nil
+                        text = said ?? ""
+                    } else {
+                        text = DocumentText.text(of: url, namingWhatPicturesShow: passaging.picturesNamed ?? (pictures == nil)) ?? ""
+                    }
+                    let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
+                    let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
+                    let most = DocumentText.kind(of: url).map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
+                    let spoken = DocumentText.kind(of: url) == .media
+                    var cutShort = false
+                    for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
+                                                        overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
+                                                        cost: embedding.cost) {
+                        guard now() - started < budget else {
+                            cutShort = true
+                            break
+                        }
+                        let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
+                        if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
+                            passages.append((String(passage.prefix(220)), vector))
+                        }
+                    }
+                    // A file that gives no text (a scan, a page built by a script) is still found by its name
+                    // and its place.
+                    if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
+                        passages.append((passages.first?.snippet ?? "", vector))
+                    }
+                    // A picture is read by what it shows as well, and a film by a few pictures out of it: by the
+                    // picture model, when there is one.
+                    var shown: [[Float]] = []
+                    let kind = DocumentText.kind(of: url)
+                    let isFilm = filmsToShow.contains(url.path)
+                    if let pictures, !passages.isEmpty, kind == .picture || isFilm, !DocumentText.isElsewhere(url) {
+                        if now() - started >= budget {
+                            cutShort = true
+                        } else if isFilm {
+                            shown = self.shown(ofFilm: url, stamp: stamp, by: pictures)
+                        } else if let vector = pictures.vector(forPictureAt: url) {
+                            shown = [Self.unitVector(vector, centre: [])]
+                        }
+                    } else if pictures != nil, Self.isFilm(url) {
+                        // A film no longer among the most recent keeps the pictures it was read by.
+                        shown = earlier[url.path]?.pictures ?? []
+                    }
+                    progress.lock()
+                    // A file the time ran out on is found by what was read of it, and is read again by the next
+                    // build: it is kept under a stamp no file has, so that it never counts as unchanged.
+                    if !passages.isEmpty {
+                        read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages, pictures: shown,
+                                         words: RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
+                                                                cost: embedding.cost)))
+                    }
+                    let report = Date().timeIntervalSince(lastReport) > 0.25
+                    if report { lastReport = Date() }
+                    // Time to make what is read so far searchable (one worker does it; the others read on).
+                    var snapshot: [Read]?
+                    if !makingSearchable, now() >= nextSearchable, index + 1 < documents.count {
+                        makingSearchable = true
+                        snapshot = read
+                    }
+                    progress.unlock()
+                    if let snapshot {
+                        self.makeSearchable(snapshot, keepingEarlier: earlier)
+                        progress.lock()
+                        makingSearchable = false
+                        searchableEvery = min(max(searchableEvery * 2, 1), 60)
+                        nextSearchable = now() + searchableEvery
+                        progress.unlock()
+                    }
+                    self.lock.lock()
+                    self.state.filesRead += 1
+                    if !keeping { self.state.seconds = now() - started }
+                    let now = self.state
+                    self.lock.unlock()
+                    if report { onProgress?(now) }
+                    return true
                 }
-                self.lock.lock()
-                self.state.filesRead += 1
-                if !keeping { self.state.seconds = now() - started }
-                let now = self.state
-                self.lock.unlock()
-                if report { onProgress?(now) }
+                if !goesOn { return }
             }
         }
 
