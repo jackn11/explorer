@@ -163,7 +163,7 @@ import Testing
     /// A stand-in for the server, in the place of the network: it answers each request for a test's own
     /// address out of what the test set up (the file, where each connection is cut, whether it sends parts)
     /// and notes which part each request asked for.
-    private final class Server: URLProtocol, @unchecked Sendable {
+    private final class Server: URLProtocol {
         struct Plan {
             var file: Data
             /// For each request in turn: after how many bytes the connection is cut (nil: not at all).
@@ -226,9 +226,11 @@ import Testing
                                 cacheStoragePolicy: .notAllowed)
             if number < plan.cuts.count, let cut = plan.cuts[number] {
                 if cut > 0 { client?.urlProtocol(self, didLoad: Data(rest.prefix(cut))) }
-                // (A moment later, as a connection fails: what has come has been handed on by then.)
-                DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) { [self] in
-                    client?.urlProtocol(self, didFailWithError: URLError(.networkConnectionLost))
+                // (A moment later, as a connection fails: what has come has been handed on by then. The
+                // system hands a loading over to one thread at a time, so it is safe to take along.)
+                nonisolated(unsafe) let loading = self
+                DispatchQueue.global().asyncAfter(deadline: .now() + 0.2) {
+                    loading.client?.urlProtocol(loading, didFailWithError: URLError(.networkConnectionLost))
                 }
             } else {
                 client?.urlProtocol(self, didLoad: rest)
