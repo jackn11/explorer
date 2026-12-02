@@ -99,7 +99,9 @@ a 660 MB download and takes about 870 MB on the disk, so Explorer fetches it by 
 more than 10 GB free, and not over a phone's hotspot or in Low Data Mode: there it waits for another
 connection. A download the connection cuts off goes on where it stopped. **Find pictures and videos by
 what's in them** in Explorer > Settings… turns it on or off: on, the model is fetched at once over whatever
-connection there is; off, it is taken off the disk again and pictures are found by the words in them.
+connection there is; off, it is taken off the disk again and pictures are found by the words in them. While
+the model is on its way, Settings shows how far the download is, and **Download Now** when it is waiting for
+another connection.
 
 The models, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
 
@@ -165,8 +167,8 @@ Its log holds counts and fixed words, never a file's name or a path.
 
 ### How it is built
 
-Explorer is a native AppKit app written in Swift, with no private API. Its one library from outside Apple
-is [Sparkle](https://sparkle-project.org), which installs updates.
+Explorer is a native AppKit app written in Swift (its Settings window alone is SwiftUI), with no private
+API. Its one library from outside Apple is [Sparkle](https://sparkle-project.org), which installs updates.
 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) explains how the code is laid out and the rules it keeps.
 
 ### Building from source
