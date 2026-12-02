@@ -7,8 +7,8 @@ import Testing
 extension UITests {
     /// Explorer > Settings… and Edit > Show Clipboard: two small windows of the app's own.
     @Suite struct SettingsAndClipboardTests {
-        /// The Settings window holds Explorer's own settings and nothing else: its boxes say what they are,
-        /// change them, and follow a change made elsewhere.
+        /// The Settings window holds Explorer's own settings and nothing else: its switches say what they
+        /// are, change them, and follow a change made elsewhere.
         @Test func theSettingsWindowChangesExplorersOwnSettings() throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
@@ -19,34 +19,28 @@ extension UITests {
             #expect(world.windows.problems.isEmpty)
             #expect(controller.window?.title == "Explorer Settings")
             // Off until it is chosen: opening Explorer never brings old tabs back.
-            #expect(controller.reopensWindowsBox.state == .off)
-            #expect(controller.hiddenFilesBox.state == .off)
+            #expect(!controller.isOn(.reopensWindows))
+            #expect(!controller.isOn(.hiddenFiles))
 
-            controller.hiddenFilesBox.state = .on
-            controller.boxChanged(controller.hiddenFilesBox)
-            #expect(world.settings.current.showsHiddenFiles)
-            controller.reopensWindowsBox.state = .on
-            controller.boxChanged(controller.reopensWindowsBox)
-            #expect(world.settings.current.reopensWindows)
+            controller.set(.hiddenFiles, true)
+            #expect(world.settings.current.showsHiddenFiles && controller.isOn(.hiddenFiles))
+            controller.set(.reopensWindows, true)
+            #expect(world.settings.current.reopensWindows && controller.isOn(.reopensWindows))
 
-            // Changed somewhere else (Shift-Command-Period in a window): the box follows.
+            // Changed somewhere else (Shift-Command-Period in a window): the switch follows.
             world.settings.update { $0.showsHiddenFiles = false }
-            #expect(controller.hiddenFilesBox.state == .off)
-            // The boxes are all there is in it: no words about Finder's settings, no list of folders.
-            let column = try #require(controller.window?.contentView?.subviews.first as? NSStackView)
-            #expect(column.arrangedSubviews == [controller.reopensWindowsBox, controller.hiddenFilesBox, controller.returnOpensBox,
-                                                controller.sidebarBox, controller.picturesBox, controller.updatesBox, controller.fileViewerBox])
-            // (No search by meaning in this world: its box is not shown.)
-            #expect(controller.picturesBox.isHidden)
-            // The window is as tall as the boxes it shows: a box that does not apply here (there is nothing
-            // to look for updates with) leaves no gap, and the margin under the last box is the one over
-            // the first.
-            #expect(controller.updatesBox.isHidden && !controller.fileViewerBox.isHidden)
+            #expect(!controller.isOn(.hiddenFiles))
+            // The switches are all there is in it, in groups: no words about Finder's settings, no list of
+            // folders. One that does not apply here is not shown, and a group with none is not either (no
+            // search by meaning in this world, and nothing to look for updates with).
+            #expect(!controller.shows(.pictures) && !controller.shows(.updates) && controller.shows(.fileViewer))
+            #expect(controller.model.sections == [SettingsSection(title: nil, settings: [.reopensWindows, .hiddenFiles, .returnOpens]),
+                                                  SettingsSection(title: "Finder", settings: [.fileViewer, .sidebarFavorites])])
+            #expect(SettingsSection.all.flatMap(\.settings).sorted { "\($0)" < "\($1)" } == ExplorerSetting.allCases.sorted { "\($0)" < "\($1)" })
+            // The window is as wide as the form and as tall as what it shows.
             let content = try #require(controller.window?.contentView)
             content.layoutSubtreeIfNeeded()
-            let first = controller.reopensWindowsBox.convert(controller.reopensWindowsBox.bounds, to: content)
-            let last = controller.fileViewerBox.convert(controller.fileViewerBox.bounds, to: content)
-            #expect(abs((content.bounds.maxY - first.maxY) - last.minY) <= 2)
+            #expect(content.frame.width == 460 && content.frame.height > 150 && content.frame.height < 420)
             try HiddenWindows.checkNothingVisible()
         }
 
@@ -54,8 +48,9 @@ extension UITests {
         @Test(.enabled(if: HiddenWindows.picturesPossible)) func pictureOfTheSettingsWindow() async throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
-            // (With a search by meaning, so that its box is in the picture.)
-            world.services.semanticSearch = PicturesOnly(reads: true)
+            // (With a search by meaning, so that its switch is in the picture.)
+            let search = PicturesOnly(reads: true)
+            world.services.semanticSearch = search
             let controller = SettingsWindowController(services: world.services)
             controller.show()
             let window = try #require(controller.window)
@@ -63,10 +58,21 @@ extension UITests {
             await HiddenWindows.settle(0.4)
             try HiddenWindows.checkNothingVisible()
             try HiddenWindows.saveSnapshot(window, named: "settings-window")
+            // And with the line under it, for each thing that line can say.
+            var status = SemanticIndexStatus()
+            status.pictureModelDownload = 0.45
+            controller.note(status)
+            await HiddenWindows.settle(0.4)
+            try HiddenWindows.saveSnapshot(window, named: "settings-window-downloading")
+            status.pictureModelDownload = nil
+            status.pictureModelWaits = true
+            controller.note(status)
+            await HiddenWindows.settle(0.4)
+            try HiddenWindows.saveSnapshot(window, named: "settings-window-paused")
         }
 
-        /// The box for Finder's sidebar is the yes given once: off where the list cannot be changed;
-        /// ticked, Explorer no longer asks; unticked, it asks again.
+        /// The switch for Finder's sidebar is the yes given once: greyed where the list cannot be changed;
+        /// on, Explorer no longer asks; off, it asks again.
         /// A search by meaning that only keeps whether it reads pictures by what they show, and notes each
         /// time it is told.
         private nonisolated final class PicturesOnly: SemanticSearching, @unchecked Sendable {
@@ -88,45 +94,73 @@ extension UITests {
             func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
         }
 
-        /// Pictures by what they show: the box says what the search does now (it decides by itself until
-        /// the box is used), and using it is kept and told to the search.
-        @Test func theBoxForPicturesSaysAndChangesWhatSemanticSearchReads() {
+        /// Pictures by what they show: the switch says what the search does now (it decides by itself
+        /// until the switch is used), and using it is kept and told to the search.
+        @Test func theSwitchForPicturesSaysAndChangesWhatSemanticSearchReads() {
             let world = TestWorld()
             let search = PicturesOnly(reads: true)
             world.services.semanticSearch = search
             let controller = SettingsWindowController(services: world.services)
             controller.refresh()
-            #expect(!controller.picturesBox.isHidden && controller.picturesBox.state == .on)
+            #expect(controller.shows(.pictures) && controller.isOn(.pictures))
+            #expect(controller.model.sections.map(\.title) == [nil, "Finder", "Semantic Search"])
             #expect(SemanticSearchPictures.chosen(in: world.services.store) == nil)
-            controller.picturesBox.state = .off
-            controller.boxChanged(controller.picturesBox)
-            #expect(SemanticSearchPictures.chosen(in: world.services.store) == false && search.choices == [false])
-            controller.picturesBox.state = .on
-            controller.boxChanged(controller.picturesBox)
+            controller.set(.pictures, false)
+            #expect(SemanticSearchPictures.chosen(in: world.services.store) == false && search.choices == [false] && !controller.isOn(.pictures))
+            controller.set(.pictures, true)
             #expect(SemanticSearchPictures.chosen(in: world.services.store) == true && search.choices == [false, true])
-            // Where the search does not read pictures that way (little room on the disk, say), the box is clear.
+            // Where the search does not read pictures that way (little room on the disk, say), the switch is off.
             world.services.semanticSearch = PicturesOnly(reads: false)
             let other = SettingsWindowController(services: world.services)
             other.refresh()
-            #expect(other.picturesBox.state == .off)
+            #expect(!other.isOn(.pictures))
         }
 
-        @Test func theSidebarBoxIsTheYesGivenOnce() {
+        /// While the model that reads pictures is on its way, held back by the connection, or could not be
+        /// fetched, a line under the switch says so; held back or failed, its button asks for the model now.
+        @Test func aLineUnderTheSwitchForPicturesSaysWhereItsModelIs() {
+            let world = TestWorld()
+            let search = PicturesOnly(reads: true)
+            world.services.semanticSearch = search
+            let controller = SettingsWindowController(services: world.services)
+            var status = SemanticIndexStatus()
+            controller.note(status)
+            #expect(controller.model.pictureModel == nil)
+            status.pictureModelDownload = 0.45
+            controller.note(status)
+            #expect(controller.model.pictureModel == .downloading(0.45))
+            status.pictureModelDownload = nil
+            status.pictureModelWaits = true
+            controller.note(status)
+            #expect(controller.model.pictureModel == .paused)
+            // The button: asked for now, which is what ticking the box anew does.
+            controller.downloadPictureModel()
+            #expect(search.choices == [true] && SemanticSearchPictures.chosen(in: world.services.store) == true)
+            status.pictureModelWaits = false
+            status.pictureModelDownloadFailed = true
+            controller.note(status)
+            #expect(controller.model.pictureModel == .failed)
+            // Switched off, there is nothing to say of the model.
+            controller.set(.pictures, false)
+            #expect(controller.model.pictureModel == nil)
+            controller.note(status)
+            #expect(controller.model.pictureModel == nil)
+        }
+
+        @Test func theSidebarSwitchIsTheYesGivenOnce() {
             let world = TestWorld()
             let plain = SettingsWindowController(services: world.services)
             plain.refresh()
-            #expect(!plain.sidebarBox.isEnabled)
+            #expect(!plain.isEnabled(.sidebarFavorites))
             world.services.sidebarFavorites = RecordingFavorites()
             let controller = SettingsWindowController(services: world.services)
             controller.refresh()
-            #expect(controller.sidebarBox.isEnabled)
-            #expect(controller.sidebarBox.state == .off)
-            controller.sidebarBox.state = .on
-            controller.boxChanged(controller.sidebarBox)
-            #expect(world.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true)
-            controller.sidebarBox.state = .off
-            controller.boxChanged(controller.sidebarBox)
-            #expect(world.store.object(forKey: SidebarFavorites.consentKey) == nil)
+            #expect(controller.isEnabled(.sidebarFavorites))
+            #expect(!controller.isOn(.sidebarFavorites))
+            controller.set(.sidebarFavorites, true)
+            #expect(world.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true && controller.isOn(.sidebarFavorites))
+            controller.set(.sidebarFavorites, false)
+            #expect(world.store.object(forKey: SidebarFavorites.consentKey) == nil && !controller.isOn(.sidebarFavorites))
         }
 
         /// Hidden files are one setting for every window: changed in the Settings window (or with the key

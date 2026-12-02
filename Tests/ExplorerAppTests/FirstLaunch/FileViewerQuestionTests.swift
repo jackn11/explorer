@@ -53,21 +53,19 @@ extension UITests {
                                                               "Explorer could not be made the default file viewer"])
         }
 
-        @Test func theBoxInSettingsShowsAndChangesIt() {
+        @Test func theSwitchInSettingsShowsAndChangesIt() {
             let world = TestWorld()
             let settings = SettingsWindowController(services: world.services)
             settings.refresh()
-            #expect(!settings.fileViewerBox.isHidden && settings.fileViewerBox.state == .off)
-            settings.fileViewerBox.state = .on
-            settings.boxChanged(settings.fileViewerBox)
-            #expect(world.fileViewer.madeExplorer == 1 && settings.fileViewerBox.state == .on)
-            settings.fileViewerBox.state = .off
-            settings.boxChanged(settings.fileViewerBox)
-            #expect(world.fileViewer.restoredFinder == 1 && settings.fileViewerBox.state == .off)
-            // Where nothing can be told, there is no box.
+            #expect(settings.shows(.fileViewer) && !settings.isOn(.fileViewer))
+            settings.set(.fileViewer, true)
+            #expect(world.fileViewer.madeExplorer == 1 && settings.isOn(.fileViewer))
+            settings.set(.fileViewer, false)
+            #expect(world.fileViewer.restoredFinder == 1 && !settings.isOn(.fileViewer))
+            // Where nothing can be told, there is no switch.
             world.fileViewer.isExplorer = nil
             settings.refresh()
-            #expect(settings.fileViewerBox.isHidden)
+            #expect(!settings.shows(.fileViewer))
         }
 
         @Test func theFolderEntryInLaunchServicesList() {

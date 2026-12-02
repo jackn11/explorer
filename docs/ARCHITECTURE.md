@@ -14,7 +14,7 @@ Each may use only the ones above it:
 | `ExplorerCore` | The model (items, places, sorting, grouping), paths, folder listing and watching (`DirectorySource`, `DirectoryWatcher`), and the file operations with their undo (`FileOperations`, `CopyEngine`). No UI. |
 | `ExplorerSystem` | What is read from or handed to macOS and Finder: Finder's settings and sidebar lists, volumes, the network, Open and Save dialogs, the search by meaning (`SemanticIndex`, the document readers, the transcripts of films and recordings). The deprecated LSSharedFileList calls live behind the C target `CSharedFileList`. |
 | `ExplorerSearch` | The Spotlight engine (`MDQuery`) and Finder's query strings: typed keywords, criteria, saved searches. |
-| `ExplorerApp` | The AppKit UI, as a library so that tests drive it in-process. Main-actor by default. |
+| `ExplorerApp` | The AppKit UI, as a library so that tests drive it in-process. Main-actor by default. One window is SwiftUI: Settings, drawn by the system's grouped form so that it looks as System Settings does on whichever macOS it runs (`SettingsWindowController`). |
 | `Explorer` | The executable: an entry point only. |
 
 ## Rules the code keeps
@@ -57,13 +57,16 @@ named by what was typed first. Films and recordings are transcribed by Apple's o
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
 
-Pictures, and a few frames of the most recent films, also get a vector from a second model that puts
-pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding` with its own tokenizer,
-`PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads a picture's score on
-the passages' scale. The service fetches that model (`SemanticModelDownload.pictures`) when it was asked for in
-Settings (`SemanticSearchPictures`), or by itself when the disk has room to spare, and hands it to the index
-while it runs (`SemanticIndex.use(pictures:)`). A picture the model cannot read at the moment (the Mac is
-saving power or running hot, or the model could not be run) is in the index by its words and is owed the
-reading (`picturesOwed`), which a later look gives it. Numbers, codes and words the text model cuts into pieces are
+Pictures, a few frames of the most recent films, and the pages of a PDF that are scans also get a vector
+from a second model that puts pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding`
+with its own tokenizer, `PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads
+a picture's score on the passages' scale. The service fetches that model (`SemanticModelDownload.pictures`)
+when it was asked for in Settings (`SemanticSearchPictures`), or by itself when the disk has room to spare,
+and hands it to the index while it runs (`SemanticIndex.use(pictures:)`). A fetch the connection cuts off
+keeps what has come in a hidden file beside the models and the next one asks for the rest alone; the check
+of the whole zip against its SHA-256 stands as before. A picture the model cannot read at the moment (the Mac
+is saving power or running hot, or the model could not be run) is in the index by its words and is owed the
+reading (`picturesOwed`), which a later look gives it; a PDF read before there was a model is owed it too,
+and then only its scanned pages are looked at, its words are not read again. Numbers, codes and words the text model cuts into pieces are
 kept per file as they are written (`RareWords`), so that a file that holds the exact ones asked for stands
 higher.

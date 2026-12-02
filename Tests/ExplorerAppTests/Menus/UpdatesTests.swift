@@ -31,21 +31,20 @@ extension UITests {
             #expect(!delegate.validateMenuItem(item))
         }
 
-        @Test func theBoxInSettingsSwitchesAutomaticChecks() {
+        @Test func theSwitchInSettingsSwitchesAutomaticChecks() {
             let world = TestWorld()
             let without = SettingsWindowController(services: world.services)
             without.refresh()
-            #expect(without.updatesBox.isHidden)
+            #expect(!without.shows(.updates))
             let updates = RecordingUpdates()
             world.services.updates = updates
             let settings = SettingsWindowController(services: world.services)
             settings.refresh()
-            #expect(!settings.updatesBox.isHidden && settings.updatesBox.state == .on)
-            settings.updatesBox.state = .off
-            settings.boxChanged(settings.updatesBox)
+            #expect(settings.shows(.updates) && settings.isOn(.updates))
+            settings.set(.updates, false)
             #expect(!updates.checksAutomatically)
             settings.refresh()
-            #expect(settings.updatesBox.state == .off)
+            #expect(!settings.isOn(.updates))
         }
     }
 }

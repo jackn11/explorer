@@ -1,39 +1,105 @@
 import AppKit
 import ExplorerCore
+import ExplorerSystem
+import SwiftUI
+
+/// The settings in the Settings window: each a switch.
+enum ExplorerSetting: Hashable, CaseIterable {
+    case reopensWindows, hiddenFiles, returnOpens
+    /// Explorer or Finder as the Mac's file viewer (asked once at the first launch, `FileViewerQuestion`).
+    case fileViewer
+    /// The yes given once to changing Finder's Favorites list.
+    case sidebarFavorites
+    /// Semantic Search reads pictures and videos by what they show (`SemanticSearchPictures`).
+    case pictures
+    case updates
+
+    var title: String {
+        switch self {
+        case .reopensWindows: "Reopen windows from last time"
+        case .hiddenFiles: "Show hidden files"
+        case .returnOpens: "Return opens items, F2 renames"
+        case .fileViewer: "Use Explorer as the default file viewer"
+        case .sidebarFavorites: "Allow changes to Finder’s Favorites"
+        case .pictures: "Find pictures and videos by what’s in them"
+        case .updates: "Automatically check for updates"
+        }
+    }
+
+    /// What the pointer resting on it says; nil for a switch whose title says it all.
+    var help: String? {
+        switch self {
+        case .fileViewer: "Folders you open, and “Show in Finder” in other apps, go to Explorer. Folders follow from the next login."
+        case .pictures: "Uses a second model, downloaded once (about 870 MB)."
+        default: nil
+        }
+    }
+}
+
+/// How the settings are laid out: in groups, as System Settings lays its own out, each under its title or
+/// under none.
+struct SettingsSection: Identifiable, Equatable {
+    var title: String?
+    var settings: [ExplorerSetting]
+    var id: String { title ?? settings.first.map { "\($0)" } ?? "" }
+
+    static let all: [SettingsSection] = [
+        SettingsSection(title: nil, settings: [.reopensWindows, .hiddenFiles, .returnOpens, .updates]),
+        SettingsSection(title: "Finder", settings: [.fileViewer, .sidebarFavorites]),
+        SettingsSection(title: "Semantic Search", settings: [.pictures]),
+    ]
+}
+
+/// Where the model that reads pictures is, when it is not simply in place.
+enum PictureModelDownload: Equatable {
+    /// On its way: how far, from 0 to 1.
+    case downloading(Double)
+    /// Held back because the connection costs (a phone's hotspot, Low Data Mode).
+    case paused
+    case failed
+}
+
+/// What the Settings window shows.
+final class SettingsModel: ObservableObject {
+    @Published var on: Set<ExplorerSetting> = []
+    /// The settings that do not apply here, which are not shown, and the ones that cannot be changed.
+    @Published var hidden: Set<ExplorerSetting> = []
+    @Published var disabled: Set<ExplorerSetting> = []
+    @Published var pictureModel: PictureModelDownload?
+
+    /// The groups with a switch to show, each with the switches it shows.
+    var sections: [SettingsSection] {
+        SettingsSection.all.compactMap { section in
+            let shown = section.settings.filter { !hidden.contains($0) }
+            return shown.isEmpty ? nil : SettingsSection(title: section.title, settings: shown)
+        }
+    }
+}
 
 /// Explorer > Settings… (Command-comma): the few settings that are Explorer's own, and nothing else.
 ///
 /// Everything Finder has a setting for (what new windows show, folders in tabs, folders on top, the
 /// warnings, extensions, the favourite tags, what the sidebar lists) is followed from Finder and changed
-/// in Finder's settings: Explorer never writes those. This window holds the rest, as boxes to tick, with no
-/// words about it. The folders Semantic Search reads are not here: they have a window of their own, behind
-/// that page's "Folders…" button (`SemanticFoldersWindowController`); whether it reads pictures by what
-/// they show is.
+/// in Finder's settings: Explorer never writes those. This window holds the rest, as switches in groups,
+/// the way System Settings lays its own out (it is drawn by the system's own grouped form, so it looks as
+/// the system's settings do on whichever macOS it runs). The folders Semantic Search reads are not here:
+/// they have a window of their own, behind that page's "Folders…" button (`SemanticFoldersWindowController`);
+/// whether it reads pictures by what they show is, with a line under it while the model for that is on its
+/// way or waits.
 final class SettingsWindowController: NSObject {
     /// The one Settings window of the app.
     private(set) static var shared: SettingsWindowController?
 
     private let services: AppServices
     private(set) var window: ExplorerWindow?
-    let reopensWindowsBox = NSButton(checkboxWithTitle: "Reopen windows from last time", target: nil, action: nil)
-    let hiddenFilesBox = NSButton(checkboxWithTitle: "Show hidden files", target: nil, action: nil)
-    let returnOpensBox = NSButton(checkboxWithTitle: "Return opens the selected item (F2 renames), as in Windows", target: nil, action: nil)
-    let sidebarBox = NSButton(checkboxWithTitle: "Let Explorer change Finder’s sidebar favourites", target: nil, action: nil)
-    /// Explorer or Finder as the Mac's file viewer (asked once at the first launch, `FileViewerQuestion`).
-    let fileViewerBox = NSButton(checkboxWithTitle: "Use Explorer as the default file viewer", target: nil, action: nil)
-    let updatesBox = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
-    /// Semantic Search reads pictures and videos by what they show (`SemanticSearchPictures`).
-    let picturesBox = NSButton(checkboxWithTitle: "Semantic Search finds pictures and videos by what they show", target: nil, action: nil)
+    let model = SettingsModel()
+    /// Hears from the search by meaning while the window is open.
+    private var listening: Task<Void, Never>?
+    private var closing: NSObjectProtocol?
 
     init(services: AppServices) {
         self.services = services
         super.init()
-        fileViewerBox.toolTip = "Folders you open, and “Show in Finder” in other apps, go to Explorer. Folders follow from the next login."
-        picturesBox.toolTip = "Uses a second model, downloaded once (about 870 MB on the disk). On by itself when the disk has more than 10 GB free."
-        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, updatesBox, picturesBox] {
-            box.target = self
-            box.action = #selector(boxChanged(_:))
-        }
         services.settings.observe(self) { [weak self] _ in self?.refresh() }
     }
 
@@ -54,82 +120,168 @@ final class SettingsWindowController: NSObject {
         let window = self.window ?? makeWindow()
         self.window = window
         refresh()
-        if made, let content = window.contentView {
-            // Sized once the boxes that do not apply here are hidden (`refresh`): the window is as tall as
-            // the boxes it shows, with the same margin under the last as over the first.
-            window.setContentSize(content.fittingSize)
+        listen()
+        if made {
+            // Sized once the switches that do not apply here are left out (`refresh`): the window is as
+            // tall as what it shows, and follows when a line comes or goes.
+            window.layoutIfNeeded()
+            if let content = window.contentView { window.setContentSize(content.fittingSize) }
             window.center()
         }
         services.windows.show(window)
     }
 
-    /// The boxes say what the settings are now.
+    func isOn(_ setting: ExplorerSetting) -> Bool { model.on.contains(setting) }
+    func shows(_ setting: ExplorerSetting) -> Bool { !model.hidden.contains(setting) }
+    func isEnabled(_ setting: ExplorerSetting) -> Bool { !model.disabled.contains(setting) }
+
+    /// The switches say what the settings are now.
     func refresh() {
         let settings = services.settings.current
-        reopensWindowsBox.state = settings.reopensWindows ? .on : .off
-        hiddenFilesBox.state = settings.showsHiddenFiles ? .on : .off
-        returnOpensBox.state = settings.returnOpens ? .on : .off
-        // The yes given once to changing Finder's Favorites list; taking the tick away makes Explorer ask
-        // again before the next change. Off where the list cannot be changed at all.
-        sidebarBox.state = services.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true ? .on : .off
-        sidebarBox.isEnabled = services.sidebarFavorites != nil
-        // Hidden where the setting can be neither told nor changed.
+        var on: Set<ExplorerSetting> = []
+        var hidden: Set<ExplorerSetting> = []
+        var disabled: Set<ExplorerSetting> = []
+        if settings.reopensWindows { on.insert(.reopensWindows) }
+        if settings.showsHiddenFiles { on.insert(.hiddenFiles) }
+        if settings.returnOpens { on.insert(.returnOpens) }
+        // The yes given once to changing Finder's Favorites list; switched off, Explorer asks again before
+        // the next change. Greyed where the list cannot be changed at all.
+        if services.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true { on.insert(.sidebarFavorites) }
+        if services.sidebarFavorites == nil { disabled.insert(.sidebarFavorites) }
+        // Not shown where the setting can be neither told nor changed.
         let isExplorer = services.fileViewer.isExplorer
-        fileViewerBox.isHidden = isExplorer == nil
-        fileViewerBox.state = isExplorer == true ? .on : .off
-        // Hidden where there is nothing to look for.
-        updatesBox.isHidden = services.updates == nil
-        updatesBox.state = services.updates?.checksAutomatically == true ? .on : .off
-        // Hidden where there is no search by meaning.
-        picturesBox.isHidden = services.semanticSearch == nil
-        picturesBox.state = services.semanticSearch?.readsPictures == true ? .on : .off
+        if isExplorer == nil { hidden.insert(.fileViewer) }
+        if isExplorer == true { on.insert(.fileViewer) }
+        // Not shown where there is nothing to look for.
+        if services.updates == nil { hidden.insert(.updates) }
+        if services.updates?.checksAutomatically == true { on.insert(.updates) }
+        // Not shown where there is no search by meaning.
+        if services.semanticSearch == nil { hidden.insert(.pictures) }
+        if services.semanticSearch?.readsPictures == true { on.insert(.pictures) }
+        if model.on != on { model.on = on }
+        if model.hidden != hidden { model.hidden = hidden }
+        if model.disabled != disabled { model.disabled = disabled }
+        if !on.contains(.pictures), model.pictureModel != nil { model.pictureModel = nil }
     }
 
-    @objc func boxChanged(_ sender: NSButton) {
-        let on = sender.state == .on
-        if sender === reopensWindowsBox {
-            services.settings.update { $0.reopensWindows = on }
-        } else if sender === hiddenFilesBox {
-            services.settings.update { $0.showsHiddenFiles = on }
-        } else if sender === returnOpensBox {
-            services.settings.update { $0.returnOpens = on }
-        } else if sender === fileViewerBox {
+    /// Switches a setting, as its switch in the window does.
+    func set(_ setting: ExplorerSetting, _ on: Bool) {
+        switch setting {
+        case .reopensWindows: services.settings.update { $0.reopensWindows = on }
+        case .hiddenFiles: services.settings.update { $0.showsHiddenFiles = on }
+        case .returnOpens: services.settings.update { $0.returnOpens = on }
+        case .fileViewer:
             if on { services.fileViewer.makeExplorer() } else { services.fileViewer.restoreFinder() }
-            refresh()
-        } else if sender === picturesBox {
-            SemanticSearchPictures.choose(on, services: services)
-        } else if sender === updatesBox {
-            services.updates?.checksAutomatically = on
-        } else if sender === sidebarBox {
+        case .pictures: SemanticSearchPictures.choose(on, services: services)
+        case .updates: services.updates?.checksAutomatically = on
+        case .sidebarFavorites:
             if on {
                 services.store.set(true, forKey: SidebarFavorites.consentKey)
             } else {
                 services.store.removeObject(forKey: SidebarFavorites.consentKey)
             }
         }
+        refresh()
+    }
+
+    /// The model that reads pictures is asked for now, over whatever connection there is: the button
+    /// beside a download that is paused or failed.
+    func downloadPictureModel() {
+        SemanticSearchPictures.choose(true, services: services)
+        refresh()
+    }
+
+    /// What the search by meaning says of the model that reads pictures.
+    func note(_ status: SemanticIndexStatus) {
+        refresh()
+        var download: PictureModelDownload?
+        if model.on.contains(.pictures) {
+            if let fraction = status.pictureModelDownload {
+                download = .downloading(fraction)
+            } else if status.pictureModelWaits {
+                download = .paused
+            } else if status.pictureModelDownloadFailed {
+                download = .failed
+            }
+        }
+        if model.pictureModel != download { model.pictureModel = download }
+    }
+
+    /// Follows the search by meaning for as long as the window is open.
+    private func listen() {
+        guard listening == nil, let search = services.semanticSearch else { return }
+        let changes = search.changes()
+        listening = Task { [weak self] in
+            self?.note(await search.status())
+            for await status in changes { self?.note(status) }
+        }
     }
 
     private func makeWindow() -> ExplorerWindow {
-        let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: 460, height: 220), styleMask: [.titled, .closable],
+        let window = ExplorerWindow(contentRect: NSRect(x: 0, y: 0, width: SettingsView.width, height: 240), styleMask: [.titled, .closable],
                                     backing: .buffered, defer: true)
         window.title = "Explorer Settings"
         window.isReleasedWhenClosed = false
-        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, picturesBox, updatesBox, fileViewerBox])
-        stack.orientation = .vertical
-        stack.alignment = .leading
-        stack.spacing = 10
-        stack.edgeInsets = NSEdgeInsets(top: 20, left: 20, bottom: 20, right: 20)
-        stack.translatesAutoresizingMaskIntoConstraints = false
-        let content = NSView()
-        content.addSubview(stack)
-        NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: content.leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: content.trailingAnchor),
-            stack.topAnchor.constraint(equalTo: content.topAnchor),
-            stack.bottomAnchor.constraint(equalTo: content.bottomAnchor),
-            content.widthAnchor.constraint(equalToConstant: 460),
-        ])
-        window.contentView = content
+        let view = SettingsView(model: model, set: { [weak self] in self?.set($0, $1) }, download: { [weak self] in self?.downloadPictureModel() })
+        let hosting = NSHostingController(rootView: view)
+        // (The window is as tall as the form, and follows it when a line comes or goes.)
+        hosting.sizingOptions = [.preferredContentSize]
+        window.contentViewController = hosting
+        closing = NotificationCenter.default.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
+            MainActor.assumeIsolated {
+                self?.listening?.cancel()
+                self?.listening = nil
+            }
+        }
         return window
+    }
+}
+
+/// The window's contents: the system's grouped form, a switch to a line.
+private struct SettingsView: View {
+    static let width: CGFloat = 460
+
+    @ObservedObject var model: SettingsModel
+    let set: (ExplorerSetting, Bool) -> Void
+    let download: () -> Void
+
+    var body: some View {
+        Form {
+            ForEach(model.sections) { section in
+                Section {
+                    ForEach(section.settings, id: \.self) { setting in
+                        line(for: setting)
+                        if setting == .pictures, let state = model.pictureModel { line(for: state) }
+                    }
+                } header: {
+                    if let title = section.title { Text(title) }
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .scrollDisabled(true)
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(width: Self.width)
+    }
+
+    @ViewBuilder private func line(for setting: ExplorerSetting) -> some View {
+        let toggle = Toggle(setting.title, isOn: Binding(get: { model.on.contains(setting) }, set: { set(setting, $0) }))
+            .disabled(model.disabled.contains(setting))
+        if let help = setting.help { toggle.help(help) } else { toggle }
+    }
+
+    /// The line under the switch for pictures while the model for it is not in place.
+    @ViewBuilder private func line(for state: PictureModelDownload) -> some View {
+        switch state {
+        case .downloading(let fraction):
+            LabeledContent("Downloading model…") {
+                ProgressView(value: min(max(fraction, 0), 1)).frame(width: 120)
+                Text("\(Int(fraction * 100))%").monospacedDigit().foregroundStyle(.secondary)
+            }
+        case .paused:
+            LabeledContent("Download paused on this connection") { Button("Download Now", action: download) }
+        case .failed:
+            LabeledContent("Couldn’t download the model") { Button("Try Again", action: download) }
+        }
     }
 }

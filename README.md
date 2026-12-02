@@ -91,14 +91,15 @@ converted for Apple's Core ML ([scripts/semantic/README.md](scripts/semantic/REA
 runs on your Mac and nothing is sent anywhere. Until the model is in, or if it can't be downloaded, Apple's
 own language model is used, which finds far less.
 
-Pictures and videos are found by what they show, with a second model: the text and picture parts of Google's
+Pictures and videos are found by what they show, and so are the scanned pages of a PDF, with a second
+model: the text and picture parts of Google's
 [EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (Apache License 2.0), in
 [FluidInference's conversion](https://huggingface.co/FluidInference/embeddinggemma-2-coreml) for Core ML. It is
 a 660 MB download and takes about 870 MB on the disk, so Explorer fetches it by itself only when the disk has
 more than 10 GB free, and not over a phone's hotspot or in Low Data Mode: there it waits for another
-connection. **Semantic Search finds pictures and videos by what they show** in Explorer > Settings… turns it
-on or off: ticked, the model is fetched at once over whatever connection there is; unticked, it is taken off
-the disk again and pictures are found by the words in them.
+connection. A download the connection cuts off goes on where it stopped. **Find pictures and videos by
+what's in them** in Explorer > Settings… turns it on or off: on, the model is fetched at once over whatever
+connection there is; off, it is taken off the disk again and pictures are found by the words in them.
 
 The models, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
 
@@ -138,7 +139,7 @@ to Finder there.
 ### Updates
 
 Explorer looks for a newer version once a day and asks before installing one. Explorer > Check for Updates…
-looks now. To stop the daily check, untick "Check for updates automatically" in Explorer's Settings.
+looks now. To stop the daily check, switch off "Automatically check for updates" in Explorer's Settings.
 
 ### Privacy details
 
