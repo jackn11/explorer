@@ -56,3 +56,12 @@ turns the words typed into a vector the same way and lists the files whose passa
 named by what was typed first. Films and recordings are transcribed by Apple's on-device speech model
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
+
+Pictures, and a few frames of the most recent films, also get a vector from a second model that puts
+pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding` with its own tokenizer,
+`PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads a picture's score on
+the passages' scale. The service fetches that model (`SemanticModelDownload.pictures`) when it was asked for in
+Settings (`SemanticSearchPictures`), or by itself when the disk has room to spare, and hands it to the index
+while it runs (`SemanticIndex.use(pictures:)`). Numbers, codes and words the text model cuts into pieces are
+kept per file as they are written (`RareWords`), so that a file that holds the exact ones asked for stands
+higher.

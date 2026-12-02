@@ -1,5 +1,6 @@
 import AppKit
 import ExplorerCore
+import ExplorerSystem
 import Testing
 @testable import ExplorerApp
 
@@ -34,7 +35,9 @@ extension UITests {
             // The boxes are all there is in it: no words about Finder's settings, no list of folders.
             let column = try #require(controller.window?.contentView?.subviews.first as? NSStackView)
             #expect(column.arrangedSubviews == [controller.reopensWindowsBox, controller.hiddenFilesBox, controller.returnOpensBox,
-                                                controller.sidebarBox, controller.updatesBox, controller.fileViewerBox])
+                                                controller.sidebarBox, controller.picturesBox, controller.updatesBox, controller.fileViewerBox])
+            // (No search by meaning in this world: its box is not shown.)
+            #expect(controller.picturesBox.isHidden)
             // The window is as tall as the boxes it shows: a box that does not apply here (there is nothing
             // to look for updates with) leaves no gap, and the margin under the last box is the one over
             // the first.
@@ -51,6 +54,8 @@ extension UITests {
         @Test(.enabled(if: HiddenWindows.picturesPossible)) func pictureOfTheSettingsWindow() async throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
+            // (With a search by meaning, so that its box is in the picture.)
+            world.services.semanticSearch = PicturesOnly(reads: true)
             let controller = SettingsWindowController(services: world.services)
             controller.show()
             let window = try #require(controller.window)
@@ -62,6 +67,50 @@ extension UITests {
 
         /// The box for Finder's sidebar is the yes given once: off where the list cannot be changed;
         /// ticked, Explorer no longer asks; unticked, it asks again.
+        /// A search by meaning that only keeps whether it reads pictures by what they show, and notes each
+        /// time it is told.
+        private nonisolated final class PicturesOnly: SemanticSearching, @unchecked Sendable {
+            private let lock = NSLock()
+            private var reads: Bool
+            private var told: [Bool] = []
+            init(reads: Bool) { self.reads = reads }
+            var folders: [URL] { [] }
+            var readsPictures: Bool { lock.withLock { reads } }
+            var choices: [Bool] { lock.withLock { told } }
+            func setPictures(_ wanted: Bool) {
+                lock.withLock {
+                    reads = wanted
+                    told.append(wanted)
+                }
+            }
+            func status() async -> SemanticIndexStatus { SemanticIndexStatus() }
+            func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { SemanticIndexStatus() }
+            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+        }
+
+        /// Pictures by what they show: the box says what the search does now (it decides by itself until
+        /// the box is used), and using it is kept and told to the search.
+        @Test func theBoxForPicturesSaysAndChangesWhatSemanticSearchReads() {
+            let world = TestWorld()
+            let search = PicturesOnly(reads: true)
+            world.services.semanticSearch = search
+            let controller = SettingsWindowController(services: world.services)
+            controller.refresh()
+            #expect(!controller.picturesBox.isHidden && controller.picturesBox.state == .on)
+            #expect(SemanticSearchPictures.chosen(in: world.services.store) == nil)
+            controller.picturesBox.state = .off
+            controller.boxChanged(controller.picturesBox)
+            #expect(SemanticSearchPictures.chosen(in: world.services.store) == false && search.choices == [false])
+            controller.picturesBox.state = .on
+            controller.boxChanged(controller.picturesBox)
+            #expect(SemanticSearchPictures.chosen(in: world.services.store) == true && search.choices == [false, true])
+            // Where the search does not read pictures that way (little room on the disk, say), the box is clear.
+            world.services.semanticSearch = PicturesOnly(reads: false)
+            let other = SettingsWindowController(services: world.services)
+            other.refresh()
+            #expect(other.picturesBox.state == .off)
+        }
+
         @Test func theSidebarBoxIsTheYesGivenOnce() {
             let world = TestWorld()
             let plain = SettingsWindowController(services: world.services)

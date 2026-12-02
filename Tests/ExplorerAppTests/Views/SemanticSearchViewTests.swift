@@ -16,7 +16,11 @@ extension UITests {
             private var builds = 0
             private var freshness: [Bool] = []
             private var held = SemanticIndexStatus()
+            private var readied = 0
             var queries: [String] { lock.withLock { asked } }
+            /// How often it was told that a search is on its way.
+            var prepared: Int { lock.withLock { readied } }
+            func prepareToSearch() { lock.withLock { readied += 1 } }
             /// How often everything was read (asked for anew, or the index was empty).
             var buildCount: Int { lock.withLock { builds } }
             /// Every ask to build, by whether it asked for everything anew.
@@ -185,6 +189,55 @@ extension UITests {
             #expect(SemanticSearchViewController.shortStatus(fellBack) == "2 documents")
             #expect(SemanticSearchViewController.statusLine(fellBack, folders: stub.folders)
                     == "2 documents, 7 passages from Choir, indexed in 1.5 seconds. The search model could not be downloaded, so Apple’s general model is used until Explorer starts again.")
+        }
+
+        /// While a question is typed the search is told that one is on its way (what answers it may take a
+        /// moment to be ready), before it is asked once the typing rests.
+        @Test func typingTellsTheSearchThatAQuestionIsOnItsWay() async throws {
+            let world = TestWorld()
+            let stub = StubSearch(passages: 7)
+            world.services.semanticSearch = stub
+            let page = SemanticSearchViewController(services: world.services)
+            page.show(.semanticSearch, selecting: [])
+            #expect(await HiddenWindows.waitUntil { page.statusLabel.stringValue == "2 documents" })
+            #expect(stub.prepared == 0)
+            page.field.stringValue = "altos"
+            page.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: page.field))
+            #expect(stub.prepared == 1 && stub.queries.isEmpty)
+            #expect(await HiddenWindows.waitUntil { stub.queries == ["altos"] })
+            page.close()
+        }
+
+        /// Pictures by what they show: while the picture model is fetched the line says how far it is (the
+        /// documents are searched meanwhile), and the tooltip says how many pictures are read that way, or
+        /// that the model could not be fetched.
+        @Test func theLineAndItsTooltipSayHowThePictureModelIsDoing() {
+            var status = SemanticIndexStatus()
+            status.files = 2
+            status.passages = 7
+            status.seconds = 1.5
+            let folders = [URL(fileURLWithPath: "/fixtures/Choir", isDirectory: true)]
+            let plain = "2 documents, 7 passages from Choir, indexed in 1.5 seconds."
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders) == plain)
+            status.pictureModelDownload = 0.3
+            #expect(SemanticSearchViewController.shortStatus(status) == "Getting the picture model… 30%")
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders) == plain + " Downloading the picture model, once (about 660 MB): 30%.")
+            // Reading documents comes first on the line.
+            status.isBuilding = true
+            status.filesFound = 9
+            status.filesRead = 4
+            #expect(SemanticSearchViewController.shortStatus(status) == "Indexing 4 of 9…")
+            status.isBuilding = false
+            status.pictureModelDownload = nil
+            status.pictureModelDownloadFailed = true
+            #expect(SemanticSearchViewController.shortStatus(status) == "2 documents")
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders)
+                    == plain + " The picture model could not be downloaded, so pictures are found by their words until Explorer starts again.")
+            status.pictureModelDownloadFailed = false
+            status.pictures = 1
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders) == plain + " 1 picture or video found by what it shows.")
+            status.pictures = 240
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders) == plain + " 240 pictures and videos found by what they show.")
         }
 
         /// A page opened while the index is being made (another window started it) joins that build, so

@@ -305,6 +305,7 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
             if status.filesFound == 0 { return "Looking for documents…" }
             return "Indexing \(status.filesRead.formatted(.number)) of \(status.filesFound.formatted(.number))…"
         }
+        if let fraction = status.pictureModelDownload { return "Getting the picture model… \(Int(fraction * 100))%" }
         guard status.passages > 0 else { return "Nothing indexed yet" }
         return status.files == 1 ? "1 document" : "\(status.files.formatted(.number)) documents"
     }
@@ -315,7 +316,20 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
         }
         let fallback = status.modelDownloadFailed
             ? " The search model could not be downloaded, so Apple’s general model is used until Explorer starts again." : ""
-        return statusSentence(status, folders: folders) + fallback
+        return statusSentence(status, folders: folders) + fallback + pictures(status)
+    }
+
+    /// What the tooltip says of pictures read by what they show: how far the picture model's download is,
+    /// that it failed, or how many pictures and videos are read that way; "" when none are.
+    static func pictures(_ status: SemanticIndexStatus) -> String {
+        if let fraction = status.pictureModelDownload {
+            return " Downloading the picture model, once (about 660 MB): \(Int(fraction * 100))%."
+        }
+        if status.pictureModelDownloadFailed {
+            return " The picture model could not be downloaded, so pictures are found by their words until Explorer starts again."
+        }
+        guard status.pictures > 0 else { return "" }
+        return status.pictures == 1 ? " 1 picture or video found by what it shows." : " \(status.pictures.formatted(.number)) pictures and videos found by what they show."
     }
 
     private static func statusSentence(_ status: SemanticIndexStatus, folders: [URL]) -> String {
@@ -398,6 +412,8 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
 
     public func controlTextDidChange(_ obj: Notification) {
         pending?.cancel()
+        // (What answers a search is made ready while the question is typed.)
+        services.semanticSearch?.prepareToSearch()
         let text = field.stringValue
         let delay = self.delay
         pending = Task { [weak self] in

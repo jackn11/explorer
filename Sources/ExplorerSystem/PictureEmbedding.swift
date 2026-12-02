@@ -121,6 +121,8 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
     private var pictureParts: [Int: MLModel] = [:]
     private let textGate = NSLock()
     private let pictureGate = NSLock()
+    /// A gate for each part while it is loaded, by the part's name. (Guarded by `loading`.)
+    private var gates: [String: NSLock] = [:]
     /// When each length of the text part was last used, and whether for a picture.
     private var textLastUsed: [Int: (at: TimeInterval, forPicture: Bool)] = [:]
     private var pictureLastUsed: TimeInterval = 0
@@ -176,52 +178,88 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         return nil
     }
 
-    /// What the models run on: the graphics processor, which reads a picture in half the time the neural
-    /// engine takes, on a Mac with memory to spare; the neural engine, which holds a third as much while it
-    /// works, on a Mac with little. A benchmark can ask for one with EXPLORER_PICTURE_UNITS (gpu, all, cpu,
-    /// ane).
+    /// What the models run on: the neural engine. Measured on an M4 with 24 GB, a picture takes 0.16 s there
+    /// and a question 5 ms, a part loads in under a second, 0.19 GB is held at most while pictures are read,
+    /// and the processor stays nearly idle. On the processor alone a picture takes 0.4 s and a question
+    /// 20 ms, with a part loading in four to six seconds; on the graphics processor a picture takes 0.29 s,
+    /// but 1.4 GB is held while pictures are read and some 0.65 GB of it stays for as long as the program
+    /// runs. A Mac without a neural engine runs them on the processor. A benchmark can ask for another with
+    /// EXPLORER_PICTURE_UNITS (gpu, all, cpu, ane).
     static var computeUnits: MLComputeUnits {
         switch ProcessInfo.processInfo.environment["EXPLORER_PICTURE_UNITS"] {
         case "gpu": return .cpuAndGPU
         case "all": return .all
         case "cpu": return .cpuOnly
-        case "ane": return .cpuAndNeuralEngine
-        default: return ProcessInfo.processInfo.physicalMemory < Self.littleMemory ? .cpuAndNeuralEngine : .cpuAndGPU
+        default: return .cpuAndNeuralEngine
         }
     }
 
-    /// Less memory than this (12 GB) is little for the graphics processor's way of running the models.
-    static let littleMemory: UInt64 = 12 << 30
+    /// A load that took longer than this was the system making the part ready for the neural engine.
+    static let longLoad: TimeInterval = 5
 
+    /// Loads one part. The first time ever (after the download, or after the system was updated) the
+    /// system makes it ready for the neural engine, which takes from ten seconds to half a minute, and what
+    /// that first load gives runs slower than what every later load gives (a picture in 0.19 s to 0.6 s
+    /// instead of 0.15 s, a question in 15 to 35 ms instead of 5): so a load that took long is let go and
+    /// done once more, which then takes under a second.
     private func part(_ file: String, function: String) -> MLModel? {
         let configuration = MLModelConfiguration()
         configuration.computeUnits = Self.computeUnits
         configuration.functionName = function
-        return try? MLModel(contentsOf: folder.appendingPathComponent(file, isDirectory: true), configuration: configuration)
+        let url = folder.appendingPathComponent(file, isDirectory: true)
+        let onEngine = configuration.computeUnits == .cpuAndNeuralEngine || configuration.computeUnits == .all
+        do {
+            let started = ProcessInfo.processInfo.systemUptime
+            let first = try MLModel(contentsOf: url, configuration: configuration)
+            guard onEngine, ProcessInfo.processInfo.systemUptime - started > Self.longLoad else { return first }
+        } catch {
+            return nil
+        }
+        return try? MLModel(contentsOf: url, configuration: configuration)
+    }
+
+    /// The part by that name, loaded when it is not. One part is loaded at a time under a gate of its own,
+    /// so that a part that takes long (the first time ever) holds up nobody who wants another.
+    private func loaded(_ name: String, known: () -> MLModel?, keep: (MLModel) -> Void, make: () -> MLModel?) -> MLModel? {
+        loading.lock()
+        if let known = known() {
+            loading.unlock()
+            return known
+        }
+        let gate = gates[name] ?? NSLock()
+        gates[name] = gate
+        loading.unlock()
+        gate.lock()
+        defer { gate.unlock() }
+        // (Someone else may have loaded it while this waited at the gate.)
+        if let known = loading.withLock(known) { return known }
+        guard let made = make() else { return nil }
+        loading.withLock {
+            keep(made)
+            // (The watch may have ended while a long load ran, with nothing loaded to watch.)
+            watchForIdleParts()
+        }
+        return made
     }
 
     private func textPart(length: Int, forPicture: Bool) -> MLModel? {
         loading.lock()
-        defer { loading.unlock() }
         // A length that words use stays for as long as words do, whoever used it last.
         let wordsUseIt = textLastUsed[length].map { !$0.forPicture } ?? false
         textLastUsed[length] = (ProcessInfo.processInfo.systemUptime, forPicture && !wordsUseIt)
         watchForIdleParts()
-        if let known = textParts[length] { return known }
-        let made = part("text.mlmodelc", function: "embed_\(length)")
-        textParts[length] = made
-        return made
+        loading.unlock()
+        return loaded("embed_\(length)", known: { textParts[length] }, keep: { textParts[length] = $0 },
+                      make: { part("text.mlmodelc", function: "embed_\(length)") })
     }
 
     private func picturePart(pieces: Int) -> MLModel? {
         loading.lock()
-        defer { loading.unlock() }
         pictureLastUsed = ProcessInfo.processInfo.systemUptime
         watchForIdleParts()
-        if let known = pictureParts[pieces] { return known }
-        let made = part("vision.mlmodelc", function: "vision_\(pieces)")
-        pictureParts[pieces] = made
-        return made
+        loading.unlock()
+        return loaded("vision_\(pieces)", known: { pictureParts[pieces] }, keep: { pictureParts[pieces] = $0 },
+                      make: { part("vision.mlmodelc", function: "vision_\(pieces)") })
     }
 
     /// Looks every so often whether a part has gone unused for its time, and lets it go. (Called with

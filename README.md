@@ -14,8 +14,8 @@ follow [Easy install](#easy-install).
 Everything you use in Finder works the same way. What's different:
 
 - **Open source.** Change anything about it.
-- **Semantic Search.** Finds documents by what they are about, including text in pictures and speech in
-  videos.
+- **Semantic Search.** Finds documents by what they are about, and pictures and videos by what they show,
+  including text in pictures and speech in videos.
 - **Filing.** Suggests a folder for each loose file in Downloads and on your Desktop. Nothing moves until
   you approve it. Pay as you go in the app, or use your own OpenAI or OpenRouter key.
 - **A path you can type.** The folder's full path is at the bottom of the window: click it and type to go
@@ -91,7 +91,15 @@ converted for Apple's Core ML ([scripts/semantic/README.md](scripts/semantic/REA
 runs on your Mac and nothing is sent anywhere. Until the model is in, or if it can't be downloaded, Apple's
 own language model is used, which finds far less.
 
-The model, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
+Pictures and videos are found by what they show, with a second model: the text and picture parts of Google's
+[EmbeddingGemma 2](https://huggingface.co/google/embeddinggemma-2) (Apache License 2.0), in
+[FluidInference's conversion](https://huggingface.co/FluidInference/embeddinggemma-2-coreml) for Core ML. It is
+a 660 MB download and takes about 870 MB on the disk, so Explorer fetches it by itself only when the disk has
+more than 10 GB free. **Semantic Search finds pictures and videos by what they show** in Explorer > Settings…
+turns it on or off; turned off, the model is taken off the disk again and pictures are found by the words in
+them.
+
+The models, the index and the transcripts are kept in `~/Library/Application Support/Explorer`.
 
 ### Filing
 
@@ -137,8 +145,9 @@ Explorer sends nothing about your files anywhere unless you set up Filing. Where
 
 - **Network page:** it looks for computers on your local network, and connects to servers you ask it to.
 - **Updates:** it looks for a newer version once a day, in this repository's releases on GitHub.
-- **Semantic Search:** it downloads its search model once, from the same releases. If macOS does not have
-  its speech model for your language yet, it asks macOS to fetch it.
+- **Semantic Search:** it downloads its search model once, from the same releases, and its picture model
+  when the disk has room for it or you turn that on in Settings. If macOS does not have its speech model
+  for your language yet, it asks macOS to fetch it.
 - **Filing**, only after you buy credit or give it a key: it sends the names of your folders and of the
   newest files in them and, for each loose file or folder in Downloads and on the Desktop, its name, its
   date, where it was downloaded from and its first 300 characters (read on your Mac, including text in

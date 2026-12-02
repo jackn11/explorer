@@ -7,7 +7,8 @@ import ExplorerCore
 /// warnings, extensions, the favourite tags, what the sidebar lists) is followed from Finder and changed
 /// in Finder's settings: Explorer never writes those. This window holds the rest, as boxes to tick, with no
 /// words about it. The folders Semantic Search reads are not here: they have a window of their own, behind
-/// that page's "Folders…" button (`SemanticFoldersWindowController`).
+/// that page's "Folders…" button (`SemanticFoldersWindowController`); whether it reads pictures by what
+/// they show is.
 final class SettingsWindowController: NSObject {
     /// The one Settings window of the app.
     private(set) static var shared: SettingsWindowController?
@@ -21,12 +22,15 @@ final class SettingsWindowController: NSObject {
     /// Explorer or Finder as the Mac's file viewer (asked once at the first launch, `FileViewerQuestion`).
     let fileViewerBox = NSButton(checkboxWithTitle: "Use Explorer as the default file viewer", target: nil, action: nil)
     let updatesBox = NSButton(checkboxWithTitle: "Check for updates automatically", target: nil, action: nil)
+    /// Semantic Search reads pictures and videos by what they show (`SemanticSearchPictures`).
+    let picturesBox = NSButton(checkboxWithTitle: "Semantic Search finds pictures and videos by what they show", target: nil, action: nil)
 
     init(services: AppServices) {
         self.services = services
         super.init()
         fileViewerBox.toolTip = "Folders you open, and “Show in Finder” in other apps, go to Explorer. Folders follow from the next login."
-        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, updatesBox] {
+        picturesBox.toolTip = "Uses a second model, downloaded once (about 870 MB on the disk). On by itself when the disk has more than 10 GB free."
+        for box in [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, fileViewerBox, updatesBox, picturesBox] {
             box.target = self
             box.action = #selector(boxChanged(_:))
         }
@@ -76,6 +80,9 @@ final class SettingsWindowController: NSObject {
         // Hidden where there is nothing to look for.
         updatesBox.isHidden = services.updates == nil
         updatesBox.state = services.updates?.checksAutomatically == true ? .on : .off
+        // Hidden where there is no search by meaning.
+        picturesBox.isHidden = services.semanticSearch == nil
+        picturesBox.state = services.semanticSearch?.readsPictures == true ? .on : .off
     }
 
     @objc func boxChanged(_ sender: NSButton) {
@@ -89,6 +96,8 @@ final class SettingsWindowController: NSObject {
         } else if sender === fileViewerBox {
             if on { services.fileViewer.makeExplorer() } else { services.fileViewer.restoreFinder() }
             refresh()
+        } else if sender === picturesBox {
+            SemanticSearchPictures.choose(on, services: services)
         } else if sender === updatesBox {
             services.updates?.checksAutomatically = on
         } else if sender === sidebarBox {
@@ -105,7 +114,7 @@ final class SettingsWindowController: NSObject {
                                     backing: .buffered, defer: true)
         window.title = "Explorer Settings"
         window.isReleasedWhenClosed = false
-        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, updatesBox, fileViewerBox])
+        let stack = NSStackView(views: [reopensWindowsBox, hiddenFilesBox, returnOpensBox, sidebarBox, picturesBox, updatesBox, fileViewerBox])
         stack.orientation = .vertical
         stack.alignment = .leading
         stack.spacing = 10

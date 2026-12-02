@@ -1,15 +1,29 @@
 #!/usr/bin/env python3
 """Makes the files Explorer's picture search reads, from EmbeddingGemma 2 converted for Core ML.
 
-    python3 convert_pictures.py SOURCE OUT [--compile]
+    python3 convert_pictures.py SOURCE OUT [--compile] [--licence FILE]
 
 SOURCE holds the converted model: EmbeddingGemma2Text.mlpackage, EmbeddingGemma2Vision.mlpackage, embeddings.bf16,
 position_embeddings.f16, tokenizer.json and config.json. OUT gets: picture.json (what Explorer needs to know),
 tokenizer.bin (the vocabulary's one-character pieces, byte pieces, merges and marks, as PairMergeTokenizer
-reads them), tokens.bf16 and positions.f16 (linked or copied), and with --compile the two models compiled
-(text.mlmodelc, vision.mlmodelc; needs coremltools).
+reads them), tokens.bf16 and positions.f16 (linked or copied), NOTICE.txt (whose model this is, under what
+licence, and what was changed), and with --compile the two models compiled (text.mlmodelc, vision.mlmodelc;
+needs coremltools). --licence FILE puts a copy of the Apache License 2.0 beside them as LICENSE.txt, which a
+folder that is passed on must hold.
 """
 import json, os, shutil, struct, sys
+
+
+NOTICE = """\
+EmbeddingGemma 2, by Google (https://huggingface.co/google/embeddinggemma-2), is licensed under the Apache
+License, Version 2.0 (LICENSE.txt, or https://www.apache.org/licenses/LICENSE-2.0).
+
+These files are its text and picture parts, changed in form only: converted for Apple's Core ML by
+FluidInference (https://huggingface.co/FluidInference/embeddinggemma-2-coreml, Apache License 2.0), with the
+weights stored as 16-bit floats, then compiled and laid out for Explorer (https://github.com/jackn11/explorer/)
+by scripts/semantic/convert_pictures.py, which also writes the model's vocabulary in a format of its own
+(tokenizer.bin).
+"""
 
 
 def write_tokenizer(source, out):
@@ -74,6 +88,9 @@ def main():
         "closeScale": 2.0,
     }
     json.dump(info, open(os.path.join(out, "picture.json"), "w"), indent=1)
+    open(os.path.join(out, "NOTICE.txt"), "w", encoding="utf-8").write(NOTICE)
+    if "--licence" in sys.argv:
+        shutil.copyfile(sys.argv[sys.argv.index("--licence") + 1], os.path.join(out, "LICENSE.txt"))
     if "--compile" in sys.argv:
         import coremltools as ct
         for package, name in (("EmbeddingGemma2Text.mlpackage", "text.mlmodelc"), ("EmbeddingGemma2Vision.mlpackage", "vision.mlmodelc")):

@@ -203,7 +203,11 @@ public struct AppServices {
             // time it is needed, when none is here; Apple's general model (which finds far less) when it
             // could not be fetched.
             models: support.appendingPathComponent("SemanticModels", isDirectory: true),
-            download: SemanticModelDownload.standard)
+            download: SemanticModelDownload.standard,
+            // Pictures and videos by what they show, with a second model kept beside the first: fetched when
+            // that was chosen in Settings, or by itself when the disk has room to spare.
+            pictures: SemanticSearchPictures.chosen(in: UserDefaults.standard),
+            pictureDownload: SemanticModelDownload.pictures)
         return services
     }
 

@@ -6,6 +6,13 @@ public protocol SemanticModelFetching: Sendable {
     /// Puts the model's folder in `models`, telling how far it is (0 to 1) as it goes. Throws when it could
     /// not be fetched or is not what was expected; nothing is left behind then.
     func install(into models: URL, progress: @escaping @Sendable (Double) -> Void) async throws
+    /// The same fetch for when nobody asked for it: kept off connections that cost (a phone's hotspot) and
+    /// off Low Data Mode, where it fails at once instead.
+    var sparing: any SemanticModelFetching { get }
+}
+
+public extension SemanticModelFetching {
+    var sparing: any SemanticModelFetching { self }
 }
 
 /// The search model, fetched once: Snowflake's arctic-embed-m v1.5 (Apache License 2.0), converted for
@@ -19,6 +26,14 @@ public struct SemanticModelDownload: SemanticModelFetching {
     public let sha256: String
     /// Whether an unpacked folder holds a model that loads (by default: Core ML can load it).
     let isModel: @Sendable (URL) -> Bool
+    /// False to stay off connections that cost and off Low Data Mode (`sparing`).
+    var onAnyConnection = true
+
+    public var sparing: any SemanticModelFetching {
+        var spared = self
+        spared.onAnyConnection = false
+        return spared
+    }
 
     public init(name: String, url: URL, sha256: String) {
         self.init(name: name, url: url, sha256: sha256, isModel: { CoreMLTextEmbedding(folder: $0) != nil })
@@ -36,6 +51,16 @@ public struct SemanticModelDownload: SemanticModelFetching {
         name: "snowflake-arctic-embed-m-v1.5",
         url: URL(string: "https://github.com/jackn11/explorer/releases/download/search-model-1/snowflake-arctic-embed-m-v1.5.zip")!,
         sha256: "17acc8e389ce1d4797379ea28a2378d5076b7e00eefc111e1573c6705befad11")
+
+    /// The picture model, fetched once where pictures are read by what they show: the text and picture
+    /// parts of Google's EmbeddingGemma 2 (Apache License 2.0), converted for Core ML and laid out as
+    /// `CoreMLPictureEmbedding` reads them (`scripts/semantic/convert_pictures.py`), published as one zip
+    /// beside Explorer's releases (660 MB; about 870 MB unpacked).
+    public static let pictures = SemanticModelDownload(
+        name: "embeddinggemma-2-pictures",
+        url: URL(string: "https://github.com/jackn11/explorer/releases/download/search-model-pictures-1/embeddinggemma-2-pictures.zip")!,
+        sha256: "79685c598b38f430ad06e5dffaedd3e1067de0a58c8b8adf7d01b38801a28ecf",
+        isModel: { CoreMLPictureEmbedding(folder: $0) != nil })
 
     public enum Failure: Error, Equatable {
         /// The zip could not be fetched (no connection, the server said no).
@@ -55,7 +80,7 @@ public struct SemanticModelDownload: SemanticModelFetching {
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: work) }
         let zip = work.appendingPathComponent("model.zip")
-        try await Fetch.file(from: url, to: zip, progress: progress)
+        try await Fetch.file(from: url, to: zip, onAnyConnection: onAnyConnection, progress: progress)
         guard try Self.sha256(of: zip) == sha256.lowercased() else { throw Failure.checksum }
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         guard await Self.unzip(zip, into: unpacked) else { throw Failure.unpack }
@@ -107,9 +132,15 @@ private final class Fetch: NSObject, URLSessionDownloadDelegate, @unchecked Send
         self.progress = progress
     }
 
-    static func file(from url: URL, to destination: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
+    static func file(from url: URL, to destination: URL, onAnyConnection: Bool = true,
+                     progress: @escaping @Sendable (Double) -> Void) async throws {
         let fetch = Fetch(destination: destination, progress: progress)
-        let session = URLSession(configuration: .ephemeral, delegate: fetch, delegateQueue: nil)
+        let configuration = URLSessionConfiguration.ephemeral
+        if !onAnyConnection {
+            configuration.allowsExpensiveNetworkAccess = false
+            configuration.allowsConstrainedNetworkAccess = false
+        }
+        let session = URLSession(configuration: configuration, delegate: fetch, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
         let task = session.downloadTask(with: url)
         try await withTaskCancellationHandler {

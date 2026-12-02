@@ -79,6 +79,11 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     public var modelDownloadFailed = false
     /// How many of the files are pictures and films read by what they show (none without a picture model).
     public var pictures = 0
+    /// While the picture model is being fetched (once; `SemanticModelDownload.pictures`): how far, from 0 to
+    /// 1. Documents are indexed and searched meanwhile; pictures are found by their words until it is in.
+    public var pictureModelDownload: Double?
+    /// True when the picture model could not be fetched: it is tried again when the app next starts.
+    public var pictureModelDownloadFailed = false
 
     public init() {}
 }
@@ -825,7 +830,8 @@ public final class SemanticIndex: @unchecked Sendable {
     /// What is said in films and recordings; nil when they are found by their names alone.
     private let transcripts: TranscriptStore?
     /// The model that reads pictures by what they show; nil when pictures are found by their words alone.
-    private let pictures: (any PictureEmbedding)?
+    /// (Guarded by the lock; changed with `use(pictures:)`.)
+    private var pictures: (any PictureEmbedding)?
     /// A few pictures out of a film, which the picture model reads as it reads a picture (tests put a
     /// stand-in in its place).
     var filmFrames: @Sendable (URL) -> [CGImage] = { FilmFrames.frames(of: $0) }
@@ -861,6 +867,40 @@ public final class SemanticIndex: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return state
+    }
+
+    /// The picture model in use; nil when pictures are found by their words alone.
+    public var pictureModel: (any PictureEmbedding)? { lock.withLock { pictures } }
+
+    /// Whether any file in the index is a picture or a film: what a picture model would have to read.
+    public var holdsPicturesOrFilms: Bool {
+        let paths = lock.withLock { files }
+        return paths.contains {
+            let url = URL(fileURLWithPath: $0)
+            return DocumentText.kind(of: url) == .picture || Self.isFilm(url)
+        }
+    }
+
+    /// Reads pictures with this model from now on, or with none. With another model than before, what the
+    /// earlier one made of the pictures is dropped, and the pictures in the index are read again by the
+    /// next build (with a model, the films too): by what they show, or, without a model, with the few words
+    /// for what they show among their text again. The documents stay as they are. Not to be called while a
+    /// build runs (the service calls both from one queue).
+    public func use(pictures model: (any PictureEmbedding)?) {
+        lock.lock()
+        defer { lock.unlock() }
+        // The same model again: the one in use stays, with what it has loaded.
+        guard model?.name != pictures?.name || model?.dimension != pictures?.dimension else { return }
+        pictures = model
+        pictureFile = []
+        pictureUnit = []
+        filmsShown = [:]
+        state.pictures = 0
+        for (place, path) in files.enumerated() {
+            let url = URL(fileURLWithPath: path)
+            if DocumentText.kind(of: url) == .picture || (model != nil && Self.isFilm(url)) { stamps[place] = .unfinished }
+        }
+        state.revision += 1
     }
 
     // MARK: Building
@@ -977,6 +1017,7 @@ public final class SemanticIndex: @unchecked Sendable {
         let (oldFiles, oldStamps, oldPassageFile, oldSnippets, oldVectors) = (files, stamps, passageFile, snippets, keptVectors)
         let (oldPictureFile, oldPictureUnit) = (pictureFile, pictureUnit)
         let (oldWords, oldWordStarts) = (rareMarks, rareStarts)
+        let pictures = self.pictures
         let keeping = !fresh && !oldFiles.isEmpty && oldStamps.count == oldFiles.count
         state.changedOnly = keeping
         // How long reading everything took is kept while only what changed is read.
@@ -1077,7 +1118,6 @@ public final class SemanticIndex: @unchecked Sendable {
         if !documents.isEmpty { onProgress?(status) }
 
         let embedding = self.embedding
-        let pictures = self.pictures
         let progress = NSLock()
         nonisolated(unsafe) var next = 0
         nonisolated(unsafe) var read: [Read] = kept
@@ -1408,6 +1448,7 @@ public final class SemanticIndex: @unchecked Sendable {
         let names = self.names
         let pictureFile = self.pictureFile, pictureUnit = self.pictureUnit
         let rareMarks = self.rareMarks, rareStarts = self.rareStarts
+        let pictures = self.pictures
         lock.unlock()
         guard count > 0, raw.count == dimension else { return [] }
         let wanted = Self.unitVector(raw, centre: centre)
@@ -1503,8 +1544,8 @@ public final class SemanticIndex: @unchecked Sendable {
     /// Gets the picture model ready to be asked for words (it loads when first used, which takes a moment):
     /// called when a search is likely to follow.
     public func prepareToSearch() {
-        guard pictures != nil, lock.withLock({ !pictureFile.isEmpty }) else { return }
-        pictures?.prepare()
+        let model = lock.withLock { pictureFile.isEmpty ? nil : pictures }
+        model?.prepare()
     }
 
     /// How much higher a file scores that holds every rare word asked for.
@@ -1580,6 +1621,7 @@ public final class SemanticIndex: @unchecked Sendable {
     /// Takes up the index kept on disk. False when there is none that fits this model.
     @discardableResult
     public func load() -> Bool {
+        let pictures = lock.withLock { self.pictures }
         guard let folder, let json = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
               let saved = try? JSONDecoder().decode(Saved.self, from: json), (4...Saved.current).contains(saved.version),
               saved.model == embedding.name, saved.dimension == embedding.dimension,
@@ -1650,6 +1692,16 @@ public protocol SemanticSearching: AnyObject, Sendable {
     /// Reads these folders from now on: what is in them is indexed, what is only in the folders read before
     /// is taken out of the index.
     func setFolders(_ folders: [URL])
+    /// Whether pictures and films are read by what they show: as chosen with `setPictures`, or, when
+    /// nothing was chosen, when the picture model is here or the disk has room to spare for it (it is then
+    /// fetched once the folders hold a picture or a film).
+    var readsPictures: Bool { get }
+    /// Reads pictures and films by what they show from now on (the picture model is fetched when it is not
+    /// here), or no longer (the model is taken off the disk again).
+    func setPictures(_ wanted: Bool)
+    /// A search is about to be asked for (someone is typing one): what answers it is made ready meanwhile,
+    /// and kept ready. Returns at once.
+    func prepareToSearch()
 }
 
 extension SemanticIndexStatus {
@@ -1662,6 +1714,9 @@ public extension SemanticSearching {
     func changes() -> AsyncStream<SemanticIndexStatus> { AsyncStream { $0.finish() } }
     func startWatching() {}
     func setFolders(_ folders: [URL]) {}
+    var readsPictures: Bool { false }
+    func setPictures(_ wanted: Bool) {}
+    func prepareToSearch() {}
 }
 
 /// The app's own: Apple's model, an index kept in `store`, everything on a queue of its own. Once
@@ -1682,6 +1737,22 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     private let fallback: @Sendable () -> (any TextEmbedding)?
     /// The picture model kept in a models folder, if there is one: pictures are then read by what they show.
     private let picturesIn: @Sendable (URL) -> (any PictureEmbedding)?
+    /// Fetches the picture model into `models` when it is wanted and not there (once per launch); nil never
+    /// to fetch.
+    private let pictureDownload: (any SemanticModelFetching)?
+    /// How much room is free on the disk that holds a folder, in bytes; nil when it cannot be told.
+    private let freeRoom: @Sendable (URL) -> Int64?
+    /// Whether pictures are read by what they show: yes or no as chosen, nil while nothing was chosen (then
+    /// it goes by the room on the disk, `roomForPictures`). Guarded by `lock`, as the four below.
+    private var picturesChosen: Bool?
+    private var pictureFetch: Double?
+    private var pictureFetchTried = false
+    private var pictureFetchFailed = false
+    /// The fetch of the picture model that is running, to give it up when pictures are chosen off.
+    private var pictureFetching: Task<Void, Never>?
+    /// With at least this much room free on the disk (10 GB) the picture model is fetched without being
+    /// asked for: it takes less than a tenth of that.
+    public static let roomForPictures: Int64 = 10_000_000_000
     /// How far a fetch of the model is (nil when none runs), whether one was tried this launch, and
     /// whether it failed. Guarded by `lock`.
     private var downloadProgress: Double?
@@ -1727,17 +1798,35 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// of a second when nothing changed.
     var checkInterval: TimeInterval = 15 * 60
 
+    /// `pictures`: whether pictures are read by what they show, as it was chosen (nil: nothing chosen, so it
+    /// goes by the room on the disk); `pictureDownload` fetches the picture model when it is wanted and not
+    /// in `models`.
     public convenience init(folders: [URL], store: URL, models: URL? = nil, download: (any SemanticModelFetching)? = nil,
-                            transcriber: (any MediaTranscribing)? = AppleMediaTranscriber()) {
+                            transcriber: (any MediaTranscribing)? = AppleMediaTranscriber(),
+                            pictures: Bool? = nil, pictureDownload: (any SemanticModelFetching)? = nil) {
         self.init(folders: folders, store: store, models: models, download: download,
                   modelIn: { CoreMLTextEmbedding.first(in: $0) }, fallback: { AppleTextEmbedding() }, transcriber: transcriber,
-                  picturesIn: { CoreMLPictureEmbedding.first(in: $0) })
+                  picturesIn: { CoreMLPictureEmbedding.first(in: $0) }, pictures: pictures, pictureDownload: pictureDownload)
+    }
+
+    /// The room free on the disk that holds a folder: what the system counts as free for things the user
+    /// asked for (what it can clear away included), or, where it does not tell that (it answers 0 to a
+    /// process outside a login session, and for some disks), what is plainly free.
+    static func freeRoom(at folder: URL) -> Int64? {
+        var place = folder
+        // (The folder may not be made yet: the nearest one above it that is there.)
+        while !FileManager.default.fileExists(atPath: place.path), place.path != "/" { place = place.deletingLastPathComponent() }
+        let values = try? place.resourceValues(forKeys: [.volumeAvailableCapacityForImportantUsageKey, .volumeAvailableCapacityKey])
+        if let room = values?.volumeAvailableCapacityForImportantUsage, room > 0 { return room }
+        return values?.volumeAvailableCapacity.map(Int64.init)
     }
 
     /// For tests: stand-ins for the models a folder holds and for Apple's model.
     init(folders: [URL], store: URL, models: URL?, download: (any SemanticModelFetching)?,
          modelIn: @escaping @Sendable (URL) -> (any TextEmbedding)?, fallback: @escaping @Sendable () -> (any TextEmbedding)?,
-         transcriber: (any MediaTranscribing)?, picturesIn: @escaping @Sendable (URL) -> (any PictureEmbedding)? = { _ in nil }) {
+         transcriber: (any MediaTranscribing)?, picturesIn: @escaping @Sendable (URL) -> (any PictureEmbedding)? = { _ in nil },
+         pictures: Bool? = nil, pictureDownload: (any SemanticModelFetching)? = nil,
+         freeRoom: @escaping @Sendable (URL) -> Int64? = { LiveSemanticSearch.freeRoom(at: $0) }) {
         chosenFolders = folders
         self.store = store
         self.models = models
@@ -1745,6 +1834,9 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         self.modelIn = modelIn
         self.fallback = fallback
         self.picturesIn = picturesIn
+        self.pictureDownload = pictureDownload
+        self.freeRoom = freeRoom
+        picturesChosen = pictures
         self.transcriber = transcriber
         transcripts = transcriber == nil ? nil : TranscriptStore(file: store.appendingPathComponent("transcripts.json"))
     }
@@ -1766,6 +1858,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         modelIn = { _ in nil }
         fallback = { nil }
         picturesIn = { _ in nil }
+        pictureDownload = nil
+        freeRoom = { _ in nil }
         self.transcripts = transcripts
         self.transcriber = transcriber
         self.index = index
@@ -1798,13 +1892,135 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     }
 
     private func adopt(_ embedding: any TextEmbedding) -> SemanticIndex {
-        let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts, pictures: models.flatMap(picturesIn))
+        // The picture model that is here is used unless pictures were chosen not to be read that way.
+        let here = lock.withLock({ picturesChosen }) == false ? nil : models.flatMap(picturesIn)
+        let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts, pictures: here)
         made.load()
         lock.withLock {
             index = made
             triedModel = true
         }
+        settlePictures(for: made, here: here)
         return made
+    }
+
+    // MARK: Pictures by what they show
+
+    public var readsPictures: Bool {
+        lock.lock()
+        let chosen = picturesChosen
+        let inUse = index?.pictureModel != nil || pictureFetch != nil
+        lock.unlock()
+        if let chosen { return chosen }
+        if inUse { return true }
+        guard let models else { return false }
+        if Self.holdsPictureModel(models) { return true }
+        return pictureDownload != nil && (freeRoom(models) ?? 0) >= Self.roomForPictures
+    }
+
+    public func setPictures(_ wanted: Bool) {
+        let running = lock.withLock { () -> Task<Void, Never>? in
+            picturesChosen = wanted
+            // Asked for by hand: a fetch that failed earlier is tried again.
+            pictureFetchTried = false
+            pictureFetchFailed = false
+            return wanted ? nil : pictureFetching
+        }
+        // No longer wanted: a fetch on its way is given up.
+        running?.cancel()
+        queue.async { [self] in
+            guard let index = lock.withLock({ index }) else { return }
+            settlePictures(for: index)
+            tell(told(index.status))
+            scheduleUpdate(after: 1)
+        }
+    }
+
+    /// Brings the picture model in line with what is wanted (on the queue, between builds). Chosen off:
+    /// none is used, and the one on the disk is taken off it. Otherwise the one on the disk is used. When
+    /// there is none it is fetched, once per launch: at once when it was asked for; when nothing was chosen,
+    /// only if the disk has room to spare and the index holds a picture or a film to read with it, and then
+    /// not over a connection that costs (`SemanticModelFetching.sparing`).
+    /// `here`: the model already found in the models folder, when the caller looked.
+    private func settlePictures(for index: SemanticIndex, here: (any PictureEmbedding)? = nil) {
+        guard let models else { return }
+        lock.lock()
+        let chosen = picturesChosen
+        let fetching = pictureFetch != nil
+        let tried = pictureFetchTried
+        lock.unlock()
+        if chosen == false {
+            index.use(pictures: nil)
+            Self.removePictureModels(in: models)
+            return
+        }
+        guard index.pictureModel == nil else { return }
+        if let model = here ?? picturesIn(models) {
+            index.use(pictures: model)
+            return
+        }
+        guard let pictureDownload, !fetching, !tried else { return }
+        let asked = chosen == true
+        guard asked || ((freeRoom(models) ?? 0) >= Self.roomForPictures && index.holdsPicturesOrFilms) else { return }
+        let fetch = asked ? pictureDownload : pictureDownload.sparing
+        lock.withLock {
+            pictureFetch = 0
+            pictureFetchTried = true
+        }
+        let task = Task.detached(priority: .utility) { [self] in
+            let fetched: Bool
+            do {
+                try await fetch.install(into: models) { [weak self] fraction in self?.fetchedPictures(fraction) }
+                fetched = true
+            } catch {
+                fetched = false
+            }
+            // Given up because it was chosen off meanwhile: that is no failure, and no try either.
+            let givenUp = !fetched && Task.isCancelled
+            lock.withLock {
+                pictureFetch = nil
+                pictureFetching = nil
+                pictureFetchFailed = !fetched && !givenUp
+                if givenUp { pictureFetchTried = false }
+            }
+            await onQueue { [self] in
+                // (Chosen off while the model was on its way: it goes again. Given up and asked for again
+                // before the fetch had stopped: it is fetched anew.)
+                if fetched || givenUp { settlePictures(for: index) }
+                tell(told(index.status))
+            }
+            guard fetched else { return }
+            // The part that reads a question is made ready now: the first time ever that takes the system
+            // some ten seconds, which no first search should have to wait for.
+            if let model = index.pictureModel { asking.async { model.prepare() } }
+            scheduleUpdate(after: 1)
+        }
+        lock.withLock { if pictureFetch != nil { pictureFetching = task } }
+    }
+
+    /// Notes how far the picture model's fetch is, telling listeners at each whole percent.
+    private func fetchedPictures(_ fraction: Double) {
+        let changed: Bool = lock.withLock {
+            guard let before = pictureFetch else { return false }
+            pictureFetch = fraction
+            return Int(fraction * 100) != Int(before * 100)
+        }
+        if changed, let index = lock.withLock({ index }) { tell(told(index.status)) }
+    }
+
+    /// The folders in a models folder that hold a picture model: the ones with its description
+    /// (`picture.json`).
+    private static func pictureModelFolders(in models: URL) -> [URL] {
+        ((try? FileManager.default.contentsOfDirectory(at: models, includingPropertiesForKeys: nil)) ?? [])
+            .filter { FileManager.default.fileExists(atPath: $0.appendingPathComponent("picture.json").path) }
+    }
+
+    /// Whether a models folder holds a picture model (told without loading it).
+    static func holdsPictureModel(_ models: URL) -> Bool { !pictureModelFolders(in: models).isEmpty }
+
+    /// Takes the picture models off the disk.
+    static func removePictureModels(in models: URL) {
+        for folder in pictureModelFolders(in: models) { try? FileManager.default.removeItem(at: folder) }
     }
 
     /// What is said while there is no index: how far the model's fetch is, or that there is no model.
@@ -1863,6 +2079,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         lock.lock()
         (told.videosWaiting, told.recordingsWaiting) = waiting
         told.modelDownloadFailed = downloadFailed
+        told.pictureModelDownload = pictureFetch
+        told.pictureModelDownloadFailed = pictureFetchFailed
         lock.unlock()
         return told
     }
@@ -1876,6 +2094,13 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     }
 
     /// What the index holds, at once: while a build runs this says so and how far it is.
+    /// (The part of the picture model that reads a question is let go when no one has asked for a while, and
+    /// takes a few seconds to load again: it loads while the question is typed.)
+    public func prepareToSearch() {
+        guard let known = lock.withLock({ index }) else { return }
+        asking.async { known.prepareToSearch() }
+    }
+
     public func status() async -> SemanticIndexStatus {
         let known = lock.withLock { index }
         // Whoever asks what the index holds is about to search it (the page asks when it is shown).
@@ -1933,6 +2158,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             lastBuildEnded = ProcessInfo.processInfo.systemUptime
             lastBuildWasFresh = fresh
             lock.unlock()
+            // (The folders may hold pictures now that nothing was fetched for before.)
+            settlePictures(for: index)
             return told(done)
         }
         tell(done)
