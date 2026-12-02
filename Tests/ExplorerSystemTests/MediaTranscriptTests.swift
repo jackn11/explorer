@@ -281,7 +281,9 @@ import Testing
         service.checkInterval = 0.3
         service.startWatching(firstLookAfter: 3600)
         defer { service.stopWatching() }
-        #expect(await eventually(5) { index.status.files == 1 })
+        // (Longer than a build waits for Spotlight to say when files were last opened, five seconds at
+        // most: on a busy Mac the first look can take that long.)
+        #expect(await eventually { index.status.files == 1 })
     }
 
     // MARK: Real speech

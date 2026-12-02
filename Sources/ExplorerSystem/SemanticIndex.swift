@@ -301,6 +301,55 @@ public enum TextChunker {
     }
 }
 
+/// Work that may not answer in time, asked on a thread of its own and waited for only so long. One that
+/// ran out of time goes on by itself (stopping it would mean waiting for it), and until it has ended no
+/// other is started: whoever asks meanwhile gets no answer at once, and no waiting thread is left behind
+/// for each ask.
+final class TimedQuestion<Answer: Sendable>: @unchecked Sendable {
+    private let lock = NSLock()
+    /// Whether one that ran out of time is still on its way.
+    private var late = false
+    private var count = 0
+    /// How often the work was started.
+    var asked: Int { lock.withLock { count } }
+
+    /// The answer of `work`, or nil when it did not come within `limit` seconds, or when an earlier one that
+    /// ran out of time has not ended yet (then `work` is not run).
+    func ask(waitingAtMost limit: TimeInterval, _ work: @escaping @Sendable () -> Answer) -> Answer? {
+        let goes = lock.withLock { () -> Bool in
+            guard !late else { return false }
+            count += 1
+            return true
+        }
+        guard goes else { return nil }
+        let answered = DispatchSemaphore(value: 0)
+        let box = Box()
+        Thread.detachNewThread { [self] in
+            let answer = work()
+            lock.withLock {
+                box.answer = answer
+                // (Nobody waits any more: the next ask may go.)
+                if box.givenUp { late = false }
+            }
+            answered.signal()
+        }
+        if answered.wait(timeout: .now() + limit) == .success { return lock.withLock { box.answer } }
+        return lock.withLock {
+            // (It may have answered just now.)
+            if let answer = box.answer { return answer }
+            box.givenUp = true
+            late = true
+            return nil
+        }
+    }
+
+    /// What one ask and its thread share. (Guarded by the lock.)
+    private final class Box: @unchecked Sendable {
+        var answer: Answer?
+        var givenUp = false
+    }
+}
+
 /// The text of a document, by the kind of file it is. Everything here reads the disk: call it off the main
 /// thread.
 public enum DocumentText {
@@ -636,32 +685,30 @@ public enum DocumentText {
     ///
     /// Spotlight is waited for no longer than `limit` seconds: while it is busy (thousands of files have just
     /// arrived, say) it can take minutes to answer, and the dates only order what is read. Without them the
-    /// documents go by when they were last changed.
+    /// documents go by when they were last changed. A question that was not answered in its time goes on by
+    /// itself, and until it has ended no other is asked (`TimedQuestion`).
     static func lastOpenedDates(under roots: [URL], waitingAtMost limit: TimeInterval = 5) -> [String: TimeInterval] {
-        guard !roots.isEmpty,
-              let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemLastUsedDate == *" as CFString, [kMDItemPath, kMDItemLastUsedDate] as CFArray, nil)
-        else { return [:] }
-        MDQuerySetSearchScope(query, roots.map(\.path) as CFArray, 0)
-        let answered = DispatchSemaphore(value: 0)
-        nonisolated(unsafe) let asked = query
-        nonisolated(unsafe) var ran = false
-        Thread.detachNewThread {
-            ran = MDQueryExecute(asked, CFOptionFlags(kMDQuerySynchronous.rawValue))
-            answered.signal()
-        }
-        // Not answered in time: the question is left to end by itself, on its own thread, and nobody waits
-        // for it. (Stopping it from here would wait for the very answer that is late.)
-        guard answered.wait(timeout: .now() + limit) == .success, ran else { return [:] }
-        var dates: [String: TimeInterval] = [:]
-        for row in 0..<MDQueryGetResultCount(query) {
-            guard let raw = MDQueryGetResultAtIndex(query, row) else { continue }
-            let item = unsafeBitCast(raw, to: MDItem.self)
-            guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String,
-                  let date = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date else { continue }
-            dates[path] = date.timeIntervalSinceReferenceDate
-        }
-        return dates
+        guard !roots.isEmpty else { return [:] }
+        let paths = roots.map(\.path)
+        return spotlight.ask(waitingAtMost: limit) {
+            guard let query = MDQueryCreate(kCFAllocatorDefault, "kMDItemLastUsedDate == *" as CFString, [kMDItemPath, kMDItemLastUsedDate] as CFArray, nil)
+            else { return [:] }
+            MDQuerySetSearchScope(query, paths as CFArray, 0)
+            guard MDQueryExecute(query, CFOptionFlags(kMDQuerySynchronous.rawValue)) else { return [:] }
+            var dates: [String: TimeInterval] = [:]
+            for row in 0..<MDQueryGetResultCount(query) {
+                guard let raw = MDQueryGetResultAtIndex(query, row) else { continue }
+                let item = unsafeBitCast(raw, to: MDItem.self)
+                guard let path = MDItemCopyAttribute(item, kMDItemPath) as? String,
+                      let date = MDItemCopyAttribute(item, kMDItemLastUsedDate) as? Date else { continue }
+                dates[path] = date.timeIntervalSinceReferenceDate
+            }
+            return dates
+        } ?? [:]
     }
+
+    /// The questions asked of Spotlight: one unanswered at a time.
+    private static let spotlight = TimedQuestion<[String: TimeInterval]>()
 
     /// The documents under some folders, in the order of their paths. Hidden files and what is inside
     /// packages are left out; a package that is itself a document (a Keynote file kept as a folder) is one.
