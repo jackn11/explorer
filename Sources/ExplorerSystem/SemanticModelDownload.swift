@@ -9,15 +9,24 @@ public protocol SemanticModelFetching: Sendable {
     /// The same fetch for when nobody asked for it: kept off connections that cost (a phone's hotspot) and
     /// off Low Data Mode, where it fails at once instead (`SemanticModelDownload.Failure.costly`).
     var sparing: any SemanticModelFetching { get }
+    /// Takes away what a fetch that did not end kept in `models` to go on from: for when the model is no
+    /// longer wanted.
+    func forget(in models: URL)
 }
 
 public extension SemanticModelFetching {
     var sparing: any SemanticModelFetching { self }
+    func forget(in models: URL) {}
 }
 
 /// The search model, fetched once: Snowflake's arctic-embed-m v1.5 (Apache License 2.0), converted for
 /// Core ML, published as one zip beside Explorer's releases (about 200 MB). The zip is checked against the
 /// SHA-256 written here before anything in it is used, so only that exact file is ever unpacked.
+///
+/// A fetch that the connection cuts off goes on where it stopped: what has come of the zip is kept in a
+/// hidden file beside the models (`partFile`), and the next fetch asks the server for the rest alone. The
+/// check of the whole file against its SHA-256 is what makes that safe: a part that does not belong is
+/// found out there, and the zip is then fetched once more from its start.
 public struct SemanticModelDownload: SemanticModelFetching {
     /// The model's folder in the zip, and in the models folder.
     public let name: String
@@ -28,6 +37,13 @@ public struct SemanticModelDownload: SemanticModelFetching {
     let isModel: @Sendable (URL) -> Bool
     /// False to stay off connections that cost and off Low Data Mode (`sparing`).
     var onAnyConnection = true
+    /// How often one fetch takes the zip up again by itself after the connection cut it off, as long as
+    /// each try brought more of it.
+    var mostResumes = 5
+    /// How long it waits before taking it up again.
+    var resumeAfter: TimeInterval = 2
+    /// Changes the connection's settings before it is used (tests put a stand-in for the server here).
+    var prepare: @Sendable (URLSessionConfiguration) -> Void = { _ in }
 
     public var sparing: any SemanticModelFetching {
         var spared = self
@@ -78,14 +94,58 @@ public struct SemanticModelDownload: SemanticModelFetching {
         let files = FileManager.default
         try files.createDirectory(at: models, withIntermediateDirectories: true)
         Self.removeLeftovers(in: models)
-        // Everything happens in a hidden folder beside the models (the same disk, so the last step is a
-        // rename); the folder goes whatever happens.
+        // Everything but the zip happens in a hidden folder beside the models (the same disk, so the last
+        // step is a rename); the folder goes whatever happens.
         let work = models.appendingPathComponent(Self.workPrefix + UUID().uuidString, isDirectory: true)
         try files.createDirectory(at: work, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: work) }
-        let zip = work.appendingPathComponent("model.zip")
-        try await Fetch.file(from: url, to: zip, onAnyConnection: onAnyConnection, progress: progress)
-        guard try Self.sha256(of: zip) == sha256.lowercased() else { throw Failure.checksum }
+        // The zip comes into a file of its own beside the models, which stays when the connection fails,
+        // for the next fetch to go on from. Only one fetch at a time writes to it: a second one (another
+        // copy of the program) fetches the whole zip into its work folder, as before.
+        let part = partFile(in: models)
+        let hold = PartHold(part)
+        let zip = hold == nil ? work.appendingPathComponent("model.zip") : part
+        var keepsPart = false
+        defer {
+            if hold != nil, !keepsPart { try? files.removeItem(at: part) }
+            hold?.release()
+        }
+        func size() -> Int64 { ((try? files.attributesOfItem(atPath: zip.path))?[.size] as? NSNumber)?.int64Value ?? 0 }
+        /// Fetches the zip, taking it up again by itself when the connection cuts it off, as long as each
+        /// try brought more of it. True when part of it was there before and the server sent the rest.
+        func fetch(fromTheStart: Bool) async throws -> Bool {
+            var resumed = false
+            var tries = 0
+            var from = fromTheStart ? 0 : size()
+            // (Emptied, not taken away: the file is the one this fetch holds.)
+            if fromTheStart { truncate(zip.path, 0) }
+            while true {
+                do {
+                    if try await Fetch.file(from: url, to: zip, onAnyConnection: onAnyConnection, prepare: prepare, progress: progress) { resumed = true }
+                    return resumed
+                } catch let failure as Failure {
+                    guard case .download = failure, !Task.isCancelled, tries < mostResumes, size() > from else { throw failure }
+                    tries += 1
+                    from = size()
+                    try await Task.sleep(for: .seconds(resumeAfter))
+                }
+            }
+        }
+        do {
+            var resumed = try await fetch(fromTheStart: hold == nil)
+            var sum = try Self.sha256(of: zip)
+            if sum != sha256.lowercased(), resumed {
+                // What was kept from an earlier fetch was no part of this file: once more, from the start.
+                resumed = try await fetch(fromTheStart: true)
+                sum = try Self.sha256(of: zip)
+            }
+            guard sum == sha256.lowercased() else { throw Failure.checksum }
+        } catch {
+            // What has come stays for the next fetch when it was the connection that failed (or costs):
+            // not when the model is no longer wanted, and not when what came is not the published file.
+            if let failure = error as? Failure, failure != .checksum, failure != .unpack, !Task.isCancelled, size() > 0 { keepsPart = true }
+            throw error
+        }
         let unpacked = work.appendingPathComponent("unpacked", isDirectory: true)
         guard await Self.unzip(zip, into: unpacked) else { throw Failure.unpack }
         let model = unpacked.appendingPathComponent(name, isDirectory: true)
@@ -105,6 +165,21 @@ public struct SemanticModelDownload: SemanticModelFetching {
         progress(1)
     }
 
+    /// Where what has come of the zip is kept between fetches: a hidden file in the models folder, named
+    /// after the model and the start of the zip's SHA-256 (another zip's part is never taken for this one's).
+    func partFile(in models: URL) -> URL {
+        models.appendingPathComponent(Self.partPrefix + name + "-" + sha256.lowercased().prefix(12) + ".zip")
+    }
+
+    public func forget(in models: URL) {
+        try? FileManager.default.removeItem(at: partFile(in: models))
+    }
+
+    /// What the hidden files that hold part of a zip are named after.
+    static let partPrefix = ".part-"
+    /// A part no fetch has added to for this long is taken away (ten days).
+    static let partAge: TimeInterval = 10 * 24 * 3600
+
     /// What the hidden folders a fetch works in are named after.
     static let workPrefix = ".incoming-"
     /// A work folder older than this was left by a fetch that did not end (the program was ended in the
@@ -113,13 +188,18 @@ public struct SemanticModelDownload: SemanticModelFetching {
 
     /// Takes away the work folders earlier fetches left behind (each can hold the whole zip and what was
     /// unpacked of it). One that is new enough to belong to a fetch still running (in another copy of the
-    /// program) stays.
-    static func removeLeftovers(in models: URL, olderThan age: TimeInterval = leftoverAge) {
+    /// program) stays. A part of a zip stays for the next fetch to go on from, unless none has added to it
+    /// for a long time.
+    static func removeLeftovers(in models: URL, olderThan age: TimeInterval = leftoverAge, partsOlderThan partAge: TimeInterval = partAge) {
         let files = FileManager.default
-        for folder in (try? files.contentsOfDirectory(at: models, includingPropertiesForKeys: [.creationDateKey], options: [])) ?? []
-        where folder.lastPathComponent.hasPrefix(workPrefix) {
-            let made = (try? folder.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
-            if Date().timeIntervalSince(made) > age { try? files.removeItem(at: folder) }
+        for item in (try? files.contentsOfDirectory(at: models, includingPropertiesForKeys: [.creationDateKey, .contentModificationDateKey], options: [])) ?? [] {
+            if item.lastPathComponent.hasPrefix(workPrefix) {
+                let made = (try? item.resourceValues(forKeys: [.creationDateKey]))?.creationDate ?? .distantPast
+                if Date().timeIntervalSince(made) > age { try? files.removeItem(at: item) }
+            } else if item.lastPathComponent.hasPrefix(partPrefix) {
+                let changed = (try? item.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate ?? .distantPast
+                if Date().timeIntervalSince(changed) > partAge { try? files.removeItem(at: item) }
+            }
         }
     }
 
@@ -148,33 +228,77 @@ public struct SemanticModelDownload: SemanticModelFetching {
     }
 }
 
-/// One file downloaded to a place, telling how far it is. The session's delegate, so called on the
-/// session's own queue; `lock` guards `result` and `continuation`, which the calls share.
-private final class Fetch: NSObject, URLSessionDownloadDelegate, @unchecked Sendable {
-    private let destination: URL
+/// The one fetch that may write to a part of a zip: the file is opened (made when it is not there) and
+/// locked for as long as this is held. Nil when another fetch holds it.
+private final class PartHold: @unchecked Sendable {
+    private let descriptor: Int32
+
+    init?(_ file: URL) {
+        let opened = open(file.path, O_RDWR | O_CREAT, 0o644)
+        guard opened >= 0 else { return nil }
+        guard flock(opened, LOCK_EX | LOCK_NB) == 0 else {
+            close(opened)
+            return nil
+        }
+        descriptor = opened
+    }
+
+    func release() {
+        flock(descriptor, LOCK_UN)
+        close(descriptor)
+    }
+}
+
+/// One file fetched to a place, telling how far it is. What the place already holds is taken for the start
+/// of the file: the server is asked for the rest alone, and what comes is written after it (a server that
+/// sends the whole file instead has it written from the start). The session's delegate, so called on the
+/// session's own queue; `lock` guards what the calls share.
+private final class Fetch: NSObject, URLSessionDataDelegate, @unchecked Sendable {
     private let progress: @Sendable (Double) -> Void
     private let lock = NSLock()
-    private var result: Result<Void, Error>?
-    private var continuation: CheckedContinuation<Void, Error>?
+    private let file: FileHandle
+    /// How much of the file was there when the server was asked, and how much is there now.
+    private let had: Int64
+    private var have: Int64
+    /// The size of the whole file, when the server said.
+    private var whole: Int64?
+    /// True once the server has answered that it sends the rest alone.
+    private var resumed = false
+    private var ended = false
+    private var failure: SemanticModelDownload.Failure?
+    private var continuation: CheckedContinuation<Bool, Error>?
 
-    private init(destination: URL, progress: @escaping @Sendable (Double) -> Void) {
-        self.destination = destination
+    private init(file: FileHandle, had: Int64, progress: @escaping @Sendable (Double) -> Void) {
+        self.file = file
+        self.had = had
+        have = had
         self.progress = progress
     }
 
+    /// True when part of the file was there before and the server sent the rest of it.
     static func file(from url: URL, to destination: URL, onAnyConnection: Bool = true,
-                     progress: @escaping @Sendable (Double) -> Void) async throws {
-        let fetch = Fetch(destination: destination, progress: progress)
+                     prepare: @Sendable (URLSessionConfiguration) -> Void = { _ in },
+                     progress: @escaping @Sendable (Double) -> Void) async throws -> Bool {
+        if !FileManager.default.fileExists(atPath: destination.path) { FileManager.default.createFile(atPath: destination.path, contents: nil) }
+        guard let file = try? FileHandle(forUpdating: destination), let had = try? file.seekToEnd() else {
+            throw SemanticModelDownload.Failure.download("the file could not be kept")
+        }
+        let fetch = Fetch(file: file, had: Int64(had), progress: progress)
         let configuration = URLSessionConfiguration.ephemeral
         if !onAnyConnection {
             configuration.allowsExpensiveNetworkAccess = false
             configuration.allowsConstrainedNetworkAccess = false
         }
+        prepare(configuration)
         let session = URLSession(configuration: configuration, delegate: fetch, delegateQueue: nil)
         defer { session.finishTasksAndInvalidate() }
-        let task = session.downloadTask(with: url)
-        try await withTaskCancellationHandler {
-            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData)
+        // (As it is on the server: a file packed again on its way could not be taken up in the middle.)
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        if had > 0 { request.setValue("bytes=\(had)-", forHTTPHeaderField: "Range") }
+        let task = session.dataTask(with: request)
+        return try await withTaskCancellationHandler {
+            try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Bool, Error>) in
                 fetch.lock.withLock { fetch.continuation = continuation }
                 task.resume()
             }
@@ -183,41 +307,86 @@ private final class Fetch: NSObject, URLSessionDownloadDelegate, @unchecked Send
         }
     }
 
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didWriteData bytesWritten: Int64,
-                    totalBytesWritten: Int64, totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        // Short of the end: unpacking and checking come after.
-        progress(min(0.99, Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)))
-    }
-
-    func urlSession(_ session: URLSession, downloadTask: URLSessionDownloadTask, didFinishDownloadingTo location: URL) {
-        // The file is gone when this returns: it is moved now.
-        let outcome: Result<Void, Error>
-        if let http = downloadTask.response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
-            outcome = .failure(SemanticModelDownload.Failure.download("the server answered \(http.statusCode)"))
-        } else {
-            do {
-                try FileManager.default.moveItem(at: location, to: destination)
-                outcome = .success(())
-            } catch {
-                outcome = .failure(SemanticModelDownload.Failure.download("the file could not be kept"))
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive response: URLResponse,
+                    completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void) {
+        let goesOn: Bool = lock.withLock {
+            // (A file address, as tests use, answers with no status: the whole file comes.)
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 200
+            switch status {
+            case 206:
+                // The rest alone, from where the file ends: anything else is not what was asked for.
+                let range = (response as? HTTPURLResponse)?.value(forHTTPHeaderField: "Content-Range") ?? ""
+                guard had > 0, let (start, total) = Self.range(range), start == had else {
+                    failure = .download("the server sent another part than was asked for")
+                    return false
+                }
+                resumed = true
+                whole = total ?? (response.expectedContentLength > 0 ? had + response.expectedContentLength : nil)
+                return true
+            case 200..<300:
+                // The whole file: what was there is written over.
+                do {
+                    try file.truncate(atOffset: 0)
+                    try file.seek(toOffset: 0)
+                } catch {
+                    failure = .download("the file could not be kept")
+                    return false
+                }
+                have = 0
+                whole = response.expectedContentLength > 0 ? response.expectedContentLength : nil
+                return true
+            case 416 where had > 0:
+                // Nothing after what is there: the whole file is here already (the check of it follows).
+                resumed = true
+                ended = true
+                return false
+            default:
+                failure = .download("the server answered \(status)")
+                return false
             }
         }
-        lock.withLock { result = outcome }
+        completionHandler(goesOn ? .allow : .cancel)
+    }
+
+    /// "bytes 100-999/1000" as where the part starts and how long the whole is (nil when it is not said).
+    static func range(_ header: String) -> (start: Int64, total: Int64?)? {
+        let parts = header.split(whereSeparator: { $0 == " " || $0 == "-" || $0 == "/" })
+        guard parts.count >= 3, parts[0].lowercased() == "bytes", let start = Int64(parts[1]) else { return nil }
+        return (start, parts.count > 3 ? Int64(parts[3]) : nil)
+    }
+
+    func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        let fraction: Double? = lock.withLock {
+            guard failure == nil else { return nil }
+            do {
+                try file.write(contentsOf: data)
+            } catch {
+                // (The disk is full, say.)
+                failure = .download("the file could not be kept")
+                dataTask.cancel()
+                return nil
+            }
+            have += Int64(data.count)
+            guard let whole, whole > 0 else { return nil }
+            // Short of the end: unpacking and checking come after.
+            return min(0.99, Double(have) / Double(whole))
+        }
+        if let fraction { progress(fraction) }
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
-        let outcome: Result<Void, Error> = lock.withLock {
+        let (outcome, waiting): (Result<Bool, Error>, CheckedContinuation<Bool, Error>?) = lock.withLock {
+            try? file.close()
+            defer { continuation = nil }
+            if let failure { return (.failure(failure), continuation) }
+            if ended { return (.success(resumed), continuation) }
             if let error {
                 // (A fetch kept off costly connections is refused at once on one, with the reason.)
-                if (error as? URLError)?.networkUnavailableReason != nil { return .failure(SemanticModelDownload.Failure.costly) }
-                return .failure(SemanticModelDownload.Failure.download(error.localizedDescription))
+                if (error as? URLError)?.networkUnavailableReason != nil { return (.failure(SemanticModelDownload.Failure.costly), continuation) }
+                return (.failure(SemanticModelDownload.Failure.download(error.localizedDescription)), continuation)
             }
-            return result ?? .failure(SemanticModelDownload.Failure.download("nothing came"))
-        }
-        let waiting = lock.withLock { () -> CheckedContinuation<Void, Error>? in
-            defer { continuation = nil }
-            return continuation
+            if let whole, have < whole { return (.failure(SemanticModelDownload.Failure.download("the connection closed early")), continuation) }
+            return (.success(resumed), continuation)
         }
         waiting?.resume(with: outcome)
     }

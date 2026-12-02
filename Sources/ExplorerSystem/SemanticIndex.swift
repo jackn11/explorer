@@ -2206,6 +2206,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         if chosen == false {
             index.use(pictures: nil)
             Self.removePictureModels(in: models)
+            // (And what a fetch that did not end kept of it.)
+            pictureDownload?.forget(in: models)
             return
         }
         guard index.pictureModel == nil else { return }
