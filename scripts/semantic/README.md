@@ -20,10 +20,12 @@ The one Explorer was tuned with is Snowflake's arctic-embed-m-v1.5 (Apache 2.0).
     mv OUT ~/Library/Application\ Support/Explorer/SemanticModels/snowflake-arctic-embed-m-v1.5
 
 `convert.py` prints how close the converted model is to the original. Keep `transformers` below 5: newer
-ones trace an operation coremltools cannot convert. The model is converted for a few fixed lengths (32 to
-512 pieces): a model that takes any length is prepared anew by Core ML for every new length, and indexing
-then takes minutes. The last argument, 0.33, is the score from which a match counts as close to what was
-asked; under it the page greys a match out as only the nearest there is.
+ones trace an operation coremltools cannot convert. The model is exported as a static multi-function ML
+Program (`embed_32`, `embed_64`, `embed_128`, `embed_256`, `embed_512`) with shared weights rather than
+`EnumeratedShapes`, eliminating dynamic `shape`/`tile`/`reshape` MIL ops so Core ML compiles the graph onto
+the Apple Neural Engine (~1–4% host CPU instead of 300–400% CPU). The last argument, 0.33, is the score from
+which a match counts as close to what was asked; under it the page greys a match out as only the nearest
+there is.
 
 Explorer cuts text into the model's pieces with its own tokenizer (`WordPieceTokenizer`), which gives the
 same numbers as the original for this model.
