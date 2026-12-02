@@ -77,6 +77,25 @@ public struct WordPieceTokenizer: Sendable {
     /// The text as the model reads it before it is cut: control characters out, every kind of space a plain
     /// space, spaces round Chinese characters, accents off and lower case (for a model that lowercases).
     func normalized(_ text: String) -> String {
+        // Fast path for ASCII text (the vast majority of English prose and source code): avoids
+        // Foundation's NFD canonical decomposition and NSString bridging on every call.
+        if text.utf8.allSatisfy({ $0 < 0x80 }) {
+            var out: [UInt8] = []
+            out.reserveCapacity(text.utf8.count)
+            for byte in text.utf8 {
+                if byte == 0 || byte == 0x7F { continue }
+                if byte == 0x09 || byte == 0x0A || byte == 0x0B || byte == 0x0C || byte == 0x0D || byte == 0x20 {
+                    out.append(0x20)
+                } else if byte < 0x20 {
+                    continue
+                } else if lowercases, byte >= 0x41, byte <= 0x5A {
+                    out.append(byte &+ 32)
+                } else {
+                    out.append(byte)
+                }
+            }
+            return String(decoding: out, as: UTF8.self)
+        }
         var cleaned = String.UnicodeScalarView()
         for scalar in text.unicodeScalars {
             if scalar.value == 0 || scalar.value == 0xFFFD || Self.isControl(scalar) { continue }
@@ -107,20 +126,26 @@ public struct WordPieceTokenizer: Sendable {
             numbers.append(unknown)
             return
         }
+        let word = String(String.UnicodeScalarView(run))
+        if let whole = vocabulary[word] {
+            numbers.append(whole)
+            return
+        }
+        let scalars = word.unicodeScalars
         var found: [Int32] = []
-        var begin = 0
-        while begin < run.count {
-            var finish = run.count
+        var begin = scalars.startIndex
+        while begin < scalars.endIndex {
+            var finish = scalars.endIndex
             var match: Int32?
+            let isFirst = begin == scalars.startIndex
             while finish > begin {
-                var piece = String.UnicodeScalarView()
-                piece.append(contentsOf: run[begin..<finish])
-                let key = begin == 0 ? String(piece) : "##" + String(piece)
+                let slice = String(scalars[begin..<finish])
+                let key = isFirst ? slice : "##" + slice
                 if let number = vocabulary[key] {
                     match = number
                     break
                 }
-                finish -= 1
+                finish = scalars.index(before: finish)
             }
             guard let match else {
                 numbers.append(unknown)

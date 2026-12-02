@@ -82,14 +82,24 @@ public final class TreeWatcher: @unchecked Sendable {
         context.handler(array.compactMap { $0 as? String })
     }
 
-    /// True when a path is worth looking again for: not a hidden file and not inside a hidden folder
-    /// (Finder's `.DS_Store`, a sync tool's own bookkeeping), which the index never reads.
+    /// True when a path is worth looking again for: not hidden (Finder's `.DS_Store`, `.git`), not inside
+    /// a tool/build folder (`node_modules`, `build`, `dist`, `DerivedData`, …), and either a directory event
+    /// or a file kind the semantic index actually reads.
     public static func matters(_ path: String, under folders: [URL]) -> Bool {
         var rest = path
         for folder in folders where path.hasPrefix(folder.path) {
             rest = String(path.dropFirst(folder.path.count))
             break
         }
-        return !rest.split(separator: "/").contains { $0.hasPrefix(".") }
+        let parts = rest.split(separator: "/")
+        if parts.contains(where: { $0.hasPrefix(".") || DocumentText.passedOverFolders.contains(String($0)) }) {
+            return false
+        }
+        let url = URL(fileURLWithPath: path)
+        let ext = url.pathExtension
+        if !ext.isEmpty {
+            if DocumentText.kind(of: url) == nil || DocumentText.shouldSkipFile(url) { return false }
+        }
+        return true
     }
 }

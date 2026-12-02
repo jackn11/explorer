@@ -2,6 +2,7 @@ import Accelerate
 import AppKit
 import CoreML
 import CoreServices
+import CryptoKit
 import Foundation
 import NaturalLanguage
 import Network
@@ -112,6 +113,47 @@ public protocol TextEmbedding: Sendable {
     /// Nil when the text gives nothing (it is empty, or the model cannot read it). `isQuery` says the text
     /// is what is being looked for, which some models are told.
     func vector(for text: String, isQuery: Bool) -> [Float]?
+    /// True when inference executes primarily on dedicated hardware (Apple Neural Engine / GPU) rather than
+    /// burning host CPU cores. Lets the indexer avoid CPU throttling when hardware offload is active.
+    var runsOffCPU: Bool { get }
+    /// Preferred worker concurrency for indexing with this model (1 saturates ANE at ~1–4% CPU; CPU-only
+    /// models stay capped at 2 to avoid saturating all P-cores).
+    var recommendedWorkers: Int { get }
+}
+
+public extension TextEmbedding {
+    var runsOffCPU: Bool { false }
+    var recommendedWorkers: Int { 2 }
+}
+
+/// Uses an installed static-ANE `CoreMLPictureEmbedding` (EmbeddingGemma 2) as a `TextEmbedding`.
+/// Because `text.mlmodelc` is compiled as static per-length functions (`embed_32`..`embed_512`),
+/// Core ML places 100% of operations on the Apple Neural Engine (~1–4% host CPU vs 300–370% on CPU).
+public final class CoreMLGemmaTextEmbedding: TextEmbedding, @unchecked Sendable {
+    public let backing: CoreMLPictureEmbedding
+    public let name: String
+    public let dimension: Int
+    public let needsCentring = false
+    /// Calibrated score threshold separating close text matches from unrelated passages for EmbeddingGemma 2.
+    public let closeScore: Float?
+    /// Reserve room for BOS/EOS and the `"title: none | text: "` retrieval prefix.
+    public let passageBudget: Int
+    public var runsOffCPU: Bool { CoreMLPictureEmbedding.computeUnits != .cpuOnly }
+    public var recommendedWorkers: Int { runsOffCPU ? 1 : 2 }
+
+    public init(pictureModel: CoreMLPictureEmbedding, closeScore: Float? = 0.42) {
+        self.backing = pictureModel
+        self.name = pictureModel.name + "-text"
+        self.dimension = pictureModel.dimension
+        self.closeScore = closeScore
+        self.passageBudget = max(40, pictureModel.maxTextTokens - 12)
+    }
+
+    public func cost(of text: String) -> Int { backing.textTokenCount(text) }
+
+    public func vector(for text: String, isQuery: Bool) -> [Float]? {
+        backing.vector(forPassage: text, isQuery: isQuery)
+    }
 }
 
 /// Apple's own model: `NLContextualEmbedding` for English, the mean of a passage's token vectors. It reads at
@@ -185,6 +227,10 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
         /// The lengths the converted model takes; a passage is padded up to the next one. (A model that
         /// takes any length is prepared anew for every new length: indexing then takes minutes.)
         var sizes: [Int]?
+        /// Optional Core ML multifunction prefix (e.g. `"embed_"` for static per-length functions
+        /// `embed_32`, `embed_64`, ..., `embed_512`). Static multifunction models eliminate dynamic
+        /// `shape`/`tile`/`reshape` MIL ops so Core ML compiles them onto the Apple Neural Engine.
+        var functionPrefix: String?
         /// The score from which a match is close to what was asked, measured for this model.
         var closeScore: Float?
     }
@@ -194,16 +240,26 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
     public let needsCentring = false
     public let closeScore: Float?
     public let passageBudget: Int
+    /// True when this model uses static per-length Core ML functions compiled for the Neural Engine.
+    public let usesStaticFunctions: Bool
+    public var runsOffCPU: Bool { usesStaticFunctions && effectiveUnits != .cpuOnly }
+    public var recommendedWorkers: Int { runsOffCPU ? 1 : Self.copies }
     private let info: Info
+    private let compiledURL: URL
+    private let effectiveUnits: MLComputeUnits
     private let tokenizer: WordPieceTokenizer
-    /// A Core ML model is used from one thread at a time, so there are a few copies: the ones not in use
-    /// wait in `free`, and `gate` lets in as many threads as there are copies.
+    /// A Core ML model is used from one thread at a time, so there are a few copies for legacy CPU models
+    /// (held in `free` behind `gate`), or one lazily loaded static function per length for ANE models.
     private var free: [MLModel]
+    private var staticModels: [Int: MLModel] = [:]
     private let gate: DispatchSemaphore
     private let lock = NSLock()
-    /// Three copies read about 35 full passages a second on a Mac, one reads 22, six read 39 (measured
-    /// 2026-11-26).
-    static let copies = 3
+    /// Two copies balance throughput and CPU footprint for legacy CPU-only models (~1.7–2× cores instead of
+    /// saturating 3.5–4 P-cores). Static ANE models use a single copy per length (~1–4% CPU).
+    static let copies = 2
+    /// A load longer than this compiled the function for the Neural Engine for the first time; reloading once
+    /// picks up the cached ANE program (matches `CoreMLPictureEmbedding.longLoad`).
+    private static let longLoad: TimeInterval = 5
 
     /// Nil when the folder does not hold a model that can be loaded: `info.json`, `vocab.txt` and the
     /// compiled model `model.mlmodelc`.
@@ -211,35 +267,80 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("info.json")),
               let info = try? JSONDecoder().decode(Info.self, from: data),
               let tokenizer = WordPieceTokenizer(vocabularyFile: folder.appendingPathComponent("vocab.txt"), lowercases: info.lowercases) else { return nil }
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = Self.computeUnits
         let compiled = folder.appendingPathComponent("model.mlmodelc", isDirectory: true)
-        let models = (0..<Self.copies).compactMap { _ in try? MLModel(contentsOf: compiled, configuration: configuration) }
-        guard !models.isEmpty else { return nil }
+        guard FileManager.default.fileExists(atPath: compiled.path) else { return nil }
+        let staticFunctions = info.functionPrefix != nil
+        let units = Self.computeUnits(forStaticFunctions: staticFunctions)
         self.info = info
+        self.compiledURL = compiled
+        self.effectiveUnits = units
+        self.usesStaticFunctions = staticFunctions
         self.tokenizer = tokenizer
-        free = models
-        gate = DispatchSemaphore(value: models.count)
-        name = info.name
-        dimension = info.dimension
-        closeScore = info.closeScore
+        self.name = info.name
+        self.dimension = info.dimension
+        self.closeScore = info.closeScore
         // The opening and the closing piece are the model's own.
-        passageBudget = info.maxTokens - 2
+        self.passageBudget = info.maxTokens - 2
+        if staticFunctions {
+            // Verify the shortest static function loads before accepting the model.
+            let shortest = (info.sizes ?? [info.maxTokens]).sorted().first ?? info.maxTokens
+            guard let first = Self.loadStaticFunction(compiled: compiled, prefix: info.functionPrefix ?? "embed_", length: shortest, units: units) else { return nil }
+            self.free = []
+            self.staticModels = [shortest: first]
+            self.gate = DispatchSemaphore(value: 1)
+        } else {
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = units
+            let models = (0..<Self.copies).compactMap { _ in try? MLModel(contentsOf: compiled, configuration: configuration) }
+            guard !models.isEmpty else { return nil }
+            self.free = models
+            self.gate = DispatchSemaphore(value: models.count)
+        }
     }
 
-    /// What the model runs on: the processor, which is the fastest for this model by far. A benchmark can ask
-    /// for another with EXPLORER_SEMANTIC_UNITS (all, gpu, ane).
-    static var computeUnits: MLComputeUnits {
+    private static func loadStaticFunction(compiled: URL, prefix: String, length: Int, units: MLComputeUnits) -> MLModel? {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = units
+        configuration.functionName = "\(prefix)\(length)"
+        let onEngine = units == .cpuAndNeuralEngine || units == .all
+        do {
+            let started = ProcessInfo.processInfo.systemUptime
+            let first = try MLModel(contentsOf: compiled, configuration: configuration)
+            guard onEngine, ProcessInfo.processInfo.systemUptime - started > Self.longLoad else { return first }
+        } catch {
+            return nil
+        }
+        return try? MLModel(contentsOf: compiled, configuration: configuration)
+    }
+
+    /// Static multifunction models default to `.cpuAndNeuralEngine` (100% ANE, ~1–4% CPU). Legacy dynamic
+    /// `EnumeratedShapes` models default to `.cpuOnly` because their dynamic `shape`/`tile`/`reshape` ops
+    /// trigger CPU↔GPU ping-pong (45× slower) and 0% ANE placement. `EXPLORER_SEMANTIC_UNITS` overrides either.
+    static var computeUnits: MLComputeUnits { computeUnits(forStaticFunctions: false) }
+
+    static func computeUnits(forStaticFunctions: Bool) -> MLComputeUnits {
         switch ProcessInfo.processInfo.environment["EXPLORER_SEMANTIC_UNITS"] {
         case "all": return .all
         case "gpu": return .cpuAndGPU
         case "ane": return .cpuAndNeuralEngine
-        default: return .cpuOnly
+        case "cpu": return .cpuOnly
+        default: return forStaticFunctions ? .cpuAndNeuralEngine : .cpuOnly
         }
     }
 
-    /// Runs the model on one of its copies, waiting for one when all are in use.
-    private func predict(_ input: MLFeatureProvider) -> MLFeatureProvider? {
+    /// Runs the model on one of its copies (or the static function for `length`), waiting when busy.
+    private func predict(_ input: MLFeatureProvider, length: Int) -> MLFeatureProvider? {
+        if usesStaticFunctions {
+            gate.wait()
+            defer { gate.signal() }
+            let model: MLModel? = lock.withLock { staticModels[length] }
+                ?? Self.loadStaticFunction(compiled: compiledURL, prefix: info.functionPrefix ?? "embed_", length: length, units: effectiveUnits).map { loaded in
+                    lock.withLock { staticModels[length] = loaded }
+                    return loaded
+                }
+            guard let model else { return nil }
+            return try? model.prediction(from: input)
+        }
         gate.wait()
         lock.lock()
         let model = free.removeLast()
@@ -269,19 +370,36 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
             for index in 0..<length { numbers[index] = index < pieces.count ? 1 : 0 }
         }
         guard let input = try? MLDictionaryFeatureProvider(dictionary: ["input_ids": ids, "attention_mask": mask]) else { return nil }
-        guard let made = predict(input)?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
-        var vector = [Float](repeating: 0, count: dimension)
-        for index in 0..<dimension { vector[index] = made[index].floatValue }
-        return vector
+        guard let made = predict(input, length: length)?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
+        return Array(CoreMLPictureEmbedding.floats(made).prefix(dimension))
     }
 
     /// The models kept under a folder (one folder each), the first that loads. Nil when there is none.
+    /// Prefers static-ANE models over legacy CPU-only models when both are present.
     public static func first(in folder: URL) -> CoreMLTextEmbedding? {
         let found = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
+        var legacy: CoreMLTextEmbedding?
         for candidate in found.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-            if let model = CoreMLTextEmbedding(folder: candidate) { return model }
+            guard let model = CoreMLTextEmbedding(folder: candidate) else { continue }
+            if model.usesStaticFunctions { return model }
+            if legacy == nil { legacy = model }
         }
-        return nil
+        return legacy
+    }
+
+    /// Best available Core ML text embedding in `folder`:
+    /// 1. Static-multifunction ANE `CoreMLTextEmbedding` (0–4% CPU),
+    /// 2. Already-installed ANE `CoreMLPictureEmbedding` (EmbeddingGemma 2, 100% ANE, 1–4% CPU) unless
+    ///    `EXPLORER_SEMANTIC_MODEL=legacy` forces the legacy CPU model,
+    /// 3. Legacy `CoreMLTextEmbedding` (CPU-only, throttled).
+    public static func preferred(in folder: URL) -> (any TextEmbedding)? {
+        let legacyOnly = ProcessInfo.processInfo.environment["EXPLORER_SEMANTIC_MODEL"] == "legacy"
+        let textModel = first(in: folder)
+        if let textModel, textModel.usesStaticFunctions { return textModel }
+        if !legacyOnly, let pictureModel = CoreMLPictureEmbedding.first(in: folder) {
+            return CoreMLGemmaTextEmbedding(pictureModel: pictureModel)
+        }
+        return textModel
     }
 }
 
@@ -293,21 +411,47 @@ public enum TextChunker {
     public static func passages(of text: String, budget: Int, mostWords: Int? = nil, overlap: Int = 0, limit: Int = 60,
                                 cost: (String) -> Int) -> [String] {
         let words = text.split(whereSeparator: { $0.isWhitespace })
-        guard !words.isEmpty else { return [] }
+        guard !words.isEmpty, limit > 0 else { return [] }
+        let maxWords = max(8, min(budget, mostWords ?? budget))
+        // Measure each word once, stopping once enough tokens are gathered for `limit` passages. This avoids
+        // tokenizing a huge file past what `limit` passages can hold and eliminates repeated re-tokenization
+        // of full passages on dense code, minified JS or non-Latin scripts.
+        var wordCosts: [Int] = []
+        wordCosts.reserveCapacity(min(words.count, limit * maxWords))
+        var accumulated = 0
+        let stopTokens = (limit + 2) * max(1, budget)
+        for word in words {
+            let wordCost = max(1, cost(String(word)))
+            wordCosts.append(wordCost)
+            accumulated += wordCost
+            if accumulated >= stopTokens { break }
+        }
         var passages: [String] = []
         var start = 0
-        while start < words.count, passages.count < limit {
-            // As many words as fit: grown in steps, measured as a whole (pieces do not add up word by word
-            // exactly, and a passage is measured once or twice, not once per word).
-            var end = min(words.count, start + max(8, min(budget, mostWords ?? budget)))
-            var passage = words[start..<end].joined(separator: " ")
-            while end - start > 8, cost(passage) > budget {
-                end = start + max(8, (end - start) * 9 / 10)
-                passage = words[start..<end].joined(separator: " ")
+        while start < wordCosts.count, passages.count < limit {
+            var end = start
+            var tokens = 0
+            while end < wordCosts.count, end - start < maxWords {
+                let next = wordCosts[end]
+                if end > start, tokens + next > budget { break }
+                tokens += next
+                end += 1
             }
-            if end - start >= 5 || passages.isEmpty { passages.append(passage) }
-            if end >= words.count { break }
-            start = max(start + 1, end - overlap)
+            if end == start { end = start + 1 }
+            var passage = words[start..<end].joined(separator: " ")
+            // Safety guard for non-additive custom cost measures (zero shrink steps for additive tokenizers).
+            if end - start > 1, cost(passage) > budget {
+                while end - start > 1, cost(passage) > budget {
+                    end = start + max(1, (end - start) * 9 / 10)
+                    passage = words[start..<end].joined(separator: " ")
+                }
+            }
+            if end - start >= 5 || passages.isEmpty || tokens >= budget / 2 { passages.append(passage) }
+            if end >= wordCosts.count { break }
+            // Overlap never exceeds a quarter of the chunk's words, so dense code or minified bundles always
+            // advance by at least 75% instead of sliding by one word at a time.
+            let maxOverlap = min(overlap, (end - start) / 4)
+            start = max(start + 1, end - maxOverlap)
         }
         return passages
     }
@@ -444,18 +588,54 @@ public enum DocumentText {
     static let mostPages = 80
     static let mostScannedPages = 30
 
-    /// How many passages a file of a kind may give: a file of rows or records gives its beginning, a
-    /// spreadsheet somewhat more, writing as much as there is (up to sixty).
+    /// Source code and stylesheet extensions: capped lower than long prose documents so large codebases
+    /// don't spend 60 embeddings on a single generated/long source file.
+    private static let codeEndings: Set<String> = [
+        "swift", "py", "js", "jsx", "ts", "tsx", "c", "h", "m", "mm", "cpp", "cc", "hpp",
+        "java", "kt", "go", "rs", "rb", "php", "sh", "zsh", "bash", "sql", "r", "jl", "css", "scss", "lua", "pl",
+    ]
+
+    /// How many passages a file of a kind may give: a file of rows or records gives its beginning, source
+    /// code and HTML give enough to capture purpose and exports, spreadsheets somewhat more, prose as much
+    /// as there is (up to sixty).
     static func mostPassages(for kind: Kind, url: URL) -> Int {
+        let ending = url.pathExtension.lowercased()
         switch kind {
         case .data: return 3
         // An hour of speech is about 9,000 words.
         case .media: return 200
         case .picture, .preview, .drawing: return 6
-        case .office where ["xlsx", "xlsm"].contains(url.pathExtension.lowercased()): return 12
-        case .iWork where url.pathExtension.lowercased() == "numbers": return 12
+        case .webPage: return 8
+        case .plain where codeEndings.contains(ending): return 8
+        case .office where ["xlsx", "xlsm"].contains(ending): return 12
+        case .iWork where ending == "numbers": return 12
         default: return 60
         }
+    }
+
+    /// True when text looks like a minified bundle or encoded single-line blob rather than human-written
+    /// prose or code (very long lines and sparse whitespace). Such files get at most one passage so they
+    /// don't waste dozens of embeddings.
+    static func isMinifiedBlob(_ text: String) -> Bool {
+        let sample = text.prefix(4096)
+        guard sample.utf8.count >= 1024 else { return false }
+        var maxLine = 0
+        var currentLine = 0
+        var whitespace = 0
+        var total = 0
+        for byte in sample.utf8 {
+            total += 1
+            if byte == 0x0A || byte == 0x0D {
+                if currentLine > maxLine { maxLine = currentLine }
+                currentLine = 0
+                whitespace += 1
+            } else {
+                currentLine += 1
+                if byte == 0x20 || byte == 0x09 { whitespace += 1 }
+            }
+        }
+        if currentLine > maxLine { maxLine = currentLine }
+        return maxLine >= 1200 && Double(whitespace) / Double(max(1, total)) < 0.04
     }
 
     /// True for a file whose contents are not on this Mac (kept in iCloud or by another service until it is
@@ -688,11 +868,49 @@ public enum DocumentText {
     private static let plainMarks = Set("0123456789.,;:!?()\"'’“”-–—%/&".unicodeScalars)
 
     /// Folders never read, wherever they are: what tools fetch and make, not what people write (dependencies,
-    /// build output, caches, environments). Hidden folders (.git) and packages are passed over already.
+    /// build output, caches, environments). Hidden folders (.git, .next) and packages are passed over already.
     static let passedOverFolders: Set<String> = [
         "node_modules", "bower_components", "Pods", "Carthage", "DerivedData", "build", "dist", "target", "vendor",
-        "venv", "__pycache__", "site-packages", "Caches",
+        "venv", "__pycache__", "site-packages", "Caches", "coverage", "out", "storybook-static",
+        "playwright-report", "test-results", "_generated", "__snapshots__", "elm-stuff", "zig-out",
+        "cmake-build-debug", "cmake-build-release", "xcuserdata",
     ]
+
+    /// Lockfiles and generated build manifests that hold zero personal semantic value.
+    private static let skippedFileNames: Set<String> = [
+        "package-lock.json", "pnpm-lock.yaml", "yarn.lock", "bun.lock", "cargo.lock",
+        "package.resolved", "podfile.lock", "composer.lock", "gemfile.lock", "poetry.lock",
+        "uv.lock", "flake.lock", "shrinkwrap.yaml",
+    ]
+
+    /// True for generated, minified, or content-hashed build artifacts (e.g. `app.min.js`,
+    /// `LiveBriefCard-CaGOG_1J.js` in `assets/`, `foo.generated.ts`, `types.d.ts`, lockfiles).
+    static func shouldSkipFile(_ url: URL) -> Bool {
+        let name = url.lastPathComponent
+        let lower = name.lowercased()
+        if skippedFileNames.contains(lower) { return true }
+        if lower.hasSuffix(".min.js") || lower.hasSuffix(".min.css")
+            || lower.hasSuffix(".bundle.js") || lower.hasSuffix(".chunk.js")
+            || lower.hasSuffix(".d.ts") || lower.contains(".generated.") {
+            return true
+        }
+        // Content-hashed JS/CSS bundles emitted by Vite/Webpack/esbuild (e.g. `index-HaoA5w9C.js`, `ar-DlH9B3D6.js`).
+        if lower.hasSuffix(".js") || lower.hasSuffix(".css") {
+            let parent = url.deletingLastPathComponent().lastPathComponent.lowercased()
+            if parent == "assets" || parent == "chunks" || parent == "static" {
+                let stem = url.deletingPathExtension().lastPathComponent
+                if let dash = stem.lastIndex(of: "-") {
+                    let suffix = stem[stem.index(after: dash)...]
+                    if suffix.count == 8,
+                       suffix.allSatisfy({ $0.isASCII && ($0.isLetter || $0.isNumber || $0 == "_") }),
+                       suffix.contains(where: { $0.isUppercase || $0.isNumber }) {
+                        return true
+                    }
+                }
+            }
+        }
+        return false
+    }
 
     /// Documents with their stamps, the one opened or changed most recently first: by when it was last opened
     /// (`opened`, by path, as Spotlight keeps it), or else last changed. Ties go by path.
@@ -750,7 +968,7 @@ public enum DocumentText {
                     walker.skipDescendants()
                     continue
                 }
-                guard let kind = kind(of: url), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey]) else { continue }
+                guard let kind = kind(of: url), !shouldSkipFile(url), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey]) else { continue }
                 if values.isRegularFile == true || (values.isPackage == true && (kind == .iWork || kind == .rich)) { found.append(url) }
             }
         }
@@ -867,6 +1085,21 @@ public final class SemanticIndex: @unchecked Sendable {
     /// alone and are owed their reading by the model (`picturesOwed`), which a later look gives them.
     var mayReadPictures: @Sendable () -> Bool = {
         !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
+    }
+    /// Whether text indexing may continue right now. Off-CPU (ANE) models only pause under critical thermal
+    /// pressure; CPU-bound models also pause in Low Power Mode or under serious thermal pressure.
+    var mayIndexText: (@Sendable () -> Bool)?
+    /// How often a long build checkpoints its progress to disk so quitting or restarting mid-build does not
+    /// discard minutes of embedding work. Nil disables mid-build checkpoints.
+    var checkpointInterval: TimeInterval? = 30
+
+    private func canIndexTextNow() -> Bool {
+        if let override = mayIndexText { return override() }
+        let thermal = ProcessInfo.processInfo.thermalState
+        if embedding.runsOffCPU {
+            return thermal.rawValue < ProcessInfo.ThermalState.critical.rawValue
+        }
+        return !ProcessInfo.processInfo.isLowPowerModeEnabled && thermal.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
     /// What the picture model made of each film read so far, by its path, with the file's size and date:
     /// a film waiting for its transcript is read again and again, its pictures only once.
@@ -1063,11 +1296,56 @@ public final class SemanticIndex: @unchecked Sendable {
     ///
     /// Reading everything in a few large folders takes a minute or two; with nothing changed this takes
     /// a fraction of a second, which is what lets the page bring the index up to date each time it is shown.
-    @discardableResult
+    /// When multiple roots exceed `maxDocuments` (e.g. `~/Documents/GitHub` has 150k files while `Desktop`
+    /// and `Downloads` have a few hundred), reserves fair representation for each root before filling the
+    /// remaining quota globally newest-first.
+    static func balancedSelection(from ordered: [(url: URL, stamp: Stamp)], roots: [URL], maxDocuments: Int) -> [(url: URL, stamp: Stamp)] {
+        guard roots.count > 1, ordered.count > maxDocuments, maxDocuments > 0 else {
+            return Array(ordered.prefix(maxDocuments))
+        }
+        let normalizedRoots = roots.map { root -> String in
+            let path = root.standardizedFileURL.path
+            return path.hasSuffix("/") ? path : path + "/"
+        }
+        let reservePerRoot = max(1, maxDocuments / (normalizedRoots.count * 2))
+        var countsByRoot = [Int](repeating: 0, count: normalizedRoots.count)
+        var reservedIndices = Set<Int>()
+        reservedIndices.reserveCapacity(maxDocuments)
+        for (index, item) in ordered.enumerated() {
+            let path = item.url.standardizedFileURL.path
+            for (rootIndex, prefix) in normalizedRoots.enumerated() where path.hasPrefix(prefix) {
+                if countsByRoot[rootIndex] < reservePerRoot {
+                    countsByRoot[rootIndex] += 1
+                    reservedIndices.insert(index)
+                }
+                break
+            }
+        }
+        var selected: [(url: URL, stamp: Stamp)] = []
+        selected.reserveCapacity(maxDocuments)
+        var picked = Set<Int>()
+        picked.reserveCapacity(maxDocuments)
+        for (index, item) in ordered.enumerated() {
+            guard selected.count < maxDocuments else { break }
+            if reservedIndices.contains(index) {
+                selected.append(item)
+                picked.insert(index)
+            }
+        }
+        if selected.count < maxDocuments {
+            for (index, item) in ordered.enumerated() where !picked.contains(index) {
+                selected.append(item)
+                if selected.count >= maxDocuments { break }
+            }
+        }
+        return selected
+    }
+
     /// Reads the documents of `roots` into the index: those opened or changed most recently first, and what
     /// is read is searched within `searchableAfter` seconds, before the build is done (then at longer and
     /// longer intervals, so that a large first build does not spend its time copying what it has).
-    public func build(roots: [URL], budget: TimeInterval = 600, workers: Int = 4, passaging: Passaging = Passaging(), fresh: Bool = false,
+    @discardableResult
+    public func build(roots: [URL], budget: TimeInterval = 600, workers: Int? = nil, passaging: Passaging = Passaging(), fresh: Bool = false,
                       searchableAfter: TimeInterval = 3, maxDocuments: Int = SemanticIndex.maxDocuments,
                       onProgress: (@Sendable (SemanticIndexStatus) -> Void)? = nil) -> SemanticIndexStatus {
         // Time by a clock that stands still while the Mac sleeps: otherwise a Mac that sleeps in the middle
@@ -1151,9 +1429,10 @@ public final class SemanticIndex: @unchecked Sendable {
             found = found.filter { places[$0.url.path] != nil } + found.filter { places[$0.url.path] == nil }
         }
         let leftOut = max(0, found.count - maxDocuments)
+        let chosen = Self.balancedSelection(from: found, roots: roots, maxDocuments: maxDocuments)
         // The films read by their pictures: the most recent ones.
-        let filmsToShow = pictures == nil ? Set<String>() : Set(found.prefix(maxDocuments).lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
-        for (url, stamp) in found.prefix(maxDocuments) {
+        let filmsToShow = pictures == nil ? Set<String>() : Set(chosen.lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
+        for (url, stamp) in chosen {
             // A file that is as it was keeps what was read of it, unless the picture model owes it a
             // reading that it can have now.
             if let known = places[url.path], known.stamp == stamp, !due.contains(url.path) {
@@ -1166,7 +1445,7 @@ public final class SemanticIndex: @unchecked Sendable {
             }
         }
         let asItWas = owedAsTheyWere
-        // The documents opened or changed most recently are read first (`found` is in that order): they are
+        // The documents opened or changed most recently are read first (`chosen` is in that order): they are
         // the likeliest to be looked for, and with what is read searched as the build goes, they are found
         // within seconds.
         let documents = toRead
@@ -1188,19 +1467,31 @@ public final class SemanticIndex: @unchecked Sendable {
         if !documents.isEmpty { onProgress?(status) }
 
         let embedding = self.embedding
+        // Choose concurrency suited to the compute backend: ANE saturates cleanly with 1 worker (~1–4% CPU),
+        // while CPU models stay bounded to avoid hogging all performance cores.
+        let effectiveWorkers = max(1, workers ?? embedding.recommendedWorkers)
         let progress = NSLock()
+        let dedupLock = NSLock()
+        struct DedupKey: Hashable, Sendable {
+            let hash: Data
+            let fileName: String
+        }
+        nonisolated(unsafe) var dedupCache: [DedupKey: (header: String, passages: [(snippet: String, vector: [Float])], words: [UInt64])] = [:]
         nonisolated(unsafe) var next = 0
         nonisolated(unsafe) var read: [Read] = kept
         nonisolated(unsafe) var lastReport = Date.distantPast
         nonisolated(unsafe) var nextSearchable = now() + searchableAfter
         nonisolated(unsafe) var searchableEvery = max(searchableAfter, 0)
+        nonisolated(unsafe) var nextCheckpoint = checkpointInterval.map { now() + $0 } ?? .infinity
+        nonisolated(unsafe) var lastCheckpointCount = kept.count
         nonisolated(unsafe) var makingSearchable = false
-        DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : max(1, workers)) { _ in
+        DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : effectiveWorkers) { _ in
             while true {
                 // Each document in a pool of its own: what AppKit, PDFKit, Vision and Core ML hand out while one is
                 // read (a scanned page drawn as a picture alone is some fifteen megabytes) is given back when it
                 // is done, and not when the whole build is.
                 let goesOn: Bool = autoreleasepool {
+                    guard self.canIndexTextNow() else { return false }
                     progress.lock()
                     let index = next
                     next += 1
@@ -1284,30 +1575,58 @@ public final class SemanticIndex: @unchecked Sendable {
                         passages = wordsKept.passages
                         words = wordsKept.words
                     } else {
-                        let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
-                        let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
-                        let most = kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
-                        let spoken = kind == .media
-                        for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
-                                                            overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
-                                                            cost: embedding.cost) {
-                            guard now() - started < budget else {
-                                cutShort = true
-                                break
+                        // Content-addressed deduplication: identical multi-passage files with the same file
+                        // name across sibling git worktrees or duplicated folders reuse the embedded body
+                        // passages and rare words instead of running the transformer again. Only a single
+                        // short header vector is added when the folder path differs, preserving folder-name
+                        // searchability while leaving distinct single-passage files untouched.
+                        let dedupKey: DedupKey? = text.isEmpty ? nil : DedupKey(hash: Data(SHA256.hash(data: Data(text.utf8))), fileName: url.lastPathComponent)
+                        let cached = dedupKey.flatMap { key in dedupLock.withLock { dedupCache[key] } }
+                        if let cached {
+                            passages = cached.passages
+                            if cached.header != header, let headerVector = embedding.vector(for: header, isQuery: false) {
+                                passages.append((cached.passages.first?.snippet ?? "", headerVector))
                             }
-                            let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
-                            if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
-                                passages.append((String(passage.prefix(220)), vector))
+                            if cached.header == header {
+                                words = cached.words
+                            } else {
+                                let headerWords = RareWords.marks(in: header, most: 64, cost: embedding.cost)
+                                words = headerWords.isEmpty ? cached.words : Array(Set(cached.words + headerWords)).sorted()
+                            }
+                        } else {
+                            let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
+                            let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
+                            let baseLimit = kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
+                            let most = (kind == .plain || kind == .webPage) && DocumentText.isMinifiedBlob(text) ? 1 : baseLimit
+                            let spoken = kind == .media
+                            for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
+                                                                overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
+                                                                cost: embedding.cost) {
+                                guard now() - started < budget, self.canIndexTextNow() else {
+                                    cutShort = true
+                                    break
+                                }
+                                let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
+                                if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
+                                    passages.append((String(passage.prefix(220)), vector))
+                                }
+                            }
+                            // A file that gives no text (a scan, a page built by a script) is still found by its name
+                            // and its place.
+                            if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
+                                passages.append((passages.first?.snippet ?? "", vector))
+                            }
+                            // (Worked out before the others are held up at the lock: a long document's words take a while.)
+                            words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
+                                                                             cost: embedding.cost)
+                            if !cutShort, let dedupKey, passages.count >= 2 {
+                                dedupLock.withLock {
+                                    if dedupCache.count < 8192 {
+                                        dedupCache[dedupKey] = (header, passages, words)
+                                    }
+                                }
                             }
                         }
-                        // A file that gives no text (a scan, a page built by a script) is still found by its name
-                        // and its place.
-                        if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
-                            passages.append((passages.first?.snippet ?? "", vector))
-                        }
-                        // (Worked out before the others are held up at the lock: a long document's words take a while.)
-                        words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
-                                                                         cost: embedding.cost)
                     }
                     progress.lock()
                     // A file the time ran out on is found by what was read of it, and is read again by the next
@@ -1320,17 +1639,32 @@ public final class SemanticIndex: @unchecked Sendable {
                     if report { lastReport = Date() }
                     // Time to make what is read so far searchable (one worker does it; the others read on).
                     var snapshot: [Read]?
-                    if !makingSearchable, now() >= nextSearchable, index + 1 < documents.count {
+                    var shouldCheckpoint = false
+                    let currentTime = now()
+                    if !makingSearchable, (currentTime >= nextSearchable || currentTime >= nextCheckpoint), index + 1 < documents.count {
                         makingSearchable = true
                         snapshot = read
+                        if currentTime >= nextCheckpoint, read.count > lastCheckpointCount {
+                            shouldCheckpoint = true
+                            lastCheckpointCount = read.count
+                        }
                     }
                     progress.unlock()
                     if let snapshot {
                         self.makeSearchable(snapshot, keepingEarlier: earlier)
+                        if shouldCheckpoint {
+                            self.save(seconds: keeping ? lastFullRead : now() - started)
+                        }
                         progress.lock()
                         makingSearchable = false
-                        searchableEvery = min(max(searchableEvery * 2, 1), 60)
-                        nextSearchable = now() + searchableEvery
+                        let finishedSnapshot = now()
+                        if finishedSnapshot >= nextSearchable {
+                            searchableEvery = min(max(searchableEvery * 2, 1), 60)
+                            nextSearchable = finishedSnapshot + searchableEvery
+                        }
+                        if shouldCheckpoint, let interval = self.checkpointInterval {
+                            nextCheckpoint = finishedSnapshot + interval
+                        }
                         progress.unlock()
                     }
                     self.lock.lock()
@@ -1490,10 +1824,26 @@ public final class SemanticIndex: @unchecked Sendable {
             if count > 0 { for column in 0..<dimension { centre[column] /= Float(count) } }
         }
         self.centre = centre
-        var unit = [Float](repeating: 0, count: count * dimension)
-        for row in 0..<count {
-            let made = Self.unitVector(Array(vectors[(row * dimension)..<((row + 1) * dimension)]), centre: centre)
-            unit.replaceSubrange((row * dimension)..<((row + 1) * dimension), with: made)
+        var unit = vectors
+        let needsCentring = embedding.needsCentring
+        unit.withUnsafeMutableBufferPointer { buffer in
+            guard let base = buffer.baseAddress else { return }
+            for row in 0..<count {
+                let slice = base + row * dimension
+                if needsCentring {
+                    centre.withUnsafeBufferPointer { c in
+                        guard let cBase = c.baseAddress else { return }
+                        for col in 0..<dimension { slice[col] -= cBase[col] }
+                    }
+                }
+                var length: Float = 0
+                vDSP_svesq(slice, 1, &length, vDSP_Length(dimension))
+                length = length.squareRoot()
+                if length > 0 {
+                    var scale = 1 / length
+                    vDSP_vsmul(slice, 1, &scale, slice, 1, vDSP_Length(dimension))
+                }
+            }
         }
         self.unit = unit
         state.files = files.count
@@ -1997,8 +2347,9 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// What is said in films and recordings, and who writes it out; nil for neither.
     private let transcripts: TranscriptStore?
     private let transcriber: (any MediaTranscribing)?
-    private let queue = DispatchQueue(label: "com.jacknaimer.explorer.semantic", qos: .userInitiated)
-    /// Searches run here, beside a build rather than behind it.
+    /// Indexing runs at `.utility` QoS so background work never preempts interactive apps on P-cores.
+    private let queue = DispatchQueue(label: "com.jacknaimer.explorer.semantic", qos: .utility)
+    /// Searches run here at `.userInitiated`, beside a build rather than behind it.
     private let asking = DispatchQueue(label: "com.jacknaimer.explorer.semantic.search", qos: .userInitiated)
     /// Where the next update by itself waits for the folders to be quiet.
     private let timing = DispatchQueue(label: "com.jacknaimer.explorer.semantic.timing", qos: .utility)
@@ -2040,8 +2391,10 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     public convenience init(folders: [URL], store: URL, models: URL? = nil, download: (any SemanticModelFetching)? = nil,
                             transcriber: (any MediaTranscribing)? = AppleMediaTranscriber(),
                             pictures: Bool? = nil, pictureDownload: (any SemanticModelFetching)? = nil) {
+        let allowPictureText = pictures != false
         self.init(folders: folders, store: store, models: models, download: download,
-                  modelIn: { CoreMLTextEmbedding.first(in: $0) }, fallback: { AppleTextEmbedding() }, transcriber: transcriber,
+                  modelIn: { allowPictureText ? CoreMLTextEmbedding.preferred(in: $0) : CoreMLTextEmbedding.first(in: $0) },
+                  fallback: { AppleTextEmbedding() }, transcriber: transcriber,
                   picturesIn: { CoreMLPictureEmbedding.first(in: $0) }, pictures: pictures, pictureDownload: pictureDownload,
                   connectionChanges: { LiveSemanticSearch.watchConnection($0) })
     }
@@ -2144,7 +2497,16 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         // (What a fetch that was cut off left behind in the models folder goes.)
         if let models { SemanticModelDownload.removeLeftovers(in: models) }
         // The picture model that is here is used unless pictures were chosen not to be read that way.
-        let here = lock.withLock({ picturesChosen }) == false ? nil : models.flatMap(picturesIn)
+        // When text search already loaded EmbeddingGemma 2 (`CoreMLGemmaTextEmbedding`), reuse that exact
+        // instance so `text.mlmodelc` is never loaded twice.
+        let here: (any PictureEmbedding)?
+        if lock.withLock({ picturesChosen }) == false {
+            here = nil
+        } else if let gemma = embedding as? CoreMLGemmaTextEmbedding {
+            here = gemma.backing
+        } else {
+            here = models.flatMap(picturesIn)
+        }
         let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts, pictures: here)
         made.load()
         lock.withLock {
@@ -2640,6 +3002,10 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         timing.asyncAfter(deadline: .now() + seconds, execute: work)
     }
 
+    /// Cooldown before another automatic update runs after a build hit its time or thermal budget,
+    /// preventing back-to-back 10-minute indexing marathons during active coding or file churn.
+    var budgetCooldown: TimeInterval = 60
+
     /// Brings everything up to date by itself: what is new or changed is read (films and recordings by
     /// their names until they are transcribed), then the films and recordings not yet transcribed are,
     /// one at a time, and read again with what is said in them. One update at a time: one asked for while
@@ -2655,17 +3021,22 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         }
         if joined { return }
         while true {
-            _ = await read(fresh: false) { _ in }
-            if await transcribeWaiting() > 0 {
+            let done = await read(fresh: false) { _ in }
+            let hitBudget = done.filesFound > 0 && done.filesRead < done.filesFound
+            if !hitBudget, await transcribeWaiting() > 0 {
                 _ = await read(fresh: false) { _ in }
             }
             let again = lock.withLock { () -> Bool in
                 let again = updateAgain
                 updateAgain = false
-                if !again { updating = false }
+                if !again || hitBudget { updating = false }
                 return again
             }
             if !again { return }
+            if hitBudget {
+                scheduleUpdate(after: budgetCooldown)
+                return
+            }
         }
     }
 

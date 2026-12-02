@@ -420,6 +420,24 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         return vector(ofPieces: rows(pieces), forPicture: false)
     }
 
+    /// The longest text passage this model's text encoder accepts, in tokens.
+    public var maxTextTokens: Int { info.sizes.max() ?? 512 }
+
+    /// How many tokens `text` takes in this model's vocabulary.
+    public func textTokenCount(_ text: String) -> Int { tokenizer.count(text) }
+
+    /// Embeds a document passage or search query using the static ANE text encoder (`text.mlmodelc`).
+    /// Uses EmbeddingGemma's retrieval prompt format for passages (`title: none | text: `) and `queryPrefix`
+    /// for queries. Runs 100% on the Apple Neural Engine (~1–4% host CPU).
+    public func vector(forPassage text: String, isQuery: Bool) -> [Float]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let prompt = isQuery ? info.queryPrefix + trimmed : "title: none | text: " + trimmed
+        let pieces = tokenizer.encode(prompt, most: maxTextTokens)
+        guard pieces.count > 2 else { return nil }
+        return vector(ofPieces: rows(pieces), forPicture: false)
+    }
+
     // MARK: Pictures
 
     /// A picture's points as the model sees them: red, green and blue for each, row after row from the top,
