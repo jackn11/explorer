@@ -12,14 +12,25 @@ import Foundation
 public struct PairMergeTokenizer: Sendable {
     /// The pieces that are one character, by the character.
     private let characters: [UInt32: Int32]
+    /// Fast direct-indexed lookup for ASCII scalars 0..<128 (`-1` when absent) and SentencePiece space (`▁`, U+2581).
+    private let asciiCharacters: [Int32]
+    private let spacePiece: Int32
     /// The pieces that stand for one byte each, for a character the vocabulary does not hold (256 of them;
     /// -1 where there is none).
     private let bytes: [Int32]
     /// For two neighbouring pieces: how early their merge ranks, and the piece they become.
     private let merges: [UInt64: (rank: Int32, piece: Int32)]
-    /// The model's own marks ("<bos>" and the like) with their numbers. Written out in a text, each is one
-    /// piece, as the original takes it.
-    private let marks: [(text: String, number: Int32)]
+    private struct Mark: Sendable {
+        let bytes: [UInt8]
+        let number: Int32
+    }
+    /// The model's own marks ("<bos>" and the like) indexed for single-pass UTF-8 byte scanning, sorted
+    /// longest-first within each bucket so the leftmost, longest match is found without Foundation
+    /// Unicode substring scans on every `<` in code or HTML.
+    private let hasMarks: Bool
+    private let allMarksStartWithAngle: Bool
+    private let angleMarksBySecondByte: [[Mark]]
+    private let marksByFirstByte: [[Mark]]
     public let unknown: Int32
     public let start: Int32
     public let end: Int32
@@ -31,6 +42,8 @@ public struct PairMergeTokenizer: Sendable {
         byCharacter.reserveCapacity(characters.count)
         for (scalar, number) in characters { byCharacter[scalar.value] = number }
         self.characters = byCharacter
+        self.asciiCharacters = Self.makeASCIITable(from: byCharacter)
+        self.spacePiece = byCharacter[0x2581] ?? -1
         self.bytes = bytes.count == 256 ? bytes : [Int32](repeating: -1, count: 256)
         var ranked: [UInt64: (rank: Int32, piece: Int32)] = [:]
         ranked.reserveCapacity(merges.count)
@@ -39,7 +52,11 @@ public struct PairMergeTokenizer: Sendable {
             if ranked[key] == nil { ranked[key] = (Int32(rank), merge.piece) }
         }
         self.merges = ranked
-        self.marks = marks.filter { !$0.text.isEmpty }
+        let builtMarks = Self.buildMarkIndex(from: marks)
+        self.hasMarks = builtMarks.hasMarks
+        self.allMarksStartWithAngle = builtMarks.allAngle
+        self.angleMarksBySecondByte = builtMarks.bySecond
+        self.marksByFirstByte = builtMarks.byFirst
         self.unknown = unknown
         self.start = start
         self.end = end
@@ -89,12 +106,52 @@ public struct PairMergeTokenizer: Sendable {
             if !text.isEmpty { marks.append((text, Int32(bitPattern: piece))) }
         }
         self.characters = characters
+        self.asciiCharacters = Self.makeASCIITable(from: characters)
+        self.spacePiece = characters[0x2581] ?? -1
         self.bytes = bytes
         self.merges = merges
-        self.marks = marks
+        let builtMarks = Self.buildMarkIndex(from: marks)
+        self.hasMarks = builtMarks.hasMarks
+        self.allMarksStartWithAngle = builtMarks.allAngle
+        self.angleMarksBySecondByte = builtMarks.bySecond
+        self.marksByFirstByte = builtMarks.byFirst
         self.unknown = Int32(bitPattern: unknown)
         self.start = Int32(bitPattern: start)
         self.end = Int32(bitPattern: end)
+    }
+
+    private static func buildMarkIndex(from marks: [(text: String, number: Int32)])
+        -> (hasMarks: Bool, allAngle: Bool, bySecond: [[Mark]], byFirst: [[Mark]])
+    {
+        let encoded: [Mark] = marks.compactMap { entry in
+            guard !entry.text.isEmpty else { return nil }
+            return Mark(bytes: Array(entry.text.utf8), number: entry.number)
+        }
+        guard !encoded.isEmpty else { return (false, false, [], []) }
+        let allAngle = encoded.allSatisfy { $0.bytes.count >= 2 && $0.bytes[0] == 0x3C }
+        if allAngle {
+            var bySecond = [[Mark]](repeating: [], count: 256)
+            for mark in encoded { bySecond[Int(mark.bytes[1])].append(mark) }
+            for i in 0..<256 where bySecond[i].count > 1 {
+                bySecond[i].sort { $0.bytes.count > $1.bytes.count }
+            }
+            return (true, true, bySecond, [])
+        } else {
+            var byFirst = [[Mark]](repeating: [], count: 256)
+            for mark in encoded { byFirst[Int(mark.bytes[0])].append(mark) }
+            for i in 0..<256 where byFirst[i].count > 1 {
+                byFirst[i].sort { $0.bytes.count > $1.bytes.count }
+            }
+            return (true, false, [], byFirst)
+        }
+    }
+
+    private static func makeASCIITable(from characters: [UInt32: Int32]) -> [Int32] {
+        var table = [Int32](repeating: -1, count: 128)
+        for code in 0..<128 {
+            if let piece = characters[UInt32(code)] { table[code] = piece }
+        }
+        return table
     }
 
     private static func key(_ left: Int32, _ right: Int32) -> UInt64 {
@@ -118,6 +175,7 @@ public struct PairMergeTokenizer: Sendable {
     /// The candidates still to be tried, the next one on top (a binary heap).
     private struct Candidates {
         private var heap: [Candidate] = []
+        var isEmpty: Bool { heap.isEmpty }
 
         mutating func push(_ candidate: Candidate) {
             heap.append(candidate)
@@ -156,8 +214,19 @@ public struct PairMergeTokenizer: Sendable {
         var piece: [Int32] = []
         piece.reserveCapacity(text.unicodeScalars.count)
         for scalar in text.unicodeScalars {
-            let value: UInt32 = scalar == " " ? 0x2581 : scalar.value
-            if let known = characters[value] {
+            let code = scalar.value
+            if code == 0x20 {
+                if spacePiece >= 0 {
+                    piece.append(spacePiece)
+                    continue
+                }
+            } else if code < 128 {
+                let known = asciiCharacters[Int(code)]
+                if known >= 0 {
+                    piece.append(known)
+                    continue
+                }
+            } else if let known = characters[code] {
                 piece.append(known)
                 continue
             }
@@ -175,15 +244,41 @@ public struct PairMergeTokenizer: Sendable {
             numbers.append(contentsOf: piece)
             return
         }
+        // Fast path for short stretches (99% of single-word token counts): in-place merge avoids allocating
+        // `before`, `after`, `gone`, and the binary heap while picking the exact same (lowest rank, leftmost)
+        // merge at every step.
+        if count <= 20 {
+            while piece.count > 1 {
+                var bestPlace = -1
+                var bestRank = Int32.max
+                var bestPiece: Int32 = 0
+                for place in 0..<(piece.count - 1) {
+                    if let merge = merges[Self.key(piece[place], piece[place + 1])], merge.rank < bestRank {
+                        bestRank = merge.rank
+                        bestPlace = place
+                        bestPiece = merge.piece
+                    }
+                }
+                guard bestPlace >= 0 else { break }
+                piece[bestPlace] = bestPiece
+                piece.remove(at: bestPlace + 1)
+            }
+            numbers.append(contentsOf: piece)
+            return
+        }
+        var candidates = Candidates()
+        for place in 0..<(count - 1) {
+            if let merge = merges[Self.key(piece[place], piece[place + 1])] { candidates.push(Candidate(place: place, rank: merge.rank, piece: merge.piece)) }
+        }
+        guard !candidates.isEmpty else {
+            numbers.append(contentsOf: piece)
+            return
+        }
         // The pieces as a chain: a merge puts the new piece in the left one's place and takes the right one out.
         var before = Array(-1..<(count - 1))
         var after = Array(1...count)
         after[count - 1] = -1
         var gone = [Bool](repeating: false, count: count)
-        var candidates = Candidates()
-        for place in 0..<(count - 1) {
-            if let merge = merges[Self.key(piece[place], piece[place + 1])] { candidates.push(Candidate(place: place, rank: merge.rank, piece: merge.piece)) }
-        }
         while let top = candidates.pop() {
             let place = top.place
             guard !gone[place], after[place] >= 0 else { continue }
@@ -204,31 +299,72 @@ public struct PairMergeTokenizer: Sendable {
         for place in 0..<count where !gone[place] { numbers.append(piece[place]) }
     }
 
+    /// Matches the longest mark in `candidates` starting at `pos` in `utf8`.
+    private static func matchMark(_ candidates: [Mark], in utf8: String.UTF8View, at pos: String.UTF8View.Index) -> (end: String.UTF8View.Index, number: Int32)? {
+        let end = utf8.endIndex
+        for mark in candidates {
+            var cursor = pos
+            var matched = true
+            for byte in mark.bytes {
+                guard cursor < end, utf8[cursor] == byte else {
+                    matched = false
+                    break
+                }
+                cursor = utf8.index(after: cursor)
+            }
+            if matched { return (cursor, mark.number) }
+        }
+        return nil
+    }
+
     /// The numbers of any text: the model's own marks, where one is written out, are pieces as they are
     /// (the leftmost first, the longest of those that start together); what stands between them is cut.
     private func pieces(of text: String, into numbers: inout [Int32]) {
-        var rest = Substring(text)
-        while !rest.isEmpty {
-            var next: (range: Range<Substring.Index>, number: Int32)?
-            if rest.contains("<") {
-                for mark in marks {
-                    guard let found = rest.range(of: mark.text) else { continue }
-                    if let known = next {
-                        if found.lowerBound < known.range.lowerBound || (found.lowerBound == known.range.lowerBound && found.upperBound > known.range.upperBound) {
-                            next = (found, mark.number)
+        guard !text.isEmpty else { return }
+        guard hasMarks else {
+            pieces(ofStretch: Substring(text), into: &numbers)
+            return
+        }
+        let utf8 = text.utf8
+        let end = utf8.endIndex
+        var stretchStart = utf8.startIndex
+        var pos = stretchStart
+
+        if allMarksStartWithAngle {
+            while pos < end, let angle = utf8[pos..<end].firstIndex(of: 0x3C) {
+                let nextIndex = utf8.index(after: angle)
+                if nextIndex < end {
+                    let candidates = angleMarksBySecondByte[Int(utf8[nextIndex])]
+                    if !candidates.isEmpty, let match = Self.matchMark(candidates, in: utf8, at: angle) {
+                        if stretchStart < angle {
+                            pieces(ofStretch: text[stretchStart..<angle], into: &numbers)
                         }
-                    } else {
-                        next = (found, mark.number)
+                        numbers.append(match.number)
+                        stretchStart = match.end
+                        pos = match.end
+                        continue
                     }
                 }
+                pos = nextIndex
             }
-            guard let next else {
-                pieces(ofStretch: rest, into: &numbers)
-                return
+        } else {
+            while pos < end {
+                let candidates = marksByFirstByte[Int(utf8[pos])]
+                if !candidates.isEmpty, let match = Self.matchMark(candidates, in: utf8, at: pos) {
+                    if stretchStart < pos {
+                        pieces(ofStretch: text[stretchStart..<pos], into: &numbers)
+                    }
+                    numbers.append(match.number)
+                    stretchStart = match.end
+                    pos = match.end
+                    continue
+                }
+                pos = utf8.index(after: pos)
             }
-            pieces(ofStretch: rest[..<next.range.lowerBound], into: &numbers)
-            numbers.append(next.number)
-            rest = rest[next.range.upperBound...]
+        }
+
+        if stretchStart < end {
+            pieces(ofStretch: text[stretchStart..<end], into: &numbers)
         }
     }
 

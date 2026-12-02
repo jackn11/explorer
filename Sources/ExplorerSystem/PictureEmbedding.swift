@@ -138,6 +138,39 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
     private var pictureParts: [Int: MLModel] = [:]
     private let textGate = NSLock()
     private let pictureGate = NSLock()
+    /// Reusable per-length Core ML input buffers for `text.mlmodelc`, guarded by `textGate`.
+    /// Eliminates multi-megabyte `[Float]` + `MLMultiArray` allocations on every passage embedding.
+    private final class TextBuffers {
+        let inputsEmbeds: MLMultiArray
+        let embedsType: MLMultiArrayDataType
+        let attentionMask: MLMultiArray
+        let maskType: MLMultiArrayDataType
+        let provider: MLDictionaryFeatureProvider
+        var scratchRow: [Float]
+
+        init?(length: Int, width: Int, for model: MLModel) {
+            let embedsType = model.modelDescription.inputDescriptionsByName["inputs_embeds"]?.multiArrayConstraint?.dataType ?? .float32
+            let maskType = model.modelDescription.inputDescriptionsByName["attention_mask"]?.multiArrayConstraint?.dataType ?? .float32
+            guard embedsType == .float16 || embedsType == .float32,
+                  maskType == .float16 || maskType == .float32 || maskType == .int32,
+                  let inputsEmbeds = try? MLMultiArray(shape: [1, NSNumber(value: length), NSNumber(value: width)], dataType: embedsType),
+                  let attentionMask = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: maskType),
+                  inputsEmbeds.strides.count == 3,
+                  inputsEmbeds.strides[2].intValue == 1,
+                  inputsEmbeds.strides[1].intValue == width,
+                  attentionMask.strides.count == 2,
+                  attentionMask.strides[1].intValue == 1,
+                  let provider = try? MLDictionaryFeatureProvider(dictionary: ["inputs_embeds": inputsEmbeds, "attention_mask": attentionMask])
+            else { return nil }
+            self.inputsEmbeds = inputsEmbeds
+            self.embedsType = embedsType
+            self.attentionMask = attentionMask
+            self.maskType = maskType
+            self.provider = provider
+            self.scratchRow = [Float](repeating: 0, count: width)
+        }
+    }
+    private var textBuffers: [Int: TextBuffers] = [:]
     /// A gate for each part while it is loaded, by the part's name. (Guarded by `loading`.)
     private var gates: [String: NSLock] = [:]
     /// When each length of the text part was last used, and whether for a picture.
@@ -290,15 +323,22 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
             self.loading.lock()
             let now = ProcessInfo.processInfo.systemUptime
             if !self.pictureParts.isEmpty, now - self.pictureLastUsed > self.pictureIdleTime { self.pictureParts.removeAll() }
+            var expiredLengths: [Int] = []
             for (length, used) in self.textLastUsed where now - used.at > (used.forPicture ? self.pictureIdleTime : self.wordsIdleTime) {
                 self.textParts[length] = nil
                 self.textLastUsed[length] = nil
+                expiredLengths.append(length)
             }
             if self.pictureParts.isEmpty, self.textParts.isEmpty {
                 self.lettingGo?.cancel()
                 self.lettingGo = nil
             }
             self.loading.unlock()
+            if !expiredLengths.isEmpty {
+                self.textGate.lock()
+                for length in expiredLengths { self.textBuffers[length] = nil }
+                self.textGate.unlock()
+            }
         }
         lettingGo = timer
         timer.resume()
@@ -374,21 +414,141 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         return made
     }
 
+    /// Converts one `bf16` row from `raw` at `byteOffset` into `width` scaled 32-bit floats at `destination`,
+    /// using 8-wide SIMD instructions on Apple Silicon.
+    private static func unpackBF16Row(from raw: UnsafeRawBufferPointer, byteOffset: Int, width: Int, scale: Float, into destination: UnsafeMutablePointer<Float>) {
+        let scaleVec = SIMD8<Float>(repeating: scale)
+        var column = 0
+        let aligned = width & ~7
+        while column < aligned {
+            let halves = raw.loadUnaligned(fromByteOffset: byteOffset + column * 2, as: SIMD8<UInt16>.self)
+            let bits = SIMD8<UInt32>(truncatingIfNeeded: halves) &<< 16
+            let scaled = unsafeBitCast(bits, to: SIMD8<Float>.self) * scaleVec
+            UnsafeMutableRawPointer(destination.advanced(by: column)).storeBytes(of: scaled, as: SIMD8<Float>.self)
+            column += 8
+        }
+        while column < width {
+            let half = UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: byteOffset + column * 2, as: UInt16.self))
+            destination[column] = Float(bitPattern: UInt32(half) << 16) * scale
+            column += 1
+        }
+    }
+
     /// The rows of the piece table for some pieces, one after another, as the text part takes them.
     private func rows(_ pieces: [Int32]) -> [Float] {
         let width = info.width
         var made = [Float](repeating: 0, count: pieces.count * width)
         table.withUnsafeBytes { raw in
-            for (place, piece) in pieces.enumerated() where piece >= 0 && Int(piece) < info.pieces {
-                let start = Int(piece) * width * 2
-                for column in 0..<width {
-                    // The upper half of a 32-bit float.
-                    let half = UInt16(littleEndian: raw.loadUnaligned(fromByteOffset: start + column * 2, as: UInt16.self))
-                    made[place * width + column] = Float(bitPattern: UInt32(half) << 16) * info.scale
+            made.withUnsafeMutableBufferPointer { out in
+                guard let base = out.baseAddress else { return }
+                for (place, piece) in pieces.enumerated() where piece >= 0 && Int(piece) < info.pieces {
+                    Self.unpackBF16Row(from: raw, byteOffset: Int(piece) * width * 2, width: width, scale: info.scale, into: base + place * width)
                 }
             }
         }
         return made
+    }
+
+    /// One vector for a run of token IDs, filling the reused Core ML `inputs_embeds` and `attention_mask`
+    /// buffers directly from the memory-mapped `bf16` token table without allocating intermediate `[Float]`
+    /// arrays or `MLMultiArray`s. Falls back to `vector(ofPieces:forPicture:)` if a model uses an exotic layout.
+    private func vector(ofTokenIDs pieces: [Int32], forPicture: Bool) -> [Float]? {
+        let width = info.width
+        let longest = info.sizes.max() ?? 0
+        let count = min(pieces.count, longest)
+        guard count > 0, let length = forPicture ? info.sizes.sorted().first(where: { $0 >= count }) : lengthForWords(count: count),
+              let model = textPart(length: length, forPicture: forPicture) else { return nil }
+        textGate.lock()
+        let buffers: TextBuffers
+        if let existing = textBuffers[length] {
+            buffers = existing
+        } else if let created = TextBuffers(length: length, width: width, for: model) {
+            textBuffers[length] = created
+            buffers = created
+        } else {
+            textGate.unlock()
+            return vector(ofPieces: rows(pieces), forPicture: forPicture)
+        }
+        let pieceLimit = info.pieces
+        let scale = info.scale
+        table.withUnsafeBytes { raw in
+            buffers.inputsEmbeds.withUnsafeMutableBytes { outBytes, _ in
+                guard let destBase = outBytes.baseAddress else { return }
+                switch buffers.embedsType {
+                case .float16:
+                    let rowBytes16 = width * 2
+                    let rowBytes32 = width * 4
+                    buffers.scratchRow.withUnsafeMutableBufferPointer { scratch in
+                        guard let scratchBase = scratch.baseAddress else { return }
+                        for place in 0..<count {
+                            let destRow = destBase.advanced(by: place * rowBytes16)
+                            let piece = pieces[place]
+                            if piece >= 0 && Int(piece) < pieceLimit {
+                                Self.unpackBF16Row(from: raw, byteOffset: Int(piece) * rowBytes16, width: width, scale: scale, into: scratchBase)
+                                var source = vImage_Buffer(data: scratchBase, height: 1, width: vImagePixelCount(width), rowBytes: rowBytes32)
+                                var target = vImage_Buffer(data: destRow, height: 1, width: vImagePixelCount(width), rowBytes: rowBytes16)
+                                vImageConvert_PlanarFtoPlanar16F(&source, &target, 0)
+                            } else {
+                                memset(destRow, 0, rowBytes16)
+                            }
+                        }
+                    }
+                    if count < length {
+                        memset(destBase.advanced(by: count * rowBytes16), 0, (length - count) * rowBytes16)
+                    }
+                case .float32:
+                    let destFloats = destBase.assumingMemoryBound(to: Float.self)
+                    for place in 0..<count {
+                        let destRow = destFloats.advanced(by: place * width)
+                        let piece = pieces[place]
+                        if piece >= 0 && Int(piece) < pieceLimit {
+                            Self.unpackBF16Row(from: raw, byteOffset: Int(piece) * width * 2, width: width, scale: scale, into: destRow)
+                        } else {
+                            memset(destRow, 0, width * 4)
+                        }
+                    }
+                    if count < length {
+                        memset(destFloats.advanced(by: count * width), 0, (length - count) * width * 4)
+                    }
+                default:
+                    break
+                }
+            }
+        }
+        buffers.attentionMask.withUnsafeMutableBytes { maskBytes, _ in
+            guard let maskBase = maskBytes.baseAddress else { return }
+            switch buffers.maskType {
+            case .float16:
+                let halves = maskBase.assumingMemoryBound(to: UInt16.self)
+                // IEEE 754 binary16 representation of 1.0 is 0x3C00.
+                for index in 0..<count { halves[index] = 0x3C00 }
+                if count < length { memset(halves.advanced(by: count), 0, (length - count) * 2) }
+            case .float32:
+                let floats = maskBase.assumingMemoryBound(to: Float.self)
+                for index in 0..<count { floats[index] = 1 }
+                if count < length { memset(floats.advanced(by: count), 0, (length - count) * 4) }
+            case .int32:
+                let ints = maskBase.assumingMemoryBound(to: Int32.self)
+                for index in 0..<count { ints[index] = 1 }
+                if count < length { memset(ints.advanced(by: count), 0, (length - count) * 4) }
+            default:
+                break
+            }
+        }
+        let output = try? model.prediction(from: buffers.provider)
+        textGate.unlock()
+        guard let made = output?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
+        return Array(Self.floats(made).prefix(dimension))
+    }
+
+    /// Reference path for tests: embeds a passage through the uncached `[Float]` allocation path.
+    func referenceVector(forPassage text: String, isQuery: Bool) -> [Float]? {
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return nil }
+        let prompt = isQuery ? info.queryPrefix + trimmed : "title: none | text: " + trimmed
+        let pieces = tokenizer.encode(prompt, most: maxTextTokens)
+        guard pieces.count > 2 else { return nil }
+        return vector(ofPieces: rows(pieces), forPicture: false)
     }
 
     /// One vector for a run of pieces (each `width` numbers), through the text part of the shortest length
@@ -417,7 +577,7 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         let asked = text.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !asked.isEmpty else { return nil }
         let pieces = tokenizer.encode(info.queryPrefix + asked, most: info.sizes.max() ?? 512)
-        return vector(ofPieces: rows(pieces), forPicture: false)
+        return vector(ofTokenIDs: pieces, forPicture: false)
     }
 
     /// The longest text passage this model's text encoder accepts, in tokens.
@@ -435,7 +595,7 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         let prompt = isQuery ? info.queryPrefix + trimmed : "title: none | text: " + trimmed
         let pieces = tokenizer.encode(prompt, most: maxTextTokens)
         guard pieces.count > 2 else { return nil }
-        return vector(ofPieces: rows(pieces), forPicture: false)
+        return vector(ofTokenIDs: pieces, forPicture: false)
     }
 
     // MARK: Pictures

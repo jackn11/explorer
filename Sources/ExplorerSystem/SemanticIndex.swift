@@ -140,16 +140,33 @@ public final class CoreMLGemmaTextEmbedding: TextEmbedding, @unchecked Sendable 
     public let passageBudget: Int
     public var runsOffCPU: Bool { CoreMLPictureEmbedding.computeUnits != .cpuOnly }
     public var recommendedWorkers: Int { runsOffCPU ? 1 : 2 }
+    private let costLock = NSLock()
+    private var wordCostCache: [String: Int] = [:]
+    private static let maxCachedWords = 16_384
 
-    public init(pictureModel: CoreMLPictureEmbedding, closeScore: Float? = 0.42) {
+    public init(pictureModel: CoreMLPictureEmbedding, closeScore: Float? = 0.42, passageBudget: Int? = nil) {
         self.backing = pictureModel
         self.name = pictureModel.name + "-text"
         self.dimension = pictureModel.dimension
         self.closeScore = closeScore
-        self.passageBudget = max(40, pictureModel.maxTextTokens - 12)
+        let maxBudget = max(40, pictureModel.maxTextTokens - 12)
+        self.passageBudget = passageBudget.map { min(maxBudget, max(40, $0)) } ?? maxBudget
     }
 
-    public func cost(of text: String) -> Int { backing.textTokenCount(text) }
+    public func cost(of text: String) -> Int {
+        // Cache single-word token counts shared across TextChunker and RareWords (>90% hit rate across a corpus).
+        let utf8 = text.utf8
+        guard utf8.count <= 32, !utf8.contains(0x20), !utf8.contains(0x0A), !utf8.contains(0x09) else {
+            return backing.textTokenCount(text)
+        }
+        if let cached = costLock.withLock({ wordCostCache[text] }) { return cached }
+        let measured = backing.textTokenCount(text)
+        costLock.withLock {
+            if wordCostCache.count >= Self.maxCachedWords { wordCostCache.removeAll(keepingCapacity: true) }
+            wordCostCache[text] = measured
+        }
+        return measured
+    }
 
     public func vector(for text: String, isQuery: Bool) -> [Float]? {
         backing.vector(forPassage: text, isQuery: isQuery)
@@ -418,10 +435,19 @@ public enum TextChunker {
         // of full passages on dense code, minified JS or non-Latin scripts.
         var wordCosts: [Int] = []
         wordCosts.reserveCapacity(min(words.count, limit * maxWords))
+        var wordMemo: [Substring: Int] = [:]
+        wordMemo.reserveCapacity(min(words.count, 512))
         var accumulated = 0
         let stopTokens = (limit + 2) * max(1, budget)
         for word in words {
-            let wordCost = max(1, cost(String(word)))
+            let wordCost: Int
+            if let cached = wordMemo[word] {
+                wordCost = cached
+            } else {
+                let measured = max(1, cost(String(word)))
+                wordMemo[word] = measured
+                wordCost = measured
+            }
             wordCosts.append(wordCost)
             accumulated += wordCost
             if accumulated >= stopTokens { break }
@@ -1126,6 +1152,15 @@ public final class SemanticIndex: @unchecked Sendable {
     /// (one more entry than there are files).
     private var rareMarks: [UInt64] = []
     private var rareStarts: [Int] = [0]
+    /// The `set` ID of the 4-file base snapshot currently on disk (`vectors-<set>.bin`, etc.), when known.
+    private var diskSet: String?
+    /// Number of files stored in the base snapshot on disk (`index.json`), and how many incremental records
+    /// have been appended to `delta-<diskSet>.bin` since the last compaction.
+    private var baseFileCountOnDisk = 0
+    private var deltaRecordsOnDisk = 0
+    /// Minimum base index size before incremental edits append to `delta-<set>.bin` instead of rewriting the
+    /// full 4-file snapshot (keeps tiny indexes as an exact 4-file set).
+    var deltaBaseThreshold = 64
 
     public init(embedding: any TextEmbedding, folder: URL?, transcripts: TranscriptStore? = nil, pictures: (any PictureEmbedding)? = nil) {
         self.embedding = embedding
@@ -1187,6 +1222,9 @@ public final class SemanticIndex: @unchecked Sendable {
         filmsShown = [:]
         picturesOwed = []
         picturesFailed = []
+        diskSet = nil
+        baseFileCountOnDisk = 0
+        deltaRecordsOnDisk = 0
         state.pictures = 0
         for (place, path) in files.enumerated() {
             let url = URL(fileURLWithPath: path)
@@ -1460,6 +1498,8 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         let earlier = stillFound
         let unchanged = keeping && documents.isEmpty && kept.count == oldFiles.count
+        let chosenPaths = Set(chosen.map(\.url.path))
+        let hasDeletions = !keeping || oldFiles.contains { !chosenPaths.contains($0) }
         lock.lock()
         state.filesFound = documents.count
         state.filesLeftOut = leftOut
@@ -1484,6 +1524,7 @@ public final class SemanticIndex: @unchecked Sendable {
         nonisolated(unsafe) var searchableEvery = max(searchableAfter, 0)
         nonisolated(unsafe) var nextCheckpoint = checkpointInterval.map { now() + $0 } ?? .infinity
         nonisolated(unsafe) var lastCheckpointCount = kept.count
+        nonisolated(unsafe) var didCompactInBuild = false
         nonisolated(unsafe) var makingSearchable = false
         DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : effectiveWorkers) { _ in
             while true {
@@ -1585,7 +1626,8 @@ public final class SemanticIndex: @unchecked Sendable {
                         if let cached {
                             passages = cached.passages
                             if cached.header != header, let headerVector = embedding.vector(for: header, isQuery: false) {
-                                passages.append((cached.passages.first?.snippet ?? "", headerVector))
+                                let readyVector = embedding.needsCentring ? headerVector : Self.unitVector(headerVector, centre: [])
+                                passages.append((cached.passages.first?.snippet ?? "", readyVector))
                             }
                             if cached.header == header {
                                 words = cached.words
@@ -1608,13 +1650,15 @@ public final class SemanticIndex: @unchecked Sendable {
                                 }
                                 let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
                                 if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
-                                    passages.append((String(passage.prefix(220)), vector))
+                                    let readyVector = embedding.needsCentring ? vector : Self.unitVector(vector, centre: [])
+                                    passages.append((String(passage.prefix(220)), readyVector))
                                 }
                             }
                             // A file that gives no text (a scan, a page built by a script) is still found by its name
                             // and its place.
                             if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
-                                passages.append((passages.first?.snippet ?? "", vector))
+                                let readyVector = embedding.needsCentring ? vector : Self.unitVector(vector, centre: [])
+                                passages.append((passages.first?.snippet ?? "", readyVector))
                             }
                             // (Worked out before the others are held up at the lock: a long document's words take a while.)
                             words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
@@ -1639,21 +1683,29 @@ public final class SemanticIndex: @unchecked Sendable {
                     if report { lastReport = Date() }
                     // Time to make what is read so far searchable (one worker does it; the others read on).
                     var snapshot: [Read]?
-                    var shouldCheckpoint = false
+                    var checkpointBatch: [Read]?
+                    var checkpointNeedsCompact = false
                     let currentTime = now()
                     if !makingSearchable, (currentTime >= nextSearchable || currentTime >= nextCheckpoint), index + 1 < documents.count {
                         makingSearchable = true
                         snapshot = read
                         if currentTime >= nextCheckpoint, read.count > lastCheckpointCount {
-                            shouldCheckpoint = true
+                            checkpointBatch = Array(read[lastCheckpointCount..<read.count])
+                            checkpointNeedsCompact = hasDeletions && !didCompactInBuild
                             lastCheckpointCount = read.count
                         }
                     }
                     progress.unlock()
                     if let snapshot {
                         self.makeSearchable(snapshot, keepingEarlier: earlier)
-                        if shouldCheckpoint {
-                            self.save(seconds: keeping ? lastFullRead : now() - started)
+                        if let batch = checkpointBatch {
+                            let compacted = self.persistIncremental(batch: batch, forceCompact: checkpointNeedsCompact,
+                                                                    seconds: keeping ? lastFullRead : now() - started)
+                            if compacted {
+                                progress.lock()
+                                didCompactInBuild = true
+                                progress.unlock()
+                            }
                         }
                         progress.lock()
                         makingSearchable = false
@@ -1662,7 +1714,7 @@ public final class SemanticIndex: @unchecked Sendable {
                             searchableEvery = min(max(searchableEvery * 2, 1), 60)
                             nextSearchable = finishedSnapshot + searchableEvery
                         }
-                        if shouldCheckpoint, let interval = self.checkpointInterval {
+                        if checkpointBatch != nil, let interval = self.checkpointInterval {
                             nextCheckpoint = finishedSnapshot + interval
                         }
                         progress.unlock()
@@ -1699,14 +1751,15 @@ public final class SemanticIndex: @unchecked Sendable {
             }
         }
         let laid = Self.laidOut(read)
+        let remaining = read.count > lastCheckpointCount ? Array(read[lastCheckpointCount..<read.count]) : []
         lock.lock()
-        adopt(laid)
+        adopt(laid, alreadyUnit: !embedding.needsCentring)
         state.isBuilding = false
         state.changedOnly = false
         state.seconds = keeping ? lastFullRead : now() - started
         let done = state
         lock.unlock()
-        save(seconds: done.seconds)
+        _ = persistIncremental(batch: remaining, forceCompact: !keeping || hasDeletions, seconds: done.seconds)
         onProgress?(done)
         return done
     }
@@ -1729,7 +1782,25 @@ public final class SemanticIndex: @unchecked Sendable {
     /// The documents read, in the order of their paths, as the index keeps them.
     private static func laidOut(_ read: [Read]) -> Laid {
         var laid = Laid()
-        for (index, file) in read.sorted(by: { $0.path < $1.path }).enumerated() {
+        let sorted = read.sorted(by: { $0.path < $1.path })
+        var totalPassages = 0, totalVectorFloats = 0, totalPictures = 0, totalPictureFloats = 0, totalWords = 0
+        for file in sorted {
+            totalPassages += file.passages.count
+            for passage in file.passages { totalVectorFloats += passage.vector.count }
+            totalPictures += file.pictures.count
+            for picture in file.pictures { totalPictureFloats += picture.count }
+            totalWords += file.words.count
+        }
+        laid.files.reserveCapacity(sorted.count)
+        laid.stamps.reserveCapacity(sorted.count)
+        laid.passageFile.reserveCapacity(totalPassages)
+        laid.snippets.reserveCapacity(totalPassages)
+        laid.vectors.reserveCapacity(totalVectorFloats)
+        laid.pictureFile.reserveCapacity(totalPictures)
+        laid.pictureUnit.reserveCapacity(totalPictureFloats)
+        laid.rareMarks.reserveCapacity(totalWords)
+        laid.rareStarts.reserveCapacity(sorted.count + 1)
+        for (index, file) in sorted.enumerated() {
             laid.files.append(file.path)
             laid.stamps.append(file.stamp)
             for passage in file.passages {
@@ -1780,12 +1851,14 @@ public final class SemanticIndex: @unchecked Sendable {
         let waiting = earlier.filter { !done.contains($0.key) }.map(\.value)
         let laid = Self.laidOut(read + waiting)
         lock.lock()
-        adopt(laid)
+        adopt(laid, alreadyUnit: !embedding.needsCentring)
         lock.unlock()
     }
 
     /// Takes the passages as the index's own and makes them ready to be compared. (Called with the lock held.)
-    private func adopt(_ laid: Laid) {
+    /// When `alreadyUnit` is true and the embedding does not require mean-centring, `laid.vectors` are
+    /// adopted directly without re-running per-passage `vDSP` normalization across the entire index.
+    private func adopt(_ laid: Laid, alreadyUnit: Bool = false) {
         let (files, stamps, passageFile, snippets, vectors) = (laid.files, laid.stamps, laid.passageFile, laid.snippets, laid.vectors)
         let dimension = embedding.dimension
         let count = dimension > 0 ? vectors.count / dimension : 0
@@ -1824,28 +1897,32 @@ public final class SemanticIndex: @unchecked Sendable {
             if count > 0 { for column in 0..<dimension { centre[column] /= Float(count) } }
         }
         self.centre = centre
-        var unit = vectors
         let needsCentring = embedding.needsCentring
-        unit.withUnsafeMutableBufferPointer { buffer in
-            guard let base = buffer.baseAddress else { return }
-            for row in 0..<count {
-                let slice = base + row * dimension
-                if needsCentring {
-                    centre.withUnsafeBufferPointer { c in
-                        guard let cBase = c.baseAddress else { return }
-                        for col in 0..<dimension { slice[col] -= cBase[col] }
+        if !needsCentring, alreadyUnit {
+            self.unit = vectors
+        } else {
+            var unit = vectors
+            unit.withUnsafeMutableBufferPointer { buffer in
+                guard let base = buffer.baseAddress else { return }
+                for row in 0..<count {
+                    let slice = base + row * dimension
+                    if needsCentring {
+                        centre.withUnsafeBufferPointer { c in
+                            guard let cBase = c.baseAddress else { return }
+                            for col in 0..<dimension { slice[col] -= cBase[col] }
+                        }
+                    }
+                    var length: Float = 0
+                    vDSP_svesq(slice, 1, &length, vDSP_Length(dimension))
+                    length = length.squareRoot()
+                    if length > 0 {
+                        var scale = 1 / length
+                        vDSP_vsmul(slice, 1, &scale, slice, 1, vDSP_Length(dimension))
                     }
                 }
-                var length: Float = 0
-                vDSP_svesq(slice, 1, &length, vDSP_Length(dimension))
-                length = length.squareRoot()
-                if length > 0 {
-                    var scale = 1 / length
-                    vDSP_vsmul(slice, 1, &scale, slice, 1, vDSP_Length(dimension))
-                }
             }
+            self.unit = unit
         }
-        self.unit = unit
         state.files = files.count
         state.passages = count
         state.model = embedding.name
@@ -2118,15 +2195,224 @@ public final class SemanticIndex: @unchecked Sendable {
 
     /// The three files of numbers kept beside index.json, by what they hold.
     private static let numberFiles = ["vectors", "pictures", "words"]
+    /// All binary sidecar prefixes cleaned up when a fresh base snapshot compacts old saves.
+    private static let cleanupFiles = ["vectors", "pictures", "words", "delta"]
+    /// Magic marker for binary delta journal records (`"DLT1"` little-endian).
+    private static let deltaMagic: UInt32 = 0x444C_5431
 
     private static func numberFile(_ kind: String, set: String?, in folder: URL) -> URL {
         folder.appendingPathComponent(set.map { "\(kind)-\($0).bin" } ?? "\(kind).bin")
     }
 
+    private static func fnv1a64(_ data: Data) -> UInt64 {
+        var hash: UInt64 = 0xcbf2_9ce4_8422_2325
+        data.withUnsafeBytes { raw in
+            for byte in raw {
+                hash ^= UInt64(byte)
+                hash = hash &* 0x0000_0100_0000_01b3
+            }
+        }
+        return hash
+    }
+
+    private static func appendLE<T: FixedWidthInteger>(_ value: T, to data: inout Data) {
+        var le = value.littleEndian
+        withUnsafeBytes(of: &le) { data.append(contentsOf: $0) }
+    }
+
+    /// Encodes one `Read` record with a 20-byte magic + length + FNV-1a-64 checksum frame so any torn tail
+    /// write on crash/kill is detected and cleanly ignored on `load()`.
+    private static func encodeDeltaRecord(_ record: Read, dimension: Int, pictureDimension: Int?) -> Data {
+        var payload = Data()
+        let pathUTF8 = Data(record.path.utf8)
+        appendLE(UInt32(pathUTF8.count), to: &payload)
+        payload.append(pathUTF8)
+        appendLE(record.stamp.size, to: &payload)
+        appendLE(record.stamp.modified.bitPattern, to: &payload)
+        appendLE(UInt32(record.passages.count), to: &payload)
+        var flatVectors: [Float] = []
+        flatVectors.reserveCapacity(record.passages.count * dimension)
+        for passage in record.passages {
+            let snippetUTF8 = Data(passage.snippet.utf8)
+            appendLE(UInt32(snippetUTF8.count), to: &payload)
+            payload.append(snippetUTF8)
+            flatVectors.append(contentsOf: passage.vector)
+        }
+        let vectorData = HalfFloats.data(flatVectors)
+        appendLE(UInt32(vectorData.count), to: &payload)
+        payload.append(vectorData)
+        let picDim = pictureDimension ?? (record.pictures.first?.count ?? 0)
+        let validPictures = picDim > 0 ? record.pictures.filter { $0.count == picDim } : []
+        var flatPictures: [Float] = []
+        flatPictures.reserveCapacity(validPictures.count * picDim)
+        for pic in validPictures { flatPictures.append(contentsOf: pic) }
+        let pictureData = HalfFloats.data(flatPictures)
+        appendLE(UInt32(validPictures.count), to: &payload)
+        appendLE(UInt32(picDim), to: &payload)
+        appendLE(UInt32(pictureData.count), to: &payload)
+        payload.append(pictureData)
+        appendLE(UInt32(record.words.count), to: &payload)
+        for word in record.words { appendLE(word, to: &payload) }
+
+        var frame = Data(capacity: 20 + payload.count)
+        appendLE(deltaMagic, to: &frame)
+        appendLE(UInt32(payload.count), to: &frame)
+        appendLE(fnv1a64(payload), to: &frame)
+        appendLE(UInt32(record.owed ? 1 : 0), to: &frame)
+        frame.append(payload)
+        return frame
+    }
+
+    /// Replays valid framed+checksummed delta records from `url`, stopping safely at EOF or any corrupt/truncated tail.
+    private static func readDelta(from url: URL, dimension: Int, expectedPictureDimension: Int?) -> (records: [Read], validCount: Int) {
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else { return ([], 0) }
+        var records: [Read] = []
+        var offset = 0
+        let total = data.count
+
+        func readU32(_ pos: inout Int, limit: Int) -> UInt32? {
+            guard pos + 4 <= limit else { return nil }
+            let val = data.withUnsafeBytes { UInt32(littleEndian: $0.loadUnaligned(fromByteOffset: pos, as: UInt32.self)) }
+            pos += 4
+            return val
+        }
+        func readU64(_ pos: inout Int, limit: Int) -> UInt64? {
+            guard pos + 8 <= limit else { return nil }
+            let val = data.withUnsafeBytes { UInt64(littleEndian: $0.loadUnaligned(fromByteOffset: pos, as: UInt64.self)) }
+            pos += 8
+            return val
+        }
+        func readI64(_ pos: inout Int, limit: Int) -> Int64? {
+            guard pos + 8 <= limit else { return nil }
+            let val = data.withUnsafeBytes { Int64(littleEndian: $0.loadUnaligned(fromByteOffset: pos, as: Int64.self)) }
+            pos += 8
+            return val
+        }
+
+        while offset + 20 <= total {
+            var headerPos = offset
+            guard let magic = readU32(&headerPos, limit: total), magic == deltaMagic,
+                  let payloadLenU32 = readU32(&headerPos, limit: total),
+                  let checksum = readU64(&headerPos, limit: total),
+                  let flags = readU32(&headerPos, limit: total) else { break }
+            let payloadLen = Int(payloadLenU32)
+            let payloadStart = offset + 20
+            let payloadEnd = payloadStart + payloadLen
+            guard payloadLen >= 0, payloadEnd <= total else { break }
+            let payloadSlice = data.subdata(in: payloadStart..<payloadEnd)
+            guard fnv1a64(payloadSlice) == checksum else { break }
+
+            var pos = payloadStart
+            guard let pathLen = readU32(&pos, limit: payloadEnd).map(Int.init), pos + pathLen <= payloadEnd,
+                  let path = String(data: data.subdata(in: pos..<(pos + pathLen)), encoding: .utf8) else { break }
+            pos += pathLen
+            guard let stampSize = readI64(&pos, limit: payloadEnd),
+                  let stampModBits = readU64(&pos, limit: payloadEnd),
+                  let passageCount = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  passageCount <= 10_000 else { break }
+            var snippets: [String] = []
+            snippets.reserveCapacity(passageCount)
+            var snippetOK = true
+            for _ in 0..<passageCount {
+                guard let len = readU32(&pos, limit: payloadEnd).map(Int.init), pos + len <= payloadEnd,
+                      let snippet = String(data: data.subdata(in: pos..<(pos + len)), encoding: .utf8) else {
+                    snippetOK = false
+                    break
+                }
+                pos += len
+                snippets.append(snippet)
+            }
+            guard snippetOK,
+                  let vecBytes = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  vecBytes == passageCount * dimension * 2, pos + vecBytes <= payloadEnd else { break }
+            let vecFloats = HalfFloats.floats(data.subdata(in: pos..<(pos + vecBytes)))
+            pos += vecBytes
+            var passages: [(snippet: String, vector: [Float])] = []
+            passages.reserveCapacity(passageCount)
+            for i in 0..<passageCount {
+                passages.append((snippets[i], Array(vecFloats[(i * dimension)..<((i + 1) * dimension)])))
+            }
+            guard let picCount = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  let picDim = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  let picBytes = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  picCount <= 10_000, picDim <= 16_384,
+                  picBytes == picCount * picDim * 2, pos + picBytes <= payloadEnd else { break }
+            var pics: [[Float]] = []
+            if picCount > 0, let expected = expectedPictureDimension, picDim == expected {
+                let picFloats = HalfFloats.floats(data.subdata(in: pos..<(pos + picBytes)))
+                pics.reserveCapacity(picCount)
+                for i in 0..<picCount {
+                    pics.append(Self.unitVector(Array(picFloats[(i * picDim)..<((i + 1) * picDim)]), centre: []))
+                }
+            }
+            pos += picBytes
+            guard let wordCount = readU32(&pos, limit: payloadEnd).map(Int.init),
+                  wordCount <= 100_000, pos + wordCount * 8 == payloadEnd else { break }
+            var words: [UInt64] = []
+            words.reserveCapacity(wordCount)
+            for _ in 0..<wordCount {
+                guard let w = readU64(&pos, limit: payloadEnd) else { break }
+                words.append(w)
+            }
+            guard words.count == wordCount else { break }
+            records.append(Read(path: path, stamp: Stamp(size: stampSize, modified: Double(bitPattern: stampModBits)),
+                                passages: passages, pictures: pics, words: words, owed: (flags & 1) != 0))
+            offset = payloadEnd
+        }
+        return (records, records.count)
+    }
+
+    /// Appends newly read records to `delta-<diskSet>.bin` when an existing base snapshot can absorb the update
+    /// cheaply; otherwise compacts into a fresh atomic 4-file base snapshot (`save(seconds:)`).
+    /// Returns true if a full compaction was performed.
+    private func persistIncremental(batch: [Read], forceCompact: Bool, seconds: Double) -> Bool {
+        guard let folder else { return false }
+        let (set, baseCount, currentDelta, picDim) = lock.withLock {
+            (diskSet, baseFileCountOnDisk, deltaRecordsOnDisk, pictures?.dimension)
+        }
+        let compactionLimit = min(500, max(64, baseCount / 4))
+        if !forceCompact, let set, baseCount >= deltaBaseThreshold, currentDelta + batch.count <= compactionLimit {
+            if batch.isEmpty { return false }
+            let deltaURL = Self.numberFile("delta", set: set, in: folder)
+            var payload = Data()
+            for record in batch {
+                payload.append(Self.encodeDeltaRecord(record, dimension: embedding.dimension, pictureDimension: picDim))
+            }
+            if Self.appendBytes(payload, to: deltaURL) {
+                lock.withLock { deltaRecordsOnDisk += batch.count }
+                return false
+            }
+        }
+        save(seconds: seconds)
+        return true
+    }
+
+    private static func appendBytes(_ data: Data, to url: URL) -> Bool {
+        guard !data.isEmpty else { return true }
+        let fd = open(url.path, O_WRONLY | O_CREAT | O_APPEND, 0o644)
+        guard fd >= 0 else { return false }
+        defer { close(fd) }
+        return data.withUnsafeBytes { raw in
+            guard let base = raw.baseAddress else { return true }
+            var written = 0
+            while written < raw.count {
+                let n = Darwin.write(fd, base.advanced(by: written), raw.count - written)
+                if n > 0 {
+                    written += n
+                } else if n < 0 && errno == EINTR {
+                    continue
+                } else {
+                    return false
+                }
+            }
+            return true
+        }
+    }
+
     /// Keeps the index on disk. The three files of numbers are written first, under names of this save's
     /// own, and index.json, which names them, last and in one step: so the four always belong together,
-    /// whatever happens in between (the disk fills, the program is ended). An earlier save's files go once
-    /// the new index.json is in place.
+    /// whatever happens in between (the disk fills, the program is ended). An earlier save's files (and any
+    /// old delta journal) go once the new index.json is in place.
     private func save(seconds: Double) {
         guard let folder else { return }
         lock.lock()
@@ -2154,9 +2440,14 @@ public final class SemanticIndex: @unchecked Sendable {
             for (kind, _) in parts { try? disk.removeItem(at: Self.numberFile(kind, set: set, in: folder)) }
             return
         }
+        lock.withLock {
+            diskSet = set
+            baseFileCountOnDisk = saved.files.count
+            deltaRecordsOnDisk = 0
+        }
         let mine = Set(Self.numberFiles.map { Self.numberFile($0, set: set, in: folder).lastPathComponent })
         for name in (try? disk.contentsOfDirectory(atPath: folder.path)) ?? []
-        where name.hasSuffix(".bin") && !mine.contains(name) && Self.numberFiles.contains(where: { name == "\($0).bin" || name.hasPrefix("\($0)-") }) {
+        where name.hasSuffix(".bin") && !mine.contains(name) && Self.cleanupFiles.contains(where: { name == "\($0).bin" || name.hasPrefix("\($0)-") }) {
             try? disk.removeItem(at: folder.appendingPathComponent(name))
         }
     }
@@ -2199,6 +2490,43 @@ public final class SemanticIndex: @unchecked Sendable {
             laid.pictureUnit.reserveCapacity(halves.count)
             for picture in 0..<which.count { laid.pictureUnit.append(contentsOf: Self.unitVector(Array(halves[(picture * size)..<((picture + 1) * size)]), centre: [])) }
             picturesKept = true
+            laid.owed = (saved.owed ?? []).filter { $0 >= 0 && $0 < laid.files.count }
+        }
+        // Replay any crash-safe incremental delta journal (`delta-<set>.bin`) on top of the base snapshot.
+        var loadedDeltaCount = 0
+        if let set = saved.set {
+            let deltaURL = Self.numberFile("delta", set: set, in: folder)
+            let delta = Self.readDelta(from: deltaURL, dimension: embedding.dimension,
+                                       expectedPictureDimension: picturesKept ? pictures?.dimension : nil)
+            if !delta.records.isEmpty {
+                let dim = embedding.dimension
+                let picDim = picturesKept ? (pictures?.dimension ?? 0) : 0
+                let owedSet = Set(laid.owed)
+                var byPath: [String: Read] = [:]
+                byPath.reserveCapacity(laid.files.count + delta.records.count)
+                var passagesByFile = [[(snippet: String, vector: [Float])]](repeating: [], count: laid.files.count)
+                for (pIndex, fileIndex) in laid.passageFile.enumerated() where fileIndex >= 0 && fileIndex < laid.files.count {
+                    passagesByFile[fileIndex].append((laid.snippets[pIndex], Array(laid.vectors[(pIndex * dim)..<((pIndex + 1) * dim)])))
+                }
+                var picturesByFile = [[[Float]]](repeating: [], count: laid.files.count)
+                if picDim > 0 {
+                    for (picIndex, fileIndex) in laid.pictureFile.enumerated() where fileIndex >= 0 && fileIndex < laid.files.count {
+                        picturesByFile[fileIndex].append(Array(laid.pictureUnit[(picIndex * picDim)..<((picIndex + 1) * picDim)]))
+                    }
+                }
+                for (index, path) in laid.files.enumerated() {
+                    let words: [UInt64] = laid.rareStarts.count == laid.files.count + 1
+                        ? Array(laid.rareMarks[laid.rareStarts[index]..<laid.rareStarts[index + 1]]) : []
+                    byPath[path] = Read(path: path, stamp: laid.stamps[index], passages: passagesByFile[index],
+                                        pictures: picturesByFile[index], words: words, owed: owedSet.contains(index))
+                }
+                for var record in delta.records {
+                    if !picturesKept { record.pictures = [] }
+                    byPath[record.path] = record
+                }
+                laid = Self.laidOut(Array(byPath.values))
+                loadedDeltaCount = delta.validCount
+            }
         }
         if pictures != nil, !picturesKept {
             // Read without the picture model, or with another: the next build reads the pictures again
@@ -2216,7 +2544,6 @@ public final class SemanticIndex: @unchecked Sendable {
                 laid.stamps[place] = .unfinished
             }
         } else if picturesKept {
-            laid.owed = (saved.owed ?? []).filter { $0 >= 0 && $0 < laid.files.count }
             // Kept before the picture model read the scanned pages of PDFs: the PDFs are owed that.
             if saved.pages != true {
                 let owed = Set(laid.owed)
@@ -2228,6 +2555,9 @@ public final class SemanticIndex: @unchecked Sendable {
         lock.lock()
         adopt(laid)
         state.seconds = saved.seconds
+        diskSet = saved.set
+        baseFileCountOnDisk = saved.files.count
+        deltaRecordsOnDisk = loadedDeltaCount
         lock.unlock()
         return true
     }

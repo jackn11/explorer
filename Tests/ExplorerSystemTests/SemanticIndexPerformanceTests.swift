@@ -327,10 +327,10 @@ import Testing
         defer { try? FileManager.default.removeItem(at: root) }
         for doc in docs { try write(doc.body, to: root.appendingPathComponent(doc.name)) }
 
-        // Warm up the static ANE buckets (64, 128, 256, 512) so one-time CoreML model-load CPU isn't mixed
-        // into steady-state indexing CPU (on a 20,000-file build, each bucket loads once in ~0.8s).
-        for words in [10, 80, 180, 320] {
-            _ = gemmaText.vector(for: (0..<words).map { "word\($0)" }.joined(separator: " "), isQuery: false)
+        // Warm up the static ANE buckets (64, 128, 256, 512) using 1-token words so one-time CoreML
+        // model-load CPU isn't mixed into steady-state indexing CPU.
+        for words in [20, 90, 200, 400] {
+            _ = gemmaText.vector(for: Array(repeating: "the", count: words).joined(separator: " "), isQuery: false)
         }
 
         // Index a realistic 40-file multi-paragraph corpus (5 copies × 8 distinct ~200-word docs) so the
@@ -367,5 +367,301 @@ import Testing
         }
         print("[ANE LIVE JUDGE] retrieval top-1: \(top1)/\(queries.count)")
         #expect(top1 >= 7)
+
+        // 3. Numerical equivalence judge: vectorized direct-fill `vector(forPassage:)` must match
+        //    unoptimized `referenceVector(forPassage:)` to >= 0.99999 cosine similarity.
+        for sample in [docs[0].body, docs[1].body, docs[2].body, queries[0].q] {
+            let fast = try #require(pictureModel.vector(forPassage: sample, isQuery: false))
+            let ref = try #require(pictureModel.referenceVector(forPassage: sample, isQuery: false))
+            #expect(fast.count == ref.count)
+            var dot: Double = 0, n1: Double = 0, n2: Double = 0, maxDiff: Float = 0
+            for i in 0..<fast.count {
+                dot += Double(fast[i]) * Double(ref[i])
+                n1 += Double(fast[i]) * Double(fast[i])
+                n2 += Double(ref[i]) * Double(ref[i])
+                maxDiff = max(maxDiff, abs(fast[i] - ref[i]))
+            }
+            let cosine = dot / max(1e-12, (n1 * n2).squareRoot())
+            #expect(cosine >= 0.99999)
+            #expect(maxDiff < 1e-3)
+        }
+    }
+
+    /// Adversarial Pareto benchmark comparing L512 vs L256 vs L128 ANE passage budgets on long
+    /// multi-topic documents (600–900 words each) with target facts buried at the start, middle, and end.
+    @Test func liveHardwareL256VsL512RetrievalAndThroughputBenchmark() async throws {
+        let modelsDir = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Application Support/Explorer/SemanticModels", isDirectory: true)
+        let gemmaDir = modelsDir.appendingPathComponent("embeddinggemma-2-pictures", isDirectory: true)
+        guard FileManager.default.fileExists(atPath: gemmaDir.appendingPathComponent("text.mlmodelc").path) else { return }
+
+        let pictureModel = try #require(CoreMLPictureEmbedding(folder: gemmaDir))
+        let fillerA = "Quarterly operational review notes covering routine team standups, calendar scheduling, sprint retrospectives, general office logistics, vendor onboarding forms, and administrative reminders for upcoming cross-functional planning meetings across regional departments. "
+        let fillerB = "Standard engineering maintenance log detailing dependency patch bumps, routine linter formatting sweeps, continuous integration cache cleanup, documentation typo corrections, and weekly triage of low-priority backlog tickets across internal repositories. "
+
+        func longDoc(prefix: Int, middleFact: String, suffix: Int, endFact: String) -> String {
+            let head = (0..<prefix).map { "Section H\($0): \(fillerA)" }.joined(separator: "\n")
+            let tail = (0..<suffix).map { "Section T\($0): \(fillerB)" }.joined(separator: "\n")
+            return head + "\n" + middleFact + "\n" + tail + "\n" + endFact
+        }
+
+        let corpus: [(name: String, body: String)] = [
+            ("home-renovation-plan.md", longDoc(
+                prefix: 8,
+                middleFact: "Kitchen plumbing remodel contractor quote from Alpine Pipeworks totals 14800 dollars including copper manifold replacement and under-sink reverse osmosis filtration.",
+                suffix: 8,
+                endFact: "Final municipal electrical inspection permit number EL-2026-9941 must be signed off before drywall closure."
+            )),
+            ("cloud-postmortem.md", longDoc(
+                prefix: 8,
+                middleFact: "Root cause of the October database outage was connection pool exhaustion triggered by an unindexed foreign key scan on the billing_invoices table.",
+                suffix: 8,
+                endFact: "Mitigation adds PgBouncer transaction pooling with a hard cap of 400 backend connections and automated slow-query kill timeouts at 5 seconds."
+            )),
+            ("japan-trip-itinerary.md", longDoc(
+                prefix: 8,
+                middleFact: "Kyoto ryokan reservation at Hoshinoya Arashiyama checks in November 14 via private wooden riverboat from Togetsukyo Bridge.",
+                suffix: 8,
+                endFact: "Shinkansen Nozomi 28 departs Kyoto Station Platform 12 at 09:34 arriving Tokyo Station for the Narita Express transfer."
+            )),
+            ("medical-lab-report.md", longDoc(
+                prefix: 8,
+                middleFact: "Comprehensive metabolic panel shows fasting glucose 86 mg/dL, HbA1c 5.1 percent, and vitamin D 25-hydroxy slightly low at 24 ng/mL.",
+                suffix: 8,
+                endFact: "Follow-up prescription recommends 2000 IU cholecalciferol daily with dinner and retesting lipid panel in six months."
+            )),
+            ("espresso-dialin-log.md", longDoc(
+                prefix: 8,
+                middleFact: "Ethiopian Guji washed light roast pulls sweetest at 18 grams dose to 45 grams yield in 31 seconds at 93 Celsius with 6-second preinfusion.",
+                suffix: 8,
+                endFact: "Burr alignment zero point sits at notch 2.4 on the flat 64mm SSP multipurpose grinder."
+            )),
+            ("yacht-charter-contract.md", longDoc(
+                prefix: 8,
+                middleFact: "Bareboat catamaran charter around the Cyclades islands requires an ICC coastal skipper license and a refundable 3500 euro security bond.",
+                suffix: 8,
+                endFact: "Fuel tanks and water makers must be refilled at Lavrion Marina berth C14 before Saturday 09:00 checkout."
+            )),
+            ("ml-training-notes.md", longDoc(
+                prefix: 8,
+                middleFact: "Switching LoRA rank from 8 to 32 on attention query and value projections cut validation perplexity by 14 percent without overfitting.",
+                suffix: 8,
+                endFact: "Cosine learning rate schedule starts at 2e-4 with 5 percent linear warmup and bf16 mixed precision gradient accumulation."
+            )),
+            ("garden-orchard-guide.md", longDoc(
+                prefix: 8,
+                middleFact: "Dormant winter pruning of Honeycrisp apple trees removes water sprouts and opens the central leader canopy before bud break in late February.",
+                suffix: 8,
+                endFact: "Apply horticultural neem oil spray at pink bud stage to prevent codling moth and powdery mildew outbreaks."
+            )),
+            ("mortgage-refinance.txt", longDoc(
+                prefix: 8,
+                middleFact: "Fifteen-year fixed refinance lock rate is 5.375 percent APR with zero origination points and 2850 dollars total closing title fees.",
+                suffix: 8,
+                endFact: "Escrow property tax impound cushion requires three months of county assessment reserves at wire settlement."
+            )),
+            ("bicycle-build-spec.md", longDoc(
+                prefix: 8,
+                middleFact: "Gravel frame build pairs Shimano GRX 820 1x12 hydraulic shifting with a 40-tooth chainring and 10-45 cassette for steep alpine climbs.",
+                suffix: 8,
+                endFact: "Tubeless 42mm Pirelli Cinturato tires run at 34 psi front and 37 psi rear with 60ml Stan sealant per wheel."
+            )),
+            ("security-audit-findings.md", longDoc(
+                prefix: 8,
+                middleFact: "Critical SSRF vulnerability in the webhook preview fetcher allows unauthenticated requests to AWS instance metadata IP 169.254.169.254.",
+                suffix: 8,
+                endFact: "Remediation enforces DNS resolution pinning and blocks RFC1918, loopback, and link-local CIDR ranges before socket connect."
+            )),
+            ("guitar-recording-chain.md", longDoc(
+                prefix: 8,
+                middleFact: "Acoustic dreadnought stereo miking uses a Neumann KM184 aimed at the twelfth fret paired with a Royer R-121 ribbon mic over the bridge.",
+                suffix: 8,
+                endFact: "High-pass filter rolls off below 85 Hz before gentle 2:1 optical compression on the LA-2A bus."
+            )),
+        ]
+
+        let queries: [(q: String, expected: String)] = [
+            ("kitchen copper plumbing remodel quote and water filter", "home-renovation-plan.md"),
+            ("municipal electrical inspection permit before drywall", "home-renovation-plan.md"),
+            ("database outage connection pool exhaustion unindexed foreign key", "cloud-postmortem.md"),
+            ("PgBouncer backend connection limit and slow query timeout", "cloud-postmortem.md"),
+            ("Kyoto ryokan boat arrival from Togetsukyo Bridge", "japan-trip-itinerary.md"),
+            ("bullet train platform number from Kyoto to Tokyo", "japan-trip-itinerary.md"),
+            ("blood test fasting glucose HbA1c and vitamin D level", "medical-lab-report.md"),
+            ("espresso extraction yield seconds temperature for Ethiopian beans", "espresso-dialin-log.md"),
+            ("catamaran sailing license and euro security deposit in Greece", "yacht-charter-contract.md"),
+            ("LoRA rank tuning validation perplexity improvement", "ml-training-notes.md"),
+            ("when to prune apple trees and spray neem oil for moths", "garden-orchard-guide.md"),
+            ("15 year fixed mortgage interest rate and closing fees", "mortgage-refinance.txt"),
+            ("gravel bike drivetrain gearing and tubeless tire pressure", "bicycle-build-spec.md"),
+            ("SSRF bug hitting cloud metadata endpoint and CIDR block fix", "security-audit-findings.md"),
+            ("microphone placement for recording acoustic guitar stereo", "guitar-recording-chain.md"),
+            ("grinder burr alignment notch setting", "espresso-dialin-log.md"),
+        ]
+
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        for doc in corpus { try write(doc.body, to: root.appendingPathComponent(doc.name)) }
+
+        // Warm all static ANE lengths (64, 128, 256, 512) with 1-token words so benchmark measures pure steady-state.
+        for words in [20, 90, 200, 400] {
+            _ = pictureModel.vector(forPassage: Array(repeating: "the", count: words).joined(separator: " "), isQuery: false)
+        }
+
+        func threadCPUSeconds() -> Double {
+            Double(clock_gettime_nsec_np(CLOCK_THREAD_CPUTIME_ID)) / 1e9
+        }
+
+        let configs: [(label: String, budget: Int, mostWords: Int, overlap: Int)] = [
+            ("L512", 500, 350, 60),
+            ("L256", 240, 175, 30),
+            ("L128", 114, 85, 15),
+        ]
+
+        var resultsSummary: [(label: String, top1: Int, mrr: Double, wall: Double, passages: Int, cpuPct: Double)] = []
+        for cfg in configs {
+            let embed = CoreMLGemmaTextEmbedding(pictureModel: pictureModel, passageBudget: cfg.budget)
+            let idx = SemanticIndex(embedding: embed, folder: nil)
+            let cpu0 = threadCPUSeconds()
+            let wall0 = CFAbsoluteTimeGetCurrent()
+            let built = idx.build(roots: [root], workers: 1, passaging: .init(mostWords: cfg.mostWords, overlap: cfg.overlap))
+            let wall = CFAbsoluteTimeGetCurrent() - wall0
+            let cpu = threadCPUSeconds() - cpu0
+            let cpuPct = (cpu / max(0.001, wall)) * 100.0
+
+            var top1 = 0
+            var mrrSum = 0.0
+            for (q, expected) in queries {
+                let hits = idx.search(q, limit: 5)
+                if let rank = hits.firstIndex(where: { $0.url.lastPathComponent == expected }) {
+                    if rank == 0 { top1 += 1 }
+                    mrrSum += 1.0 / Double(rank + 1)
+                }
+            }
+            let mrr = mrrSum / Double(queries.count)
+            resultsSummary.append((cfg.label, top1, mrr, wall, built.passages, cpuPct))
+            print(String(format: "[L-SWEEP %@] passages=%d wall=%.2fs (%.1f p/s) threadCPU=%.1f%% top1=%d/%d MRR@5=%.3f",
+                         cfg.label, built.passages, wall, Double(built.passages) / max(0.001, wall), cpuPct, top1, queries.count, mrr))
+        }
+
+        // Outside judge sanity check: both L512 and L256 must find >= 14/16 buried facts at Top-1.
+        for entry in resultsSummary where entry.label == "L512" || entry.label == "L256" {
+            #expect(entry.top1 >= 14)
+        }
+    }
+
+    /// Pillar 3 outside judge: incremental updates on a >=64-file base index append a tiny checksummed
+    /// `delta-<set>.bin` WITHOUT rewriting `vectors-<set>.bin`, survive truncated/corrupt tails, and
+    /// compact cleanly back to the 4-file snapshot on deletion.
+    @Test func deltaJournalAppendsSurvivesCrashTailAndCompactsOnDeletion() throws {
+        let root = try scratch()
+        defer { try? FileManager.default.removeItem(at: root) }
+        let shelf = root.appendingPathComponent("shelf", isDirectory: true)
+        let store = root.appendingPathComponent("store", isDirectory: true)
+        for i in 0..<70 {
+            try write("base document number \(i) covering routine operational archive topic\(i)",
+                      to: shelf.appendingPathComponent(String(format: "doc%03d.txt", i)))
+        }
+        let model = CountingEmbedding(passageBudget: 40)
+        let index = SemanticIndex(embedding: model, folder: store)
+        let firstBuild = index.build(roots: [shelf], workers: 1)
+        #expect(firstBuild.files == 70)
+
+        let filesAfterBase = try FileManager.default.contentsOfDirectory(atPath: store.path).sorted()
+        #expect(filesAfterBase.count == 4)
+        let baseVectorsName = try #require(filesAfterBase.first { $0.hasPrefix("vectors-") })
+        let baseSet = String(baseVectorsName.dropFirst("vectors-".count).dropLast(".bin".count))
+        let baseVectorsPath = store.appendingPathComponent(baseVectorsName).path
+        var baseStat = stat()
+        #expect(stat(baseVectorsPath, &baseStat) == 0)
+
+        // Add 1 new file and modify 1 existing file: must append to delta-<set>.bin without touching base vectors!
+        try write("wt1 quantum breakthrough report in delta file",
+                  to: shelf.appendingPathComponent("delta-added.md"))
+        try write("updated doc000 content now discussing wt2 architecture",
+                  to: shelf.appendingPathComponent("doc000.txt"))
+        let incBuild = index.build(roots: [shelf], workers: 1)
+        #expect(incBuild.files == 71)
+        #expect(incBuild.filesFound == 2)
+
+        var afterIncStat = stat()
+        #expect(stat(baseVectorsPath, &afterIncStat) == 0)
+        // Base vectors file inode and mtime MUST be completely untouched (zero full-index rewrite!).
+        #expect(afterIncStat.st_ino == baseStat.st_ino)
+        #expect(afterIncStat.st_mtimespec.tv_sec == baseStat.st_mtimespec.tv_sec)
+        #expect(afterIncStat.st_mtimespec.tv_nsec == baseStat.st_mtimespec.tv_nsec)
+
+        let deltaURL = store.appendingPathComponent("delta-\(baseSet).bin")
+        #expect(FileManager.default.fileExists(atPath: deltaURL.path))
+        let deltaSize = try FileManager.default.attributesOfItem(atPath: deltaURL.path)[.size] as? Int ?? 0
+        #expect(deltaSize > 0 && deltaSize < 10_000)
+
+        // Reload into a fresh SemanticIndex and verify both base and delta records are present & up-to-date.
+        let reloaded = SemanticIndex(embedding: model, folder: store)
+        #expect(reloaded.load())
+        #expect(reloaded.status.files == 71)
+        #expect(reloaded.search("wt1", limit: 3, holdingBackAlike: nil).first?.url.lastPathComponent == "delta-added.md")
+        #expect(reloaded.search("wt2", limit: 3, holdingBackAlike: nil).first?.url.lastPathComponent == "doc000.txt")
+        // Second build on reloaded index must see 0 changed files (delta stamps preserved!).
+        let noop = reloaded.build(roots: [shelf], workers: 1)
+        #expect(noop.filesFound == 0 && noop.files == 71)
+
+        // Simulate a SIGKILL mid-write: append truncated/corrupt garbage bytes to delta-<set>.bin.
+        var corrupted = try Data(contentsOf: deltaURL)
+        corrupted.append(contentsOf: [0x31, 0x54, 0x4C, 0x44, 0xFF, 0x00, 0x00, 0x00, 0xDE, 0xAD, 0xBE, 0xEF])
+        try corrupted.write(to: deltaURL, options: .atomic)
+        let recovered = SemanticIndex(embedding: model, folder: store)
+        #expect(recovered.load())
+        #expect(recovered.status.files == 71)
+        #expect(recovered.search("wt1", limit: 3, holdingBackAlike: nil).first?.url.lastPathComponent == "delta-added.md")
+        #expect(recovered.search("wt2", limit: 3, holdingBackAlike: nil).first?.url.lastPathComponent == "doc000.txt")
+
+        // Deleting a file triggers clean compaction back to a fresh 4-file base snapshot with delta removed.
+        try FileManager.default.removeItem(at: shelf.appendingPathComponent("doc001.txt"))
+        let compacted = recovered.build(roots: [shelf], workers: 1)
+        #expect(compacted.files == 70)
+        let filesAfterCompact = try FileManager.default.contentsOfDirectory(atPath: store.path).sorted()
+        #expect(filesAfterCompact.count == 4)
+        #expect(!filesAfterCompact.contains { $0.hasPrefix("delta-") })
+        #expect(!filesAfterCompact.contains(baseVectorsName))
+        let finalReload = SemanticIndex(embedding: model, folder: store)
+        #expect(finalReload.load() && finalReload.status.files == 70)
+    }
+
+    /// Pillar 1 tokenizer outside judge: short-stretch in-place BPE fast path preserves exact tie-breaking
+    /// (lowest rank first, leftmost of equals) on repeated patterns and zero-merge stretches.
+    @Test func pairMergeTokenizerFastPathMatchesTieBreakingRules() {
+        // Characters: a=1, b=2, c=3, ▁=4; merges: (a,a)->5 rank 0, (5,a)->6 rank 1, (b,c)->7 rank 2.
+        let tok = PairMergeTokenizer(
+            characters: ["a": 1, "b": 2, "c": 3, "\u{2581}": 4],
+            merges: [(1, 1, 5), (5, 1, 6), (2, 3, 7)],
+            unknown: 0, start: 100, end: 101
+        )
+        // "aaaaa": leftmost (a,a)->5 at 0, then (a,a)->5 at 2, leaving [5,5,1]; then (5,1)->6 at pos 1 -> [5,6].
+        #expect(tok.encode("aaaaa", most: 32) == [100, 5, 6, 101])
+        // "aaa bc": [5, 1] -> [6], space 4, [7]
+        #expect(tok.encode("aaa bc", most: 32) == [100, 6, 4, 7, 101])
+        // Zero-merge stretch (>20 chars) hits empty-candidates early exit cleanly.
+        let noMerge = String(repeating: "cb", count: 15)
+        let pureNoMerge = String(repeating: "c", count: 30)
+        #expect(tok.count(pureNoMerge) == 30)
+        #expect(tok.count(noMerge) == 16)
+
+        // Single-pass UTF-8 `<` mark scanner: handles angle-heavy code/HTML, longest-first tie-breaking,
+        // trailing `<`, and non-angle marks cleanly.
+        let angleMarked = PairMergeTokenizer(
+            characters: ["a": 1, "b": 2, "<": 3, ">": 4, "d": 5],
+            merges: [],
+            marks: [("<eos>", 50), ("<eos>!", 51), ("<bos>", 52)],
+            unknown: 0, start: 100, end: 101
+        )
+        #expect(angleMarked.encode("<a><bos>d<eos>!b<", most: 64) == [100, 3, 1, 4, 52, 5, 51, 2, 3, 101])
+        let generalMarked = PairMergeTokenizer(
+            characters: ["a": 1, "b": 2],
+            merges: [],
+            marks: [("[SEP]", 60), ("[SEP]!", 61)],
+            unknown: 0, start: 100, end: 101
+        )
+        #expect(generalMarked.encode("a[SEP]!b[SEP]", most: 64) == [100, 1, 61, 2, 60, 101])
     }
 }
