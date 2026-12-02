@@ -2180,7 +2180,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// Brings the picture model in line with what is wanted (on the queue, between builds). Chosen off:
     /// none is used, and the one on the disk is taken off it. Otherwise the one on the disk is used. When
     /// there is none it is fetched: when it was chosen, or, with nothing chosen, when the disk has room to
-    /// spare and the index holds a picture or a film to read with it. Only the fetch that answers the box
+    /// spare and the index holds a picture or a film to read with it. A model that has just been fetched
+    /// is put to use once its part that reads a question is ready (`prepare`). Only the fetch that answers the box
     /// being ticked goes over any connection; every other stays off connections that cost
     /// (`SemanticModelFetching.sparing`). A fetch that the connection failed is tried again by itself after
     /// a while, and one refused on a costly connection when the connection changes.
@@ -2211,6 +2212,9 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             return
         }
         guard index.pictureModel == nil else { return }
+        // (While a fetch is on its way, the model it has put in place is taken up by that fetch, once the
+        // part that reads a question is ready: not by a look that happens by in the meantime.)
+        if here == nil, fetching { return }
         if let model = here ?? picturesIn(models) {
             index.use(pictures: model)
             endWatchingTheConnection()
@@ -2226,14 +2230,29 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         let picturesIn = self.picturesIn
         let task = Task.detached(priority: .utility) { [self] in
             var failure: (any Error)?
+            var arrived: (any PictureEmbedding)?
             do {
                 try await fetch.install(into: models) { [weak self] fraction in self?.fetchedPictures(fraction) }
                 // (What is in place must be a model that can be read: a folder that is not would be fetched
                 // for again and again.)
-                if picturesIn(models) == nil { failure = SemanticModelDownload.Failure.unpack }
+                arrived = picturesIn(models)
+                if arrived == nil { failure = SemanticModelDownload.Failure.unpack }
             } catch {
                 failure = error
             }
+            // The part that reads a question is made ready before the model is put to use. The first time
+            // ever the system takes some ten seconds over that, and several times as long while the parts
+            // that read pictures are made ready beside it (measured: 40 s): a search made in that time
+            // waited for it. Until it is ready the searches go on without the model, as before it came.
+            if let model = arrived, !Task.isCancelled {
+                await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+                    DispatchQueue.global(qos: .utility).async {
+                        model.prepare()
+                        done.resume()
+                    }
+                }
+            }
+            let ready = arrived
             let fetched = failure == nil
             // Given up because it was chosen off meanwhile: that is no failure, and no try either.
             let givenUp = !fetched && Task.isCancelled
@@ -2257,14 +2276,11 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             await onQueue { [self] in
                 // (Chosen off while the model was on its way: it goes again. Given up and asked for again
                 // before the fetch had stopped: it is fetched anew.)
-                if fetched || givenUp { settlePictures(for: index) }
+                if fetched || givenUp { settlePictures(for: index, here: ready) }
                 tell(told(index.status))
             }
             if let again { settlePicturesAgain(after: again, waitingForTheConnection: why == .costly) }
             guard fetched else { return }
-            // The part that reads a question is made ready now: the first time ever that takes the system
-            // some ten seconds, which no first search should have to wait for.
-            if let model = index.pictureModel { asking.async { model.prepare() } }
             scheduleUpdate(after: 1)
         }
         lock.withLock { if pictureFetch != nil { pictureFetching = task } }

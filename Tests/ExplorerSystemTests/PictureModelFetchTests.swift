@@ -225,6 +225,52 @@ import UniformTypeIdentifiers
         #expect(again.readied == 0)
     }
 
+    /// A picture model that notes, in order, when it has been made ready for a question (which takes it a
+    /// moment), each picture it reads and each question it is asked.
+    private final class Ordered: PictureEmbedding, @unchecked Sendable {
+        private let lock = NSLock()
+        private var noted: [String] = []
+        var events: [String] { lock.withLock { noted } }
+        var name: String { "picture model" }
+        var dimension: Int { 2 }
+        var close: Float? { nil }
+        var scale: Float { 1 }
+        func vector(forPictureAt url: URL) -> [Float]? {
+            lock.withLock { noted.append("picture") }
+            return [1, 0]
+        }
+        func vector(forPicture image: CGImage) -> [Float]? { [1, 0] }
+        func vector(forWords text: String) -> [Float]? {
+            lock.withLock { noted.append("question") }
+            return [1, 0]
+        }
+        func prepare() {
+            Thread.sleep(forTimeInterval: 0.5)
+            lock.withLock { noted.append("ready") }
+        }
+    }
+
+    /// A model that has just been fetched is put to use only once its part that reads a question is ready:
+    /// until then no picture is read with it and no search asks it, whatever looks at the folders and
+    /// whoever searches in the meantime. (Beside the reading of pictures, getting that part ready took four
+    /// times as long, and a search waited for it.)
+    @Test func aFetchedModelIsPutToUseOnceItCanBeAsked() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let model = Ordered()
+        let service = try search(over: folder, fetch: Fetch(), room: Room(Self.plenty), model: model)
+        var status = await service.build(fresh: false) { _ in }
+        for _ in 0..<150 where !(status.pictures == 2 && !status.isBuilding) {
+            _ = await service.search("the heron", limit: 3)
+            try await Task.sleep(for: .milliseconds(50))
+            status = await service.build(fresh: false) { _ in }
+        }
+        _ = await service.search("the heron", limit: 3)
+        #expect(status.pictures == 2)
+        #expect(model.events.first == "ready" && model.events.filter { $0 == "ready" }.count == 1)
+        #expect(model.events.filter { $0 == "picture" }.count == 2 && model.events.contains("question"))
+    }
+
     @Test func withLittleRoomItIsNotFetchedUntilItIsAskedFor() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
