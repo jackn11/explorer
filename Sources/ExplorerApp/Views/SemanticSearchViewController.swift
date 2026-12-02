@@ -320,13 +320,17 @@ public final class SemanticSearchViewController: NSViewController, BrowserConten
     }
 
     /// What the tooltip says of pictures read by what they show: how far the picture model's download is,
-    /// that it failed, or how many pictures and videos are read that way; "" when none are.
+    /// that it waits for a connection that does not cost, that it failed, or how many pictures and videos
+    /// are read that way; "" when none are.
     static func pictures(_ status: SemanticIndexStatus) -> String {
         if let fraction = status.pictureModelDownload {
             return " Downloading the picture model, once (about 660 MB): \(Int(fraction * 100))%."
         }
+        if status.pictureModelWaits {
+            return " The picture model is downloaded once this Mac is off a phone’s hotspot and Low Data Mode; until then pictures are found by their words."
+        }
         if status.pictureModelDownloadFailed {
-            return " The picture model could not be downloaded, so pictures are found by their words until Explorer starts again."
+            return " The picture model could not be downloaded yet, so pictures are found by their words for now."
         }
         guard status.pictures > 0 else { return "" }
         return status.pictures == 1 ? " 1 picture or video found by what it shows." : " \(status.pictures.formatted(.number)) pictures and videos found by what they show."

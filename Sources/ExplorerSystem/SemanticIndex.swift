@@ -82,8 +82,12 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     /// While the picture model is being fetched (once; `SemanticModelDownload.pictures`): how far, from 0 to
     /// 1. Documents are indexed and searched meanwhile; pictures are found by their words until it is in.
     public var pictureModelDownload: Double?
-    /// True when the picture model could not be fetched: it is tried again when the app next starts.
+    /// True when the picture model could not be fetched: it is tried again later (not when what came was
+    /// not the published file: then when the app next starts).
     public var pictureModelDownloadFailed = false
+    /// True while the picture model is wanted and not fetched because the connection costs (a phone's
+    /// hotspot, Low Data Mode) and nobody asked for it by hand: it is fetched once the Mac is on another.
+    public var pictureModelWaits = false
 
     public init() {}
 }
@@ -1746,8 +1750,21 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// it goes by the room on the disk, `roomForPictures`). Guarded by `lock`, as the four below.
     private var picturesChosen: Bool?
     private var pictureFetch: Double?
-    private var pictureFetchTried = false
     private var pictureFetchFailed = false
+    /// When the last fetch ended without the model (the system's uptime), nil when none did; whether it
+    /// may be tried again by itself (the connection failed or costs, not: what came was not the published
+    /// file); whether it is only waiting for a connection that does not cost; how often the connection
+    /// failed.
+    private var pictureFetchEnded: TimeInterval?
+    private var pictureFetchMayRepeat = false
+    private var pictureFetchWaits = false
+    private var pictureFetchFailures = 0
+    /// How long after a fetch that failed the next is tried by itself: on a connection that costs (nothing
+    /// was fetched, so asking again is free), and after the connection failed. After so many failures of
+    /// the connection it is left until the app next starts.
+    var pictureRetryOnCostly: TimeInterval = 60
+    var pictureRetryAfterFailure: TimeInterval = 30 * 60
+    static let mostPictureFetchFailures = 6
     /// The fetch of the picture model that is running, to give it up when pictures are chosen off.
     private var pictureFetching: Task<Void, Never>?
     /// With at least this much room free on the disk (10 GB) the picture model is fetched without being
@@ -1921,8 +1938,11 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     public func setPictures(_ wanted: Bool) {
         let running = lock.withLock { () -> Task<Void, Never>? in
             picturesChosen = wanted
-            // Asked for by hand: a fetch that failed earlier is tried again.
-            pictureFetchTried = false
+            // Asked for by hand: a fetch that failed earlier is tried again, now.
+            pictureFetchEnded = nil
+            pictureFetchMayRepeat = false
+            pictureFetchWaits = false
+            pictureFetchFailures = 0
             pictureFetchFailed = false
             return wanted ? nil : pictureFetching
         }
@@ -1938,16 +1958,24 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
 
     /// Brings the picture model in line with what is wanted (on the queue, between builds). Chosen off:
     /// none is used, and the one on the disk is taken off it. Otherwise the one on the disk is used. When
-    /// there is none it is fetched, once per launch: at once when it was asked for; when nothing was chosen,
-    /// only if the disk has room to spare and the index holds a picture or a film to read with it, and then
-    /// not over a connection that costs (`SemanticModelFetching.sparing`).
+    /// there is none it is fetched: at once when it was asked for; when nothing was chosen, only if the disk
+    /// has room to spare and the index holds a picture or a film to read with it, and then not over a
+    /// connection that costs (`SemanticModelFetching.sparing`). A fetch that the connection failed, or that
+    /// was refused on a costly one, is tried again by itself after a while.
     /// `here`: the model already found in the models folder, when the caller looked.
     private func settlePictures(for index: SemanticIndex, here: (any PictureEmbedding)? = nil) {
         guard let models else { return }
         lock.lock()
         let chosen = picturesChosen
         let fetching = pictureFetch != nil
-        let tried = pictureFetchTried
+        // A fetch that ended without the model is tried again by itself after a while, when it was the
+        // connection that failed or cost.
+        var tried = false
+        if let ended = pictureFetchEnded {
+            let wait = pictureFetchWaits ? pictureRetryOnCostly : pictureRetryAfterFailure
+            tried = !pictureFetchMayRepeat || pictureFetchFailures >= Self.mostPictureFetchFailures
+                || ProcessInfo.processInfo.systemUptime - ended < wait
+        }
         lock.unlock()
         if chosen == false {
             index.use(pictures: nil)
@@ -1963,25 +1991,31 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         let asked = chosen == true
         guard asked || ((freeRoom(models) ?? 0) >= Self.roomForPictures && index.holdsPicturesOrFilms) else { return }
         let fetch = asked ? pictureDownload : pictureDownload.sparing
-        lock.withLock {
-            pictureFetch = 0
-            pictureFetchTried = true
-        }
+        lock.withLock { pictureFetch = 0 }
         let task = Task.detached(priority: .utility) { [self] in
-            let fetched: Bool
+            var failure: (any Error)?
             do {
                 try await fetch.install(into: models) { [weak self] fraction in self?.fetchedPictures(fraction) }
-                fetched = true
             } catch {
-                fetched = false
+                failure = error
             }
+            let fetched = failure == nil
             // Given up because it was chosen off meanwhile: that is no failure, and no try either.
             let givenUp = !fetched && Task.isCancelled
+            let why = failure as? SemanticModelDownload.Failure
             lock.withLock {
                 pictureFetch = nil
                 pictureFetching = nil
-                pictureFetchFailed = !fetched && !givenUp
-                if givenUp { pictureFetchTried = false }
+                pictureFetchEnded = fetched || givenUp ? nil : ProcessInfo.processInfo.systemUptime
+                // On a connection that costs nothing was fetched: that is waiting, not failing.
+                pictureFetchWaits = !fetched && !givenUp && why == .costly
+                pictureFetchFailed = !fetched && !givenUp && why != .costly
+                if case .download = why {
+                    pictureFetchMayRepeat = true
+                    pictureFetchFailures += 1
+                } else {
+                    pictureFetchMayRepeat = why == .costly
+                }
             }
             await onQueue { [self] in
                 // (Chosen off while the model was on its way: it goes again. Given up and asked for again
@@ -2081,6 +2115,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         told.modelDownloadFailed = downloadFailed
         told.pictureModelDownload = pictureFetch
         told.pictureModelDownloadFailed = pictureFetchFailed
+        told.pictureModelWaits = pictureFetchWaits
         lock.unlock()
         return told
     }

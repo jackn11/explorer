@@ -7,7 +7,7 @@ public protocol SemanticModelFetching: Sendable {
     /// not be fetched or is not what was expected; nothing is left behind then.
     func install(into models: URL, progress: @escaping @Sendable (Double) -> Void) async throws
     /// The same fetch for when nobody asked for it: kept off connections that cost (a phone's hotspot) and
-    /// off Low Data Mode, where it fails at once instead.
+    /// off Low Data Mode, where it fails at once instead (`SemanticModelDownload.Failure.costly`).
     var sparing: any SemanticModelFetching { get }
 }
 
@@ -65,6 +65,9 @@ public struct SemanticModelDownload: SemanticModelFetching {
     public enum Failure: Error, Equatable {
         /// The zip could not be fetched (no connection, the server said no).
         case download(String)
+        /// The connection costs (a phone's hotspot) or is in Low Data Mode, and this fetch stays off such
+        /// connections (`sparing`): nothing was fetched.
+        case costly
         /// What came is not the zip that was published.
         case checksum
         /// It could not be unpacked, or what was in it is not a model that loads.
@@ -178,7 +181,11 @@ private final class Fetch: NSObject, URLSessionDownloadDelegate, @unchecked Send
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
         let outcome: Result<Void, Error> = lock.withLock {
-            if let error { return .failure(SemanticModelDownload.Failure.download(error.localizedDescription)) }
+            if let error {
+                // (A fetch kept off costly connections is refused at once on one, with the reason.)
+                if (error as? URLError)?.networkUnavailableReason != nil { return .failure(SemanticModelDownload.Failure.costly) }
+                return .failure(SemanticModelDownload.Failure.download(error.localizedDescription))
+            }
             return result ?? .failure(SemanticModelDownload.Failure.download("nothing came"))
         }
         let waiting = lock.withLock { () -> CheckedContinuation<Void, Error>? in

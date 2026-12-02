@@ -232,8 +232,14 @@ extension UITests {
             status.pictureModelDownloadFailed = true
             #expect(SemanticSearchViewController.shortStatus(status) == "2 documents")
             #expect(SemanticSearchViewController.statusLine(status, folders: folders)
-                    == plain + " The picture model could not be downloaded, so pictures are found by their words until Explorer starts again.")
+                    == plain + " The picture model could not be downloaded yet, so pictures are found by their words for now.")
             status.pictureModelDownloadFailed = false
+            // On a phone's hotspot or in Low Data Mode it is not fetched unasked: the tooltip says what it waits for.
+            status.pictureModelWaits = true
+            #expect(SemanticSearchViewController.shortStatus(status) == "2 documents")
+            #expect(SemanticSearchViewController.statusLine(status, folders: folders)
+                    == plain + " The picture model is downloaded once this Mac is off a phone’s hotspot and Low Data Mode; until then pictures are found by their words.")
+            status.pictureModelWaits = false
             status.pictures = 1
             #expect(SemanticSearchViewController.statusLine(status, folders: folders) == plain + " 1 picture or video found by what it shows.")
             status.pictures = 240

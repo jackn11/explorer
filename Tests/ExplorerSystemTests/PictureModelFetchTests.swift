@@ -55,10 +55,21 @@ import UniformTypeIdentifiers
         private var givenUp = 0
         private var fails: Bool
         private var waits: Bool
+        /// What a fetch that fails throws; what the fetch nobody asked for throws whatever else is set
+        /// (the connection costs), nil when it goes through.
+        private var failure: SemanticModelDownload.Failure = .download("no connection")
+        private var sparedFailure: SemanticModelDownload.Failure?
         init(fails: Bool = false, waits: Bool = false) {
             self.fails = fails
             self.waits = waits
         }
+        func failsFromNowOn(with failure: SemanticModelDownload.Failure) {
+            lock.withLock {
+                fails = true
+                self.failure = failure
+            }
+        }
+        func theConnectionCosts(_ costs: Bool) { lock.withLock { sparedFailure = costs ? .costly : nil } }
         var fetches: Int { lock.withLock { count } }
         var sparingFetches: Int { lock.withLock { spared } }
         var fetchesGivenUp: Int { lock.withLock { givenUp } }
@@ -69,15 +80,19 @@ import UniformTypeIdentifiers
         private struct Sparing: SemanticModelFetching {
             let fetch: Fetch
             func install(into models: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-                fetch.lock.withLock { fetch.spared += 1 }
+                let refused = fetch.lock.withLock { () -> SemanticModelDownload.Failure? in
+                    fetch.spared += 1
+                    return fetch.sparedFailure
+                }
+                if let refused { throw refused }
                 try await fetch.install(into: models, progress: progress)
             }
         }
 
         func install(into models: URL, progress: @escaping @Sendable (Double) -> Void) async throws {
-            let (fails, waits) = lock.withLock { () -> (Bool, Bool) in
+            let (fails, waits, failure) = lock.withLock { () -> (Bool, Bool, SemanticModelDownload.Failure) in
                 count += 1
-                return (self.fails, self.waits)
+                return (self.fails, self.waits, self.failure)
             }
             progress(0.5)
             if waits {
@@ -88,7 +103,7 @@ import UniformTypeIdentifiers
                     throw error
                 }
             }
-            guard !fails else { throw SemanticModelDownload.Failure.download("no connection") }
+            guard !fails else { throw failure }
             try PictureModelFetchTests.putPictureModel(in: models)
             progress(1)
         }
@@ -284,14 +299,73 @@ import UniformTypeIdentifiers
         #expect(fetch.fetches == 2 && fetch.fetchesGivenUp == 1 && service.readsPictures)
     }
 
-    @Test func aFetchThatFailsIsToldAndTriedAgainOnlyWhenAskedFor() async throws {
+    /// On a phone's hotspot or in Low Data Mode the fetch nobody asked for is refused at once: that is told
+    /// as waiting, not as a failure, and it is fetched by itself once the connection no longer costs.
+    @Test func onAConnectionThatCostsTheModelWaitsAndIsFetchedOnceItNoLongerDoes() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch()
+        fetch.theConnectionCosts(true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
+        service.pictureRetryOnCostly = 0.3
+        let waiting = try await status(of: service) { $0.pictureModelWaits && $0.files == 3 && !$0.isBuilding }
+        #expect(waiting.pictureModelWaits && !waiting.pictureModelDownloadFailed && waiting.pictures == 0)
+        // Nothing went over the connection: only the kind of fetch that is refused there was tried.
+        #expect(fetch.fetches == 0 && fetch.sparingFetches >= 1 && service.readsPictures)
+        fetch.theConnectionCosts(false)
+        let done = try await status(of: service) { $0.pictures == 2 && !$0.isBuilding }
+        #expect(done.pictures == 2 && !done.pictureModelWaits && !done.pictureModelDownloadFailed && fetch.fetches == 1)
+    }
+
+    /// Ticked by hand on such a connection, it is fetched over it all the same.
+    @Test func askedForByHandTheModelIsFetchedOverAConnectionThatCosts() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch()
+        fetch.theConnectionCosts(true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
+        _ = try await status(of: service) { $0.pictureModelWaits && !$0.isBuilding }
+        service.setPictures(true)
+        let done = try await status(of: service) { $0.pictures == 2 && !$0.isBuilding }
+        #expect(done.pictures == 2 && !done.pictureModelWaits && fetch.fetches == 1)
+    }
+
+    /// A fetch the connection failed is tried again by itself after a while; one that brought something
+    /// other than the published file is not.
+    @Test func aFetchTheConnectionFailedIsTriedAgainLaterAndAWrongFileIsNot() async throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let fetch = Fetch(fails: true)
+        let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
+        service.pictureRetryAfterFailure = 0.3
+        _ = try await status(of: service) { $0.pictureModelDownloadFailed && fetch.fetches >= 2 }
+        #expect(fetch.fetches >= 2)
+        fetch.failsFromNowOn(false)
+        let done = try await status(of: service) { $0.pictures == 2 && !$0.isBuilding }
+        #expect(done.pictures == 2 && !done.pictureModelDownloadFailed)
+
+        let other = try scratch()
+        defer { try? FileManager.default.removeItem(at: other) }
+        let wrong = Fetch()
+        wrong.failsFromNowOn(with: .checksum)
+        let second = try search(over: other, fetch: wrong, room: Room(Self.plenty))
+        second.pictureRetryAfterFailure = 0.1
+        let failed = try await status(of: second) { $0.pictureModelDownloadFailed && !$0.isBuilding }
+        #expect(failed.pictureModelDownloadFailed)
+        try await Task.sleep(for: .milliseconds(400))
+        _ = await second.build(fresh: false) { _ in }
+        _ = await second.build(fresh: false) { _ in }
+        #expect(wrong.fetches == 1)
+    }
+
+    @Test func aFetchThatFailsIsToldAndIsNotTriedAgainAtOnce() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
         let fetch = Fetch(fails: true)
         let service = try search(over: folder, fetch: fetch, room: Room(Self.plenty))
         let failed = try await status(of: service) { $0.pictureModelDownloadFailed && $0.files == 3 && !$0.isBuilding }
         #expect(failed.pictureModelDownloadFailed && failed.pictures == 0 && failed.files == 3)
-        // The documents are searched all the same, and no later look fetches again.
+        // The documents are searched all the same, and no look soon after fetches again.
         _ = await service.build(fresh: false) { _ in }
         _ = await service.build(fresh: false) { _ in }
         #expect(fetch.fetches == 1)
