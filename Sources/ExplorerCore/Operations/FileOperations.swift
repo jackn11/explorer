@@ -1378,12 +1378,17 @@ import os
                     // One item from where it is to a place that is free.
                     func carry(_ item: URL, to place: URL) -> String? {
                         let crosses = !CrossVolumeMove.isSameVolume(item, place.deletingLastPathComponent())
-                        do throws(FileChangeError) {
+                        // (A function of its own: with the two moves written straight into the `do`, the
+                        // compiler says, wrongly, that nothing in it throws.)
+                        func move() throws(FileChangeError) {
                             if crosses {
                                 try CrossVolumeMove.move(item, to: place)
                             } else {
                                 try FileChanges.move(item, to: place)
                             }
+                        }
+                        do throws(FileChangeError) {
+                            try move()
                         } catch {
                             return Self.sentence(for: error, doing: "filed", name: item.lastPathComponent)
                         }

@@ -324,6 +324,23 @@ import Testing
         #expect(names(in: "Downloads/Mixed") == ["c.pdf", "deep"])
     }
 
+    /// A folder joins the folder that is there, and one thing in it cannot be moved (it is locked): the
+    /// filing says so and leaves it where it is. It is not taken for moved.
+    @Test func whatCannotBeMovedWhileAFolderJoinsIsSaidAndLeft() async throws {
+        defer { cleanUp() }
+        let (operations, _) = makeOperations()
+        try file("Documents/Garden/2025/plan.pdf", text: "kept")
+        let locked = try file("Downloads/Garden download/seeds.pdf")
+        try FileManager.default.setAttributes([.immutable: true], ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.immutable: false], ofItemAtPath: locked.path) }
+        let download = folder.appendingPathComponent("Downloads/Garden download", isDirectory: true)
+        let garden = folder.appendingPathComponent("Documents/Garden/2025", isDirectory: true)
+        let result = await operations.file([.init(item: download, kind: .join(folder: garden), reason: "the garden", proposal: "p1")])
+        #expect(result.filed.isEmpty && result.skipped.map(\.proposal) == ["p1"])
+        #expect(result.skipped.first?.sentence.contains("could not be filed") == true)
+        #expect(exists("Downloads/Garden download/seeds.pdf") && names(in: "Documents/Garden/2025") == ["plan.pdf"])
+    }
+
     @Test func aFolderIsNeverJoinedIntoItselfOrOntoAFile() async throws {
         defer { cleanUp() }
         let (operations, _) = makeOperations()

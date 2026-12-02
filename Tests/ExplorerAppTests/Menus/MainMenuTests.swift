@@ -165,7 +165,7 @@ extension UITests {
             // Clean Up and Clean Up By follow Sort By.
             let view = MainMenu.make().item(withTitle: "View")?.submenu
             let titles = view?.items.map(\.title) ?? []
-            let at = try? #require(titles.firstIndex(of: "Sort By"))
+            let at = titles.firstIndex(of: "Sort By")
             #expect(at.map { Array(titles[($0 + 1)...($0 + 2)]) } == ["Clean Up", "Clean Up By"])
             let by = view?.item(withTitle: "Clean Up By")?.submenu
             #expect(by?.items.map(\.title) == ["Name", "Kind", "Date Modified", "Date Created", "Size", "Tags"])

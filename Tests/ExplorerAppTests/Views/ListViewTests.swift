@@ -51,7 +51,7 @@ extension UITests {
             await show(rig, "/fixtures/root")
             let outline = rig.content.outline
             func point(_ name: String) throws -> NSPoint {
-                let row = outline.row(forItem: try #require(node(rig, named: name)))
+                let row = outline.row(forItem: try #require(node(rig, named: name)) as ListNode)
                 let rect = outline.rect(ofRow: row)
                 return outline.convert(NSPoint(x: rect.minX + 40, y: rect.midY), to: nil)
             }
@@ -106,8 +106,8 @@ extension UITests {
             let outline = rig.content.outline
             let scroll = try #require(outline.enclosingScrollView)
             let clip = scroll.contentView
-            let alpha = outline.row(forItem: try #require(node(rig, named: "Alpha")))
-            let beta = outline.row(forItem: try #require(node(rig, named: "Beta")))
+            let alpha = outline.row(forItem: try #require(node(rig, named: "Alpha")) as ListNode)
+            let beta = outline.row(forItem: try #require(node(rig, named: "Beta")) as ListNode)
             let pitch = outline.rect(ofRow: beta).minY - outline.rect(ofRow: alpha).minY
             let top = clip.bounds.origin
             func isTarget(_ row: Int) -> Bool { outline.rowView(atRow: row, makeIfNecessary: false)?.isTargetForDropOperation ?? false }
@@ -220,7 +220,7 @@ extension UITests {
             }
 
             // Let go at once after the folder opened, before the system asked again: dropped all the same.
-            outline.collapseItem(try #require(node(rig, named: "Alpha")))
+            outline.collapseItem(try #require(node(rig, named: "Alpha")) as ListNode)
             let alpha = try #require(node(rig, named: "Alpha"))
             let rect = outline.rect(ofRow: outline.row(forItem: alpha))
             let drag = FakeDraggingInfo(files: [file], sequence: 70)
@@ -602,7 +602,7 @@ extension UITests {
             let outline = rig.content.outline
             let alpha = try #require(node(rig, named: "Alpha"))
             #expect(outline.isExpandable(alpha))
-            #expect(!outline.isExpandable(try #require(node(rig, named: "notes.txt"))))
+            #expect(!outline.isExpandable(try #require(node(rig, named: "notes.txt")) as ListNode))
             outline.expandItem(alpha)
             #expect(await HiddenWindows.waitUntil { rows(rig).contains("-Inner") })
             #expect(rows(rig) == ["Alpha", "-Inner", "-one.txt", "-two.txt", "Beta", "Empty", "notes.txt", "zebra.pdf"])
@@ -675,7 +675,7 @@ extension UITests {
             rig.content.select([URL(fileURLWithPath: "/fixtures/root/notes.txt")])
             let plainIndentation = outline.indentationPerLevel
             // An open folder closes when the headings come.
-            outline.expandItem(try #require(node(rig, named: "Alpha")))
+            outline.expandItem(try #require(node(rig, named: "Alpha")) as ListNode)
             #expect(await HiddenWindows.waitUntil { rows(rig).contains("-Inner") })
 
             rig.content.group = .size
@@ -713,7 +713,7 @@ extension UITests {
             rig.content.group = .none
             #expect(groupedRows(rig) == ["Alpha", "Beta", "Empty", "notes.txt", "zebra.pdf"])
             #expect(outline.indentationPerLevel == plainIndentation)
-            #expect(outline.isExpandable(try #require(node(rig, named: "Alpha"))))
+            #expect(outline.isExpandable(try #require(node(rig, named: "Alpha")) as ListNode))
             #expect(rig.content.selectedItems.map(\.name) == ["notes.txt"])
         }
 
@@ -773,7 +773,7 @@ extension UITests {
             let rig = try makeRig()
             await show(rig, "/fixtures/root")
             let outline = rig.content.outline
-            outline.expandItem(try #require(node(rig, named: "Alpha")))
+            outline.expandItem(try #require(node(rig, named: "Alpha")) as ListNode)
             #expect(await HiddenWindows.waitUntil { rows(rig).contains("-Inner") })
             rig.content.select([URL(fileURLWithPath: "/fixtures/root/notes.txt")])
             #expect(rig.content.selectedItems.map(\.name) == ["notes.txt"])
@@ -801,7 +801,7 @@ extension UITests {
             #expect(rig.content.selectedItems.map(\.name) == ["zebra.pdf"])
             #expect(rig.content.summary.selectedCount == 1)
             let outline = rig.content.outline
-            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")))
+            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")) as ListNode)
             HiddenWindows.click(outline, at: outline.center(ofRow: row), clickCount: 2)
             #expect(rig.spy.opens.last?.items.map(\.name) == ["notes.txt"])
             // The place shown never changes from inside this view.
@@ -828,7 +828,7 @@ extension UITests {
             let outline = rig.content.outline
             rig.content.focus()
             rig.display()
-            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")))
+            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")) as ListNode)
             let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileNameCellView)
             cell.layoutSubtreeIfNeeded()
             func click(at point: NSPoint, in view: NSView, count: Int = 1, modifiers: NSEvent.ModifierFlags = []) throws -> NSEvent {
@@ -846,7 +846,7 @@ extension UITests {
             #expect(!FileTables.isClickOnSelectedName(outline, event: try click(at: onName, in: cell.nameField, modifiers: [.command]), nameColumn: 0))
             #expect(!FileTables.isClickOnSelectedName(outline, event: try click(at: onName, in: cell.nameField, count: 2), nameColumn: 0))
             // Not on a row that is not the selected one, and not when two rows are selected.
-            let other = outline.row(forItem: try #require(node(rig, named: "zebra.pdf")))
+            let other = outline.row(forItem: try #require(node(rig, named: "zebra.pdf")) as ListNode)
             let otherCell = try #require(outline.view(atColumn: 0, row: other, makeIfNecessary: true) as? FileNameCellView)
             #expect(!FileTables.isClickOnSelectedName(outline, event: try click(at: onName, in: otherCell.nameField), nameColumn: 0))
             outline.selectRowIndexes(IndexSet([row, other]), byExtendingSelection: false)
@@ -867,7 +867,7 @@ extension UITests {
             let outline = rig.content.outline
             rig.content.focus()
             rig.display()
-            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")))
+            let row = outline.row(forItem: try #require(node(rig, named: "notes.txt")) as ListNode)
             let cell = try #require(outline.view(atColumn: 0, row: row, makeIfNecessary: true) as? FileNameCellView)
             cell.layoutSubtreeIfNeeded()
             let nameSpot = NSPoint(x: 6, y: cell.nameField.bounds.midY)
@@ -1041,7 +1041,7 @@ extension UITests {
             let shown = try #require(node(rig, named: "notes.txt")).item
             #expect(rig.content.text(for: .dateLastOpened, of: shown) != "--")
             // A folder opened now loads its dates too.
-            rig.content.outline.expandItem(try #require(node(rig, named: "Alpha")))
+            rig.content.outline.expandItem(try #require(node(rig, named: "Alpha")) as ListNode)
             #expect(await HiddenWindows.waitUntil { spotlight.askedURLs.contains(URL(fileURLWithPath: "/fixtures/root/Alpha/one.txt")) })
         }
 

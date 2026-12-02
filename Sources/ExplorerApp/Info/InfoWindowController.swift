@@ -363,7 +363,7 @@ final class InfoWindowController: NSWindowController, NSWindowDelegate, NSTextFi
                 return
             }
             // A font is shown by its letters, as Finder shows one.
-            if isFont, let strip = await BackgroundWork.run({ InfoReader.fontSpecimen(of: url, width: Metrics.previewWidth, scale: scale) }) {
+            if isFont, let strip = await BackgroundWork.run({ InfoReader.fontSpecimen(of: url, width: room.width, scale: scale) }) {
                 guard let self, asked == self.generation else { return }
                 let size = NSSize(width: Metrics.previewWidth, height: CGFloat(strip.height) / scale)
                 self.previewView.show(NSImage(cgImage: strip, size: size), as: .page)
@@ -727,7 +727,7 @@ final class InfoWindowController: NSWindowController, NSWindowDelegate, NSTextFi
         Task { [weak self] in
             guard let self else { return }
             var name = typed
-            func giveUp() { self.nameField.stringValue = FileNames.shown(self.details.name) }
+            @MainActor func giveUp() { self.nameField.stringValue = FileNames.shown(self.details.name) }
             if let refusal = FileNames.refusal(of: name, showsHiddenFiles: true) {
                 if refusal != .empty { _ = await services.windows.ask(RenameMessages.alert(for: refusal), in: self.window) }
                 giveUp()

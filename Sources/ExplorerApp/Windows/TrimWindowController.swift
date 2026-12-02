@@ -65,8 +65,12 @@ final class TrimWindowController: NSObject, NSWindowDelegate {
         }
         isTrimming = true
         playerView.beginTrimming { [weak self] result in
-            self?.isTrimming = false
-            self?.trimmingEnded(kept: result == .okButton)
+            // (The player calls this on the main thread, when Trim or Cancel is clicked; it does not say
+            // so in a way the compiler can read.)
+            MainActor.assumeIsolated {
+                self?.isTrimming = false
+                self?.trimmingEnded(kept: result == .okButton)
+            }
         }
     }
 

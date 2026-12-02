@@ -930,8 +930,9 @@ extension UITests {
             await records.proposals.add([Proposal(by: "test model", item: one, action: .move, to: bills, reason: "a bill"),
                                          Proposal(by: "test model", item: two, action: .move, to: bills, reason: "a bill")])
             await show(page)
-            // Another page (of another window) hears of what this one decides.
-            var heard = 0
+            // Another page (of another window) hears of what this one decides. (With no queue named, the
+            // listener is called where the word is given: on the main thread, as this test is.)
+            nonisolated(unsafe) var heard = 0
             let listener = NotificationCenter.default.addObserver(forName: FilingAutopilot.proposalsChanged, object: records.proposals, queue: nil) { _ in heard += 1 }
             defer { NotificationCenter.default.removeObserver(listener) }
             page.fileTicked(nil)
