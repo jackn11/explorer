@@ -39,8 +39,11 @@ import UniformTypeIdentifiers
         let scale: Float
         private let lock = NSLock()
         private var asked: [String] = []
+        private var given = 0
         private var broken = false
         var read: [String] { lock.withLock { asked } }
+        /// How many pictures it was handed as they are (a film's pictures, a PDF's scanned pages).
+        var handed: Int { lock.withLock { given } }
         /// While true the model cannot be run: every picture it is asked for comes back as failed.
         var fails: Bool {
             get { lock.withLock { broken } }
@@ -62,7 +65,8 @@ import UniformTypeIdentifiers
         }
 
         func reading(ofPicture image: CGImage) -> PictureReading {
-            fails ? .failed : vector(forPicture: image).map { .shown($0) } ?? .nothing
+            lock.withLock { given += 1 }
+            return fails ? .failed : vector(forPicture: image).map { .shown($0) } ?? .nothing
         }
 
         func vector(forPictureAt url: URL) -> [Float]? {
@@ -427,6 +431,167 @@ import UniformTypeIdentifiers
         #expect(done.files == 4 && seen.count > 0)
         #expect(without.build(roots: [shelf]).filesFound == 0)
     }
+
+    // MARK: The scanned pages of a PDF
+
+    /// The text model's stand-in, counting the passages it is asked to read.
+    private final class NamedAndCounted: TextEmbedding, @unchecked Sendable {
+        private let inner = ThingsNamed()
+        private let lock = NSLock()
+        private var count = 0
+        var passagesRead: Int { lock.withLock { count } }
+        var name: String { inner.name }
+        var dimension: Int { inner.dimension }
+        var needsCentring: Bool { inner.needsCentring }
+        var closeScore: Float? { inner.closeScore }
+        var passageBudget: Int { inner.passageBudget }
+        func cost(of text: String) -> Int { inner.cost(of: text) }
+        func vector(for text: String, isQuery: Bool) -> [Float]? {
+            if !isQuery { lock.withLock { count += 1 } }
+            return inner.vector(for: text, isQuery: isQuery)
+        }
+    }
+
+    /// A PDF whose pages are scans: each a sheet of one colour, with no words that can be taken out of it.
+    private func scan(showing things: [String], at url: URL) throws {
+        var sheet = CGRect(x: 0, y: 0, width: 200, height: 260)
+        let context = try #require(CGContext(url as CFURL, mediaBox: &sheet, nil))
+        for thing in things {
+            let colour = try #require(Self.colours[thing])
+            context.beginPDFPage(nil)
+            context.setFillColor(CGColor(srgbRed: colour.red, green: colour.green, blue: colour.blue, alpha: 1))
+            context.fill(sheet)
+            context.endPDFPage()
+        }
+        context.closePDF()
+    }
+
+    /// A drawer with a scan of two pages (a heron, then tulips) under a name that says nothing, and a note.
+    private func drawer(in folder: URL) throws -> URL {
+        let drawer = folder.appendingPathComponent("drawer", isDirectory: true)
+        try FileManager.default.createDirectory(at: drawer, withIntermediateDirectories: true)
+        try scan(showing: ["heron", "tulips"], at: drawer.appendingPathComponent("scan0042.pdf"))
+        try "the kettle whistles when the water boils".write(to: drawer.appendingPathComponent("morning.txt"), atomically: true, encoding: .utf8)
+        return drawer
+    }
+
+    /// A page of a PDF that is a scan is read by what it shows, as a picture is: the PDF is found by any
+    /// of its pages, and what the model made of them is kept with the index.
+    @Test func aScannedPageIsFoundByWhatItShows() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawer = try drawer(in: folder)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        let shown = ThingsShown()
+        let index = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: shown)
+        let built = index.build(roots: [drawer])
+        // (The count of pictures and films read by what they show does not take in PDFs.)
+        #expect(built.files == 2 && built.pictures == 0 && shown.handed == 2 && index.owedCount == 0)
+        #expect(names(index.search("a heron")).first == "scan0042.pdf")
+        #expect(names(index.search("blue tulips")).first == "scan0042.pdf")
+        #expect(names(index.search("the kettle")).first == "morning.txt")
+        // Taken up from the disk: found as before, and nothing is read again.
+        let later = ThingsShown()
+        let next = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: later)
+        #expect(next.load() && next.owedCount == 0)
+        #expect(next.build(roots: [drawer]).filesFound == 0 && later.handed == 0)
+        #expect(names(next.search("a heron")).first == "scan0042.pdf")
+        // Without a picture model the scan is found by its name alone.
+        let plain = SemanticIndex(embedding: ThingsNamed(), folder: nil)
+        #expect(plain.build(roots: [drawer]).files == 2)
+        #expect(names(plain.search("the kettle")).first == "morning.txt" && (plain.search("a heron").first?.score ?? 1) < 0.01)
+    }
+
+    /// A PDF read before there was a picture model has its pages looked at when one comes: what was read of
+    /// its words stays, and is not read again.
+    @Test func aPDFReadBeforeThePictureModelCameHasOnlyItsPagesLookedAt() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawer = try drawer(in: folder)
+        let named = NamedAndCounted()
+        let index = SemanticIndex(embedding: named, folder: nil)
+        #expect(index.build(roots: [drawer]).files == 2)
+        let before = named.passagesRead
+        let shown = ThingsShown()
+        index.use(pictures: shown)
+        #expect(index.owedCount == 1)
+        let second = index.build(roots: [drawer])
+        #expect(second.filesFound == 1 && second.files == 2 && shown.handed == 2 && index.owedCount == 0)
+        #expect(named.passagesRead == before)
+        #expect(names(index.search("a heron")).first == "scan0042.pdf")
+        #expect(index.build(roots: [drawer]).filesFound == 0)
+        // The model taken away again: the pages' reading goes with it, the words stay.
+        index.use(pictures: nil)
+        #expect(index.build(roots: [drawer]).filesFound == 0 && named.passagesRead == before)
+        #expect((index.search("a heron").first?.score ?? 1) < 0.01)
+    }
+
+    /// An index kept before the picture model read scanned pages (an earlier version's) is taken up as it
+    /// is, and its PDFs are owed that reading: the next look gives it, without reading their words again.
+    @Test func anIndexKeptBeforeScannedPagesWereReadHasThemReadWhenItIsTakenUp() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawer = try drawer(in: folder)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        #expect(SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: ThingsShown()).build(roots: [drawer]).files == 2)
+        // As the earlier version kept it: no word of the pages, and no picture of the PDF's.
+        let file = store.appendingPathComponent("index.json")
+        var kept = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
+        let set = try #require(kept["set"] as? String)
+        #expect(kept["pages"] as? Bool == true && (kept["pictureFile"] as? [Int])?.count == 2)
+        kept["pages"] = nil
+        kept["pictureFile"] = [Int]()
+        try JSONSerialization.data(withJSONObject: kept).write(to: file)
+        try Data().write(to: store.appendingPathComponent("pictures-\(set).bin"))
+        let named = NamedAndCounted()
+        let shown = ThingsShown()
+        let index = SemanticIndex(embedding: named, folder: store, pictures: shown)
+        #expect(index.load() && index.status.files == 2 && index.owedCount == 1)
+        #expect((index.search("a heron").first?.score ?? 1) < 0.01)
+        let done = index.build(roots: [drawer])
+        #expect(done.filesFound == 1 && shown.handed == 2 && index.owedCount == 0 && named.passagesRead == 0)
+        #expect(names(index.search("a heron")).first == "scan0042.pdf")
+        // Kept anew, it is no longer owed anything.
+        let next = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: ThingsShown())
+        #expect(next.load() && next.owedCount == 0 && next.build(roots: [drawer]).filesFound == 0)
+    }
+
+    /// While the picture model may not be run, a scan is in the index by its name and words and is owed its
+    /// pages' reading, which the first look that may run the model gives it; one the model failed on is
+    /// owed it until the program starts anew.
+    @Test func scannedPagesWaitForThePictureModelAsPicturesDo() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let drawer = try drawer(in: folder)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        let named = NamedAndCounted()
+        let shown = ThingsShown()
+        let allowed = Switch()
+        let index = SemanticIndex(embedding: named, folder: store, pictures: shown)
+        index.mayReadPictures = { allowed.isOn }
+        let first = index.build(roots: [drawer])
+        #expect(first.files == 2 && shown.handed == 0 && index.owedCount == 1)
+        #expect(index.build(roots: [drawer]).filesFound == 0)
+        let before = named.passagesRead
+        allowed.isOn = true
+        let second = index.build(roots: [drawer])
+        #expect(second.filesFound == 1 && shown.handed == 2 && index.owedCount == 0 && named.passagesRead == before)
+        #expect(names(index.search("blue tulips")).first == "scan0042.pdf")
+        // A scan the model cannot be run on: owed, and left alone until the program starts anew.
+        shown.fails = true
+        try scan(showing: ["kettle"], at: drawer.appendingPathComponent("scan0043.pdf"))
+        let third = index.build(roots: [drawer])
+        #expect(third.files == 3 && index.owedCount == 1 && shown.handed == 3)
+        shown.fails = false
+        #expect(index.build(roots: [drawer]).filesFound == 0 && shown.handed == 3)
+        let later = ThingsShown()
+        let next = SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: later)
+        #expect(next.load() && next.owedCount == 1)
+        #expect(next.build(roots: [drawer]).filesFound == 1 && later.handed == 1 && next.owedCount == 0)
+        // (The note names the kettle, the scan shows it: the two stand level.)
+        #expect(Set(names(next.search("a kettle", holdingBackAlike: nil)).prefix(2)) == ["morning.txt", "scan0043.pdf"])
+    }
+
 
     @Test func aFilmsPicturesAreSpreadOverItsLength() {
         #expect(FilmFrames.moments(inSeconds: 60, most: 12, every: 5) == [2.5, 7.5, 12.5, 17.5, 22.5, 27.5, 32.5, 37.5, 42.5, 47.5, 52.5, 57.5])

@@ -20,8 +20,9 @@ import PDFKit
 // stands higher for it.
 //
 // Pictures: with a picture model on this Mac as well (`PictureEmbedding`), a picture is also turned into a
-// list of numbers by what it shows, and a search looks among the pictures with the same words; a file is
-// then as close as the closer of the two, its words or its picture.
+// list of numbers by what it shows (and so are a few pictures out of a film, and the pages of a PDF that are
+// scans), and a search looks among the pictures with the same words; a file is then as close as the closer of
+// the two, its words or its picture.
 
 /// One file found by meaning.
 public struct SemanticMatch: Sendable, Equatable {
@@ -79,6 +80,7 @@ public struct SemanticIndexStatus: Sendable, Equatable {
     /// starts again, when it is tried once more.
     public var modelDownloadFailed = false
     /// How many of the files are pictures and films read by what they show (none without a picture model).
+    /// (PDFs whose scanned pages are read that way are not counted.)
     public var pictures = 0
     /// While the picture model is being fetched (once; `SemanticModelDownload.pictures`): how far, from 0 to
     /// 1. Documents are indexed and searched meanwhile; pictures are found by their words until it is in.
@@ -464,6 +466,37 @@ public enum DocumentText {
         return lstat(url.path, &info) == 0 && info.st_flags & 0x4000_0000 != 0
     }
 
+    /// The words of a PDF, page after page. A page without words that can be taken out is a scan: it is
+    /// drawn as a picture, the words in that picture are read (unless `recognising` is false: then only
+    /// the pages' own words come back), and the picture is handed to `scannedPage`, for whoever reads
+    /// pictures by what they show. Nil for a file that is no PDF.
+    static func text(ofPDF url: URL, recognising: Bool = true, scannedPage: (CGImage) -> Void = { _ in }) -> String? {
+        guard let document = PDFDocument(url: url) else { return nil }
+        var text = ""
+        var scanned = 0
+        for index in 0..<min(document.pageCount, mostPages) {
+            // (A page at a time in a pool of its own: the picture a scanned page is drawn as goes before
+            // the next one is drawn.)
+            let words: String? = autoreleasepool {
+                guard let page = document.page(at: index) else { return nil }
+                var words = page.string ?? ""
+                if words.filter({ !$0.isWhitespace }).count < 20, scanned < mostScannedPages, let picture = ImageText.picture(of: page) {
+                    scanned += 1
+                    if recognising {
+                        let seen = ImageText.text(in: picture, describing: false)
+                        if seen.count > words.count { words = seen }
+                    }
+                    scannedPage(picture)
+                }
+                return words
+            }
+            guard let words else { continue }
+            text += words + "\n"
+            if text.utf8.count > mostCharacters { break }
+        }
+        return text
+    }
+
     /// `namingWhatPicturesShow`: whether a picture's text also says, in a few words, what it is a picture of
     /// (not needed where a picture model reads that off the picture itself).
     public static func text(of url: URL, namingWhatPicturesShow: Bool = true) -> String? {
@@ -478,28 +511,7 @@ public enum DocumentText {
             if let read, read.contains(where: { !$0.isWhitespace }) { return read }
             return OfficeText.text(of: url) ?? read
         case .pdf:
-            guard let document = PDFDocument(url: url) else { return nil }
-            var text = ""
-            var scanned = 0
-            for index in 0..<min(document.pageCount, mostPages) {
-                // (A page at a time in a pool of its own: the picture a scanned page is drawn as goes before
-                // the next one is drawn.)
-                let words: String? = autoreleasepool {
-                    guard let page = document.page(at: index) else { return nil }
-                    var words = page.string ?? ""
-                    // A page without words that can be taken out is a scan: read as a picture.
-                    if words.filter({ !$0.isWhitespace }).count < 20, scanned < mostScannedPages, let picture = ImageText.picture(of: page) {
-                        scanned += 1
-                        let seen = ImageText.text(in: picture, describing: false)
-                        if seen.count > words.count { words = seen }
-                    }
-                    return words
-                }
-                guard let words else { continue }
-                text += words + "\n"
-                if text.utf8.count > mostCharacters { break }
-            }
-            return text
+            return text(ofPDF: url)
         case .webPage:
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return plainText(fromHTML: String(decoding: data.prefix(3_000_000), as: UTF8.self))
@@ -859,12 +871,15 @@ public final class SemanticIndex: @unchecked Sendable {
     /// What the picture model made of each film read so far, by its path, with the file's size and date:
     /// a film waiting for its transcript is read again and again, its pictures only once.
     private var filmsShown: [String: (stamp: Stamp, vectors: [[Float]])] = [:]
-    /// For each picture read by that model: which file it is, and its vector at length 1, one after another.
+    /// For each picture read by that model (a picture, a picture out of a film, a scanned page of a PDF):
+    /// which file it is, and its vector at length 1, one after another.
     private var pictureFile: [Int] = []
     private var pictureUnit: [Float] = []
-    /// The pictures and films in the index that the picture model has yet to read, by path: read while it
-    /// had to wait (the Mac saving power or running hot), or when it could not be run on them. They are
-    /// found by their words meanwhile, and are read again by the first build that may run the model.
+    /// The pictures, films and PDFs in the index that the picture model has yet to read, by path: read
+    /// while it had to wait (the Mac saving power or running hot), when it could not be run on them, or,
+    /// for a PDF, before there was a model that reads its scanned pages. They are found by their words
+    /// meanwhile, and the first build that may run the model gives them their reading: a picture or a film
+    /// is read again, a PDF keeps what was read of its words and has only its scanned pages looked at.
     private var picturesOwed: Set<String> = []
     /// Those of them the model failed on since the program started: not tried again until it starts anew,
     /// so that a model that does not run is not asked for every picture at every look.
@@ -923,8 +938,9 @@ public final class SemanticIndex: @unchecked Sendable {
     /// Reads pictures with this model from now on, or with none. With another model than before, what the
     /// earlier one made of the pictures is dropped, and the pictures in the index are read again by the
     /// next build (with a model, the films too): by what they show, or, without a model, with the few words
-    /// for what they show among their text again. The documents stay as they are. Not to be called while a
-    /// build runs (the service calls both from one queue).
+    /// for what they show among their text again. With a model, the PDFs are owed its reading of their
+    /// scanned pages (`picturesOwed`). The other documents stay as they are. Not to be called while a build
+    /// runs (the service calls both from one queue).
     public func use(pictures model: (any PictureEmbedding)?) {
         lock.lock()
         defer { lock.unlock() }
@@ -939,7 +955,9 @@ public final class SemanticIndex: @unchecked Sendable {
         state.pictures = 0
         for (place, path) in files.enumerated() {
             let url = URL(fileURLWithPath: path)
-            if DocumentText.kind(of: url) == .picture || (model != nil && Self.isFilm(url)) { stamps[place] = .unfinished }
+            let kind = DocumentText.kind(of: url)
+            if kind == .picture || (model != nil && Self.isFilm(url)) { stamps[place] = .unfinished }
+            if kind == .pdf, model != nil { picturesOwed.insert(path) }
         }
         state.revision += 1
     }
@@ -970,7 +988,8 @@ public final class SemanticIndex: @unchecked Sendable {
         var stamp: Stamp
         var passages: [(snippet: String, vector: [Float])]
         /// What the picture model made of the file, each at length 1: one vector for a picture, a few for
-        /// a film (of pictures out of it); none for other files, and when there is no picture model.
+        /// a film (of pictures out of it), one for each scanned page of a PDF; none for other files, and
+        /// when there is no picture model.
         var pictures: [[Float]] = []
         /// The file's rare words, as they are kept.
         var words: [UInt64] = []
@@ -1096,6 +1115,8 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         var kept: [Read] = []
         var toRead: [(url: URL, stamp: Stamp)] = []
+        // The files read again for the picture model alone: as they were, and owed its reading.
+        var owedAsTheyWere: [String: Stamp] = [:]
         // The documents opened or changed most recently first, and no more than `maxDocuments` of them: in
         // folders with an enormous number of files the oldest are left out, rather than the index (which is
         // kept in memory) and its builds growing without end.
@@ -1139,8 +1160,10 @@ public final class SemanticIndex: @unchecked Sendable {
                 }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? [], owed: pictures != nil && owedBefore.contains(url.path)))
             } else {
                 toRead.append((url, stamp))
+                if places[url.path]?.stamp == stamp { owedAsTheyWere[url.path] = stamp }
             }
         }
+        let asItWas = owedAsTheyWere
         // The documents opened or changed most recently are read first (`found` is in that order): they are
         // the likeliest to be looked for, and with what is read searched as the build goes, they are found
         // within seconds.
@@ -1211,6 +1234,9 @@ public final class SemanticIndex: @unchecked Sendable {
                         // A film no longer among the most recent keeps the pictures it was read by.
                         shown = earlier[url.path]?.pictures ?? []
                     }
+                    // A PDF that is as it was and only owed the picture model's reading of its scanned pages
+                    // keeps what was read of its words: its pages are looked at, nothing is read again.
+                    let wordsKept = kind == .pdf && asItWas[url.path] != nil ? earlier[url.path] : nil
                     // A film or a recording not yet transcribed is found by its name and place until it is, and
                     // is kept under a stamp no file has, so that the build after the transcript reads it again.
                     var waiting = false
@@ -1219,35 +1245,68 @@ public final class SemanticIndex: @unchecked Sendable {
                         let said = transcripts.text(for: url, stamp: stamp)
                         waiting = said == nil
                         text = said ?? ""
+                    } else if kind == .pdf, let pictures, !DocumentText.isElsewhere(url) {
+                        // A page that is a scan is also read by what it shows, as a picture is: the picture
+                        // the page is drawn as for its words is the one the picture model reads.
+                        var scans = 0
+                        var failed = false
+                        var ranOut = false
+                        text = DocumentText.text(ofPDF: url, recognising: wordsKept == nil) { page in
+                            scans += 1
+                            guard !picturesWait, !ranOut else { return }
+                            guard now() - started < budget else {
+                                ranOut = true
+                                return
+                            }
+                            switch pictures.reading(ofPicture: page) {
+                            case .shown(let vector): shown.append(Self.unitVector(vector, centre: []))
+                            case .nothing: break
+                            case .failed: failed = true
+                            }
+                        } ?? ""
+                        if ranOut {
+                            // (Not half its pages: the next build looks at them all.)
+                            shown = []
+                            owed = true
+                        } else if scans > 0, picturesWait || (failed && shown.isEmpty) {
+                            owed = true
+                            if !picturesWait { self.lock.withLock { _ = self.picturesFailed.insert(url.path) } }
+                        }
                     } else {
                         // (A picture the model has read is not also named in a few words: that found photographs
                         // a little less well. One it has not read is.)
                         text = DocumentText.text(of: url, namingWhatPicturesShow: passaging.picturesNamed ?? shown.isEmpty) ?? ""
                     }
-                    let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
-                    let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
-                    let most = kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
-                    let spoken = kind == .media
-                    for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
-                                                        overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
-                                                        cost: embedding.cost) {
-                        guard now() - started < budget else {
-                            cutShort = true
-                            break
+                    let words: [UInt64]
+                    if let wordsKept {
+                        passages = wordsKept.passages
+                        words = wordsKept.words
+                    } else {
+                        let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
+                        let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
+                        let most = kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
+                        let spoken = kind == .media
+                        for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
+                                                            overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
+                                                            cost: embedding.cost) {
+                            guard now() - started < budget else {
+                                cutShort = true
+                                break
+                            }
+                            let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
+                            if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
+                                passages.append((String(passage.prefix(220)), vector))
+                            }
                         }
-                        let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
-                        if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
-                            passages.append((String(passage.prefix(220)), vector))
+                        // A file that gives no text (a scan, a page built by a script) is still found by its name
+                        // and its place.
+                        if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
+                            passages.append((passages.first?.snippet ?? "", vector))
                         }
-                    }
-                    // A file that gives no text (a scan, a page built by a script) is still found by its name
-                    // and its place.
-                    if passages.isEmpty || passaging.nameAlone, let vector = embedding.vector(for: header, isQuery: false) {
-                        passages.append((passages.first?.snippet ?? "", vector))
-                    }
-                    // (Worked out before the others are held up at the lock: a long document's words take a while.)
-                    let words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
+                        // (Worked out before the others are held up at the lock: a long document's words take a while.)
+                        words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
                                                                          cost: embedding.cost)
+                    }
                     progress.lock()
                     // A file the time ran out on is found by what was read of it, and is read again by the next
                     // build: it is kept under a stamp no file has, so that it never counts as unchanged.
@@ -1293,6 +1352,15 @@ public final class SemanticIndex: @unchecked Sendable {
             lock.unlock()
             onProgress?(same)
             return same
+        }
+        // What the time ran out on before it was reached: a file that is as it was, and only owed the
+        // picture model's reading, stays in the index as it is, still owed.
+        if !asItWas.isEmpty {
+            let reached = Set(read.map(\.path))
+            for (path, stamp) in asItWas where !reached.contains(path) {
+                guard let before = earlier[path] else { continue }
+                read.append(Read(path: path, stamp: stamp, passages: before.passages, pictures: before.pictures, words: before.words, owed: true))
+            }
         }
         let laid = Self.laidOut(read)
         lock.lock()
@@ -1388,7 +1456,7 @@ public final class SemanticIndex: @unchecked Sendable {
         pictureFile = laid.pictureFile
         pictureUnit = laid.pictureUnit
         picturesOwed = Set(laid.owed.lazy.filter { $0 >= 0 && $0 < laid.files.count }.map { laid.files[$0] })
-        state.pictures = Set(laid.pictureFile).count
+        state.pictures = Set(laid.pictureFile).filter { $0 >= 0 && $0 < laid.files.count && DocumentText.kind(of: URL(fileURLWithPath: laid.files[$0])) != .pdf }.count
         // (Films no longer in the index are forgotten.)
         let held = Set(laid.files)
         filmsShown = filmsShown.filter { held.contains($0.key) }
@@ -1674,6 +1742,9 @@ public final class SemanticIndex: @unchecked Sendable {
         var wordStarts: [Int]?
         /// The files the picture model has yet to read (`picturesOwed`).
         var owed: [Int]?
+        /// True when the picture model also read the scanned pages of the PDFs (or owes them that); nil for
+        /// an index kept before it did, and for one kept without a picture model.
+        var pages: Bool?
         /// What this save's three files of numbers are named after ("vectors-<set>.bin" and so on); nil
         /// for an index kept before they were (then "vectors.bin", "pictures.bin", "words.bin").
         var set: String?
@@ -1697,7 +1768,8 @@ public final class SemanticIndex: @unchecked Sendable {
         let owed = files.indices.filter { picturesOwed.contains(files[$0]) }
         let saved = Saved(model: embedding.name, dimension: embedding.dimension, files: files, stamps: stamps, passageFile: passageFile,
                           snippets: snippets, seconds: seconds, pictureModel: pictures?.name, pictureDimension: pictures?.dimension,
-                          pictureFile: pictures == nil ? nil : pictureFile, wordStarts: rareStarts, owed: owed.isEmpty ? nil : owed, set: set)
+                          pictureFile: pictures == nil ? nil : pictureFile, wordStarts: rareStarts, owed: owed.isEmpty ? nil : owed,
+                          pages: pictures == nil ? nil : true, set: set)
         let numbers = keptVectors
         let shown = pictures == nil ? [] : pictureUnit
         let marks = rareMarks
@@ -1764,10 +1836,12 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         if pictures != nil, !picturesKept {
             // Read without the picture model, or with another: the next build reads the pictures again
-            // (only them).
+            // (only them), and looks at the PDFs' pages for scans to read.
             for (place, path) in laid.files.enumerated() {
                 let url = URL(fileURLWithPath: path)
-                if DocumentText.kind(of: url) == .picture || Self.isFilm(url) { laid.stamps[place] = .unfinished }
+                let kind = DocumentText.kind(of: url)
+                if kind == .picture || Self.isFilm(url) { laid.stamps[place] = .unfinished }
+                if kind == .pdf { laid.owed.append(place) }
             }
         } else if pictures == nil, saved.pictureModel != nil {
             // Read with a picture model, and none is in use now: the pictures were read without the few
@@ -1775,8 +1849,15 @@ public final class SemanticIndex: @unchecked Sendable {
             for (place, path) in laid.files.enumerated() where DocumentText.kind(of: URL(fileURLWithPath: path)) == .picture {
                 laid.stamps[place] = .unfinished
             }
-        } else if picturesKept, let owed = saved.owed {
-            laid.owed = owed.filter { $0 >= 0 && $0 < laid.files.count }
+        } else if picturesKept {
+            laid.owed = (saved.owed ?? []).filter { $0 >= 0 && $0 < laid.files.count }
+            // Kept before the picture model read the scanned pages of PDFs: the PDFs are owed that.
+            if saved.pages != true {
+                let owed = Set(laid.owed)
+                for (place, path) in laid.files.enumerated() where !owed.contains(place) && DocumentText.kind(of: URL(fileURLWithPath: path)) == .pdf {
+                    laid.owed.append(place)
+                }
+            }
         }
         lock.lock()
         adopt(laid)
