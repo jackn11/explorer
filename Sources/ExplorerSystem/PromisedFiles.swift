@@ -31,12 +31,19 @@ public enum PromisedFiles {
         // One answer per promised file.
         let reception = Reception(expected: receivers.reduce(0) { $0 + max(1, $1.fileTypes.count) })
         let queue = OperationQueue()
+        let reader = reader(noting: reception)
         for receiver in receivers {
-            receiver.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: queue) { url, error in
-                reception.note(url, failed: error != nil)
-            }
+            receiver.receivePromisedFiles(atDestination: folder, options: [:], operationQueue: queue, reader: reader)
         }
         return reception
+    }
+
+    /// What the system calls for every promised file, on a queue of its own. It is made here, outside any
+    /// actor: a closure written inside `begin` belongs to the main actor as `begin` does, and Swift ends the
+    /// program when such a closure is called from another thread. (So Explorer 0.1.24 ended when a file
+    /// another app promised was dropped on it.)
+    nonisolated static func reader(noting reception: Reception) -> @Sendable (URL, (any Error)?) -> Void {
+        { url, error in reception.note(url, failed: error != nil) }
     }
 
     /// The files of one drop as they arrive: each is noted from whatever queue the system calls on, and
