@@ -82,14 +82,27 @@ public final class TreeWatcher: @unchecked Sendable {
         context.handler(array.compactMap { $0 as? String })
     }
 
-    /// True when a path is worth looking again for: not a hidden file and not inside a hidden folder
-    /// (Finder's `.DS_Store`, a sync tool's own bookkeeping), which the index never reads.
+    /// True when a path is worth looking again for, which is when the index could read it or what is below
+    /// it. Not: a hidden file or anything inside a hidden folder (Finder's `.DS_Store`, a sync tool's own
+    /// bookkeeping); anything inside a folder the index passes over (`DocumentText.passedOverFolders`: what
+    /// tools fetch and build); a file of a kind the index does not read (a compiler's output, a lock file).
+    /// A build that runs in the folders writes thousands of such files, and each used to have the whole
+    /// tree looked through again.
+    ///
+    /// A path whose ending is of no kind that is read may still be a folder with a dot in its name, so the
+    /// disk is asked; one that is gone counts (a folder moved away is told as itself alone, not file by
+    /// file).
     public static func matters(_ path: String, under folders: [URL]) -> Bool {
         var rest = path
         for folder in folders where path.hasPrefix(folder.path) {
             rest = String(path.dropFirst(folder.path.count))
             break
         }
-        return !rest.split(separator: "/").contains { $0.hasPrefix(".") }
+        let parts = rest.split(separator: "/")
+        if parts.contains(where: { $0.hasPrefix(".") || DocumentText.passedOverFolders.contains(String($0)) }) { return false }
+        guard let last = parts.last, last.contains(".") else { return true }
+        if DocumentText.kind(of: URL(fileURLWithPath: path)) != nil { return true }
+        var isFolder: ObjCBool = false
+        return !FileManager.default.fileExists(atPath: path, isDirectory: &isFolder) || isFolder.boolValue
     }
 }

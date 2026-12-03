@@ -290,6 +290,11 @@ public enum TextChunker {
     /// Passages that each cost at most `budget` in the model's measure (`cost` says what a stretch of words
     /// costs), at most `limit` of them; each starts with the last `overlap` words of the one before, so
     /// that nothing said across a cut is lost. A tail of a few words is no passage of its own.
+    ///
+    /// No more than a quarter of a passage is repeated at the start of the next. Where few words fit a
+    /// passage (words the model cuts into many pieces: a bundle of code on one line, a row of long numbers),
+    /// fewer than `overlap` do, and with the whole overlap repeated the next passage began one word on: such
+    /// a file was cut into as many passages as it may have, each all but the same as the one before.
     public static func passages(of text: String, budget: Int, mostWords: Int? = nil, overlap: Int = 0, limit: Int = 60,
                                 cost: (String) -> Int) -> [String] {
         let words = text.split(whereSeparator: { $0.isWhitespace })
@@ -307,7 +312,7 @@ public enum TextChunker {
             }
             if end - start >= 5 || passages.isEmpty { passages.append(passage) }
             if end >= words.count { break }
-            start = max(start + 1, end - overlap)
+            start = max(start + 1, end - min(overlap, (end - start) / 4))
         }
         return passages
     }
@@ -444,18 +449,43 @@ public enum DocumentText {
     static let mostPages = 80
     static let mostScannedPages = 30
 
+    /// The endings of source code among the plain kinds (the others are writing: text, Markdown, TeX).
+    static let codeEndings: Set<String> = ["swift", "py", "js", "jsx", "ts", "tsx", "c", "h", "m", "mm", "cpp", "cc", "hpp", "java", "kt", "go",
+                                           "rs", "rb", "php", "sh", "zsh", "bash", "sql", "r", "jl", "css", "scss", "lua", "pl"]
+
     /// How many passages a file of a kind may give: a file of rows or records gives its beginning, a
-    /// spreadsheet somewhat more, writing as much as there is (up to sixty).
+    /// spreadsheet somewhat more, writing as much as there is (up to sixty). Source code gives twenty,
+    /// which is the whole of all but the longest files (some five thousand words, six hundred lines or so):
+    /// folders of code are where the files are many, and a very long one is as a rule made by a tool.
     static func mostPassages(for kind: Kind, url: URL) -> Int {
         switch kind {
         case .data: return 3
         // An hour of speech is about 9,000 words.
         case .media: return 200
         case .picture, .preview, .drawing: return 6
+        case .plain where codeEndings.contains(url.pathExtension.lowercased()): return 20
         case .office where ["xlsx", "xlsm"].contains(url.pathExtension.lowercased()): return 12
         case .iWork where url.pathExtension.lowercased() == "numbers": return 12
         default: return 60
         }
+    }
+
+    /// True for text that is not written to be read: code packed by a tool for sending, data written out
+    /// as letters, with hardly a space in it. Judged by its first four thousand characters: plain letters
+    /// and digits only (writing in a script that has no spaces is no such thing), and fewer than one
+    /// character in twelve a space or a line end. Measured: ten well-known packed scripts and style sheets
+    /// have 1 to 5 in a hundred, the same files as they were written 14 to 22, English prose 13 to 18. (How
+    /// long the lines are does not tell: some tools break packed code every 500 characters, and prose is
+    /// often a line to a paragraph.) Such a file is found by its name and its beginning; the rest of it
+    /// says nothing to a search by meaning.
+    static func isPacked(_ text: String) -> Bool {
+        var seen = 0, spaces = 0
+        for byte in text.utf8.prefix(4096) {
+            guard byte < 0x80 else { return false }
+            seen += 1
+            if byte == 0x20 || byte == 0x09 || byte == 0x0A || byte == 0x0D { spaces += 1 }
+        }
+        return seen >= 1024 && spaces * 12 < seen
     }
 
     /// True for a file whose contents are not on this Mac (kept in iCloud or by another service until it is
@@ -868,6 +898,42 @@ public final class SemanticIndex: @unchecked Sendable {
     var mayReadPictures: @Sendable () -> Bool = {
         !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
+    /// How hard documents may be read at a moment.
+    public enum Pace: Sendable, Equatable {
+        /// With every worker: someone is waiting for the result.
+        case full
+        /// With `quietWorkers`: the index is bringing itself up to date and nobody waits for it.
+        case quiet
+        /// With one worker, which rests as long as it worked: while the Mac saves power or runs hot. The
+        /// documents are still read (a Mac kept in Low Power Mode would otherwise never have an index), at
+        /// well under half the cost.
+        case gentle
+        /// Not at all: the Mac has to cool down. What is not read stays as it is, for a later look.
+        case wait
+    }
+
+    /// How many workers read at the quiet pace.
+    var quietWorkers = 1
+
+    /// How hard the documents may be read now, asked before each document (tests put their own in its place).
+    var pace: @Sendable () -> Pace = { SemanticIndex.paceNow }
+
+    /// By the Mac's own word: Low Power Mode, and how hot it runs.
+    static var paceNow: Pace {
+        let process = ProcessInfo.processInfo
+        if process.thermalState == .critical { return .wait }
+        return process.isLowPowerModeEnabled || process.thermalState == .serious ? .gentle : .full
+    }
+
+    /// While a build runs, what it has read is kept on the disk, and not only when it ends: a build of
+    /// many documents takes passes of ten minutes each, and a program that is ended in the middle of one
+    /// would otherwise start that pass again every time. It is kept for the first time after this long,
+    /// and then each time after twice as long as the time before (two minutes, four, and so on up to
+    /// `keepsAtLeastEvery`): keeping writes the whole index, which for many documents is a hundred
+    /// megabytes and more. Nil for only at the end.
+    var keepsEvery: TimeInterval? = 60
+    static let keepsAtLeastEvery: TimeInterval = 480
+
     /// What the picture model made of each film read so far, by its path, with the file's size and date:
     /// a film waiting for its transcript is read again and again, its pictures only once.
     private var filmsShown: [String: (stamp: Stamp, vectors: [[Float]])] = [:]
@@ -1151,9 +1217,23 @@ public final class SemanticIndex: @unchecked Sendable {
             found = found.filter { places[$0.url.path] != nil } + found.filter { places[$0.url.path] == nil }
         }
         let leftOut = max(0, found.count - maxDocuments)
+        let chosen = found.prefix(maxDocuments)
+        // With more documents than the index takes, the look could not end above. It ends here when every
+        // document chosen is held as it is: before the whole index is copied to find nothing to read.
+        if keeping, due.isEmpty, chosen.count == oldFiles.count, chosen.allSatisfy({ places[$0.url.path]?.stamp == $0.stamp }) {
+            lock.lock()
+            state.filesFound = 0
+            state.filesLeftOut = leftOut
+            state.isBuilding = false
+            state.changedOnly = false
+            let same = state
+            lock.unlock()
+            onProgress?(same)
+            return same
+        }
         // The films read by their pictures: the most recent ones.
-        let filmsToShow = pictures == nil ? Set<String>() : Set(found.prefix(maxDocuments).lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
-        for (url, stamp) in found.prefix(maxDocuments) {
+        let filmsToShow = pictures == nil ? Set<String>() : Set(chosen.lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
+        for (url, stamp) in chosen {
             // A file that is as it was keeps what was read of it, unless the picture model owes it a
             // reading that it can have now.
             if let known = places[url.path], known.stamp == stamp, !due.contains(url.path) {
@@ -1195,8 +1275,27 @@ public final class SemanticIndex: @unchecked Sendable {
         nonisolated(unsafe) var nextSearchable = now() + searchableAfter
         nonisolated(unsafe) var searchableEvery = max(searchableAfter, 0)
         nonisolated(unsafe) var makingSearchable = false
-        DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : max(1, workers)) { _ in
+        // The documents a worker took up, whatever came of them.
+        nonisolated(unsafe) var reached = Set<String>()
+        nonisolated(unsafe) var nextKept = keepsEvery.map { now() + $0 } ?? .infinity
+        nonisolated(unsafe) var keepsAfter = keepsEvery ?? 0
+        let askPace = pace
+        let every = max(1, workers), quiet = max(1, quietWorkers)
+        DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : every) { worker in
             while true {
+                // How hard to read is asked before each document: the Mac may start saving power, or grow
+                // hot, in the middle of a build.
+                let pace = documents.isEmpty ? Pace.full : askPace()
+                if pace == .wait { return }
+                if worker >= (pace == .full ? every : pace == .quiet ? quiet : 1) {
+                    // (This worker is one too many for the pace. It looks again in a moment, for as long as
+                    // there is something left to read: someone may open the page, or the Mac be plugged in
+                    // again, before the build ends.)
+                    let over = progress.withLock { next >= documents.count }
+                    if over || now() - started >= budget { return }
+                    Thread.sleep(forTimeInterval: 0.5)
+                    continue
+                }
                 // Each document in a pool of its own: what AppKit, PDFKit, Vision and Core ML hand out while one is
                 // read (a scanned page drawn as a picture alone is some fifteen megabytes) is given back when it
                 // is done, and not when the whole build is.
@@ -1286,7 +1385,9 @@ public final class SemanticIndex: @unchecked Sendable {
                     } else {
                         let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
                         let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
-                        let most = kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
+                        // (A file that is one long line of packed code gives its beginning alone.)
+                        let packed = kind == .plain && DocumentText.isPacked(text)
+                        let most = packed ? 1 : kind.map { DocumentText.mostPassages(for: $0, url: url) } ?? 60
                         let spoken = kind == .media
                         for passage in TextChunker.passages(of: text, budget: room, mostWords: spoken ? passaging.spokenWords : passaging.mostWords,
                                                             overlap: spoken ? passaging.spokenOverlap : passaging.overlap, limit: most,
@@ -1296,9 +1397,12 @@ public final class SemanticIndex: @unchecked Sendable {
                                 break
                             }
                             let opening = passages.isEmpty || lead.isEmpty ? header : header + "\n" + lead + " …"
+                            let asked = now()
                             if let vector = embedding.vector(for: opening + "\n" + passage, isQuery: false) {
                                 passages.append((String(passage.prefix(220)), vector))
                             }
+                            // (Reading gently, the worker rests as long as the model worked.)
+                            if pace == .gentle { Thread.sleep(forTimeInterval: min(now() - asked, 2)) }
                         }
                         // A file that gives no text (a scan, a page built by a script) is still found by its name
                         // and its place.
@@ -1306,10 +1410,11 @@ public final class SemanticIndex: @unchecked Sendable {
                             passages.append((passages.first?.snippet ?? "", vector))
                         }
                         // (Worked out before the others are held up at the lock: a long document's words take a while.)
-                        words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data ? RareWords.mostPerDataFile : RareWords.mostPerFile,
+                        words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data || packed ? RareWords.mostPerDataFile : RareWords.mostPerFile,
                                                                          cost: embedding.cost)
                     }
                     progress.lock()
+                    reached.insert(url.path)
                     // A file the time ran out on is found by what was read of it, and is read again by the next
                     // build: it is kept under a stamp no file has, so that it never counts as unchanged.
                     if !passages.isEmpty {
@@ -1327,10 +1432,18 @@ public final class SemanticIndex: @unchecked Sendable {
                     progress.unlock()
                     if let snapshot {
                         self.makeSearchable(snapshot, keepingEarlier: earlier)
+                        // Kept on the disk too, about once a minute (only the worker that made the snapshot
+                        // is here, so the two times are its own to read).
+                        let keeps = now() >= nextKept
+                        if keeps { self.save(seconds: keeping ? lastFullRead : now() - started) }
                         progress.lock()
                         makingSearchable = false
                         searchableEvery = min(max(searchableEvery * 2, 1), 60)
                         nextSearchable = now() + searchableEvery
+                        if keeps {
+                            keepsAfter = min(keepsAfter * 2, Self.keepsAtLeastEvery)
+                            nextKept = now() + keepsAfter
+                        }
                         progress.unlock()
                     }
                     self.lock.lock()
@@ -1355,13 +1468,15 @@ public final class SemanticIndex: @unchecked Sendable {
             onProgress?(same)
             return same
         }
-        // What the time ran out on before it was reached: a file that is as it was, and only owed the
-        // picture model's reading, stays in the index as it is, still owed.
-        if !asItWas.isEmpty {
-            let reached = Set(read.map(\.path))
-            for (path, stamp) in asItWas where !reached.contains(path) {
-                guard let before = earlier[path] else { continue }
+        // What no worker reached (the time ran out, or the Mac had to cool down) stays in the index as it
+        // was: a file that has changed under a stamp no file has, so that the next build reads it, and a
+        // file that is as it was and only owed the picture model's reading as it is, still owed. (A changed
+        // file that was not reached used to go from the index until a later build read it.)
+        for (path, before) in earlier where !reached.contains(path) {
+            if let stamp = asItWas[path] {
                 read.append(Read(path: path, stamp: stamp, passages: before.passages, pictures: before.pictures, words: before.words, owed: true))
+            } else {
+                read.append(before)
             }
         }
         let laid = Self.laidOut(read)
@@ -1997,13 +2112,20 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     /// What is said in films and recordings, and who writes it out; nil for neither.
     private let transcripts: TranscriptStore?
     private let transcriber: (any MediaTranscribing)?
-    private let queue = DispatchQueue(label: "com.jacknaimer.explorer.semantic", qos: .userInitiated)
-    /// Searches run here, beside a build rather than behind it.
+    /// Reading runs here, at the priority of work that nobody waits at the screen for: it took the
+    /// processor's fast cores at the priority of something the user had just asked for, for as long as
+    /// there was anything to read.
+    private let queue = DispatchQueue(label: "com.jacknaimer.explorer.semantic", qos: .utility)
+    /// Searches run here, beside a build rather than behind it, at the priority of something asked for.
     private let asking = DispatchQueue(label: "com.jacknaimer.explorer.semantic.search", qos: .userInitiated)
     /// Where the next update by itself waits for the folders to be quiet.
     private let timing = DispatchQueue(label: "com.jacknaimer.explorer.semantic.timing", qos: .utility)
     /// Guards what is below, which is read from any thread.
     private let lock = NSLock()
+    /// How many builds that were asked for are on their way (the page asks for one each time it is shown,
+    /// and shows how far it is): while there is one, the documents are read at the full pace; when the
+    /// index brings itself up to date behind everything else, at the quiet one. Guarded by `lock`.
+    private var askedFor = 0
     /// Made on the queue, the first time anything is asked.
     private var index: SemanticIndex?
     private var triedModel = false
@@ -2146,6 +2268,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         // The picture model that is here is used unless pictures were chosen not to be read that way.
         let here = lock.withLock({ picturesChosen }) == false ? nil : models.flatMap(picturesIn)
         let made = SemanticIndex(embedding: embedding, folder: store, transcripts: transcripts, pictures: here)
+        made.pace = { [weak self] in self?.pace() ?? SemanticIndex.paceNow }
         made.load()
         lock.withLock {
             index = made
@@ -2153,6 +2276,14 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         }
         settlePictures(for: made, here: here)
         return made
+    }
+
+    /// How hard the documents may be read now: as the Mac allows (`SemanticIndex.paceNow`), and with every
+    /// worker only while someone waits for a build they asked for.
+    private func pace() -> SemanticIndex.Pace {
+        let allowed = SemanticIndex.paceNow
+        guard allowed == .full else { return allowed }
+        return lock.withLock { askedFor > 0 } ? .full : .quiet
     }
 
     // MARK: Pictures by what they show
@@ -2470,7 +2601,9 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         if fresh, let transcripts {
             transcripts.forgetFailures()
         }
+        lock.withLock { askedFor += 1 }
         let done = await read(fresh: fresh, onProgress: onProgress)
+        lock.withLock { askedFor -= 1 }
         if fresh, transcriber != nil { scheduleUpdate(after: 1) }
         return done
     }

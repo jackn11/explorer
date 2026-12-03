@@ -57,6 +57,16 @@ named by what was typed first. Films and recordings are transcribed by Apple's o
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
 
+Reading is work nobody waits at the screen for, and is done that way (`SemanticIndex.Pace`): on a queue of
+utility priority; with every worker only while a build someone asked for is on its way (the page asks for one
+each time it is shown), with one when the index brings itself up to date; with one that rests as long as it
+worked while the Mac saves power or runs hot; and not at all when it has to cool down. What a build has read
+is kept on the disk while it runs (after a minute, then at growing intervals), and what it did not get to
+stays in the index as it was. A change in the folders is worth a look only when the index could read it
+(`TreeWatcher.matters`): not inside a folder
+that tools fill, not a file of a kind that is not read. Source code gives twenty passages at most, and a file
+that is one long run of packed code (`DocumentText.isPacked`) its beginning alone.
+
 Pictures, a few frames of the most recent films, and the pages of a PDF that are scans also get a vector
 from a second model that puts pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding`
 with its own tokenizer, `PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads
