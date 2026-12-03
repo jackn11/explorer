@@ -2,6 +2,7 @@ import Accelerate
 import AppKit
 import CoreML
 import CoreServices
+import ExplorerCore
 import Foundation
 import NaturalLanguage
 import Network
@@ -931,8 +932,33 @@ public final class SemanticIndex: @unchecked Sendable {
     /// By the Mac's own word: Low Power Mode, and how hot it runs.
     static var paceNow: Pace {
         let process = ProcessInfo.processInfo
-        if process.thermalState == .critical { return .wait }
+        if process.thermalState == .critical || holdsTooMuch { return .wait }
         return process.isLowPowerModeEnabled || process.thermalState == .serious ? .gentle : .full
+    }
+
+    /// How much memory Explorer holds now (its footprint, the number Activity Monitor shows), in bytes; nil
+    /// when the system does not say.
+    static var held: UInt64? {
+        var info = task_vm_info_data_t()
+        var count = mach_msg_type_number_t(MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+        let answer = withUnsafeMutablePointer(to: &info) { pointer in
+            pointer.withMemoryRebound(to: integer_t.self, capacity: Int(count)) { task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count) }
+        }
+        return answer == KERN_SUCCESS ? info.phys_footprint : nil
+    }
+
+    /// Nothing is read while Explorer holds more memory than this: a quarter of the Mac's, no less than four
+    /// gigabytes and no more than twelve. (Reading twenty thousand documents, pictures and films among them,
+    /// was measured at under two.) Whatever made it grow, a fault of Explorer's own or of one of the
+    /// system's readers on some kind of file, reading in the background must not be what takes a Mac's
+    /// memory: one Mac was seen at sixty gigabytes.
+    static func mostHeld(ofMemory memory: UInt64) -> UInt64 {
+        min(max(memory / 4, 4 << 30), 12 << 30)
+    }
+
+    static var holdsTooMuch: Bool {
+        guard let held else { return false }
+        return held > mostHeld(ofMemory: ProcessInfo.processInfo.physicalMemory)
     }
 
     /// While a build runs, what it has read is kept on the disk, and not only when it ends: a build of
@@ -2670,6 +2696,13 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             lastBuildEnded = ProcessInfo.processInfo.systemUptime
             lastBuildWasFresh = fresh
             lock.unlock()
+            // What a build did goes to the log, in numbers alone, when it read anything (or would not read).
+            let megabytes = Int((SemanticIndex.held ?? 0) >> 20)
+            if SemanticIndex.holdsTooMuch {
+                Log.search.error("semantic: not reading, \(megabytes, privacy: .public) MB held")
+            } else if done.filesRead > 0 {
+                Log.search.info("semantic: read \(done.filesRead, privacy: .public) of \(done.filesFound, privacy: .public), now \(done.files, privacy: .public) files, \(done.passages, privacy: .public) passages, \(done.pictures, privacy: .public) pictures, \(megabytes, privacy: .public) MB held")
+            }
             // (The folders may hold pictures now that nothing was fetched for before.)
             settlePictures(for: index)
             return told(done)
@@ -2860,6 +2893,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             let counted = count(left)
             lock.withLock { waiting = (counted.videos, counted.recordings) }
             if let index = lock.withLock({ index }) { tell(told(index.status)) }
+            // (Not while Explorer holds too much memory: see `SemanticIndex.mostHeld`.)
+            if SemanticIndex.holdsTooMuch { break }
             let url = left.removeFirst()
             let said = await transcriber.transcript(of: url)
             transcripts.save(said ?? "", for: url, failed: said == nil)

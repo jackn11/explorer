@@ -196,6 +196,30 @@ import Testing
         #expect(full.most > 1 && files.value == 4)
     }
 
+    /// Nothing is read while Explorer holds more memory than a quarter of the Mac's, between four gigabytes
+    /// and twelve.
+    @Test func readingStopsWhereExplorerHoldsTooMuchMemory() {
+        let gigabyte: UInt64 = 1 << 30
+        #expect(SemanticIndex.mostHeld(ofMemory: 8 * gigabyte) == 4 * gigabyte)
+        #expect(SemanticIndex.mostHeld(ofMemory: 16 * gigabyte) == 4 * gigabyte)
+        #expect(SemanticIndex.mostHeld(ofMemory: 32 * gigabyte) == 8 * gigabyte)
+        #expect(SemanticIndex.mostHeld(ofMemory: 128 * gigabyte) == 12 * gigabyte)
+        // The program these tests run in holds far less, and the system says how much.
+        #expect((SemanticIndex.held ?? 0) > 1_000_000 && !SemanticIndex.holdsTooMuch)
+        #expect(SemanticIndex.paceNow != .wait || ProcessInfo.processInfo.thermalState == .critical)
+    }
+
+    /// A part of a model that would not load is left alone for a while, not asked for again at once.
+    @Test func aPartThatWouldNotLoadRestsBeforeItIsAskedForAgain() {
+        var failed = FailedLoads()
+        #expect(!failed.rests("vision_280", at: 100))
+        failed.note("vision_280", at: 100)
+        #expect(failed.rests("vision_280", at: 101) && failed.rests("vision_280", at: 100 + failed.rest - 1))
+        #expect(!failed.rests("vision_280", at: 100 + failed.rest) && !failed.rests("embed_64", at: 101))
+        failed.forget("vision_280")
+        #expect(!failed.rests("vision_280", at: 101))
+    }
+
     /// A number set on one thread and read on another.
     private final class Counted: @unchecked Sendable {
         private let lock = NSLock()

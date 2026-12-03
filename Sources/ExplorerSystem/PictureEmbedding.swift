@@ -2,6 +2,7 @@ import AVFoundation
 import Accelerate
 import CoreGraphics
 import CoreML
+import ExplorerCore
 import Foundation
 import ImageIO
 
@@ -82,6 +83,23 @@ public enum PictureSizing {
     }
 }
 
+/// Which parts of a model would not load, and when: a part that did not load is not asked for again until
+/// it has rested. (The neural engine does not take every model on every Mac, and a model's files can be
+/// damaged. Asked for again at once, such a part was loaded anew, in vain, for every picture in the folders.)
+struct FailedLoads {
+    /// How long a part that would not load is left alone.
+    var rest: TimeInterval = 1800
+    private var failed: [String: TimeInterval] = [:]
+
+    /// True while the part is resting. `now` is the system's uptime.
+    func rests(_ part: String, at now: TimeInterval) -> Bool {
+        failed[part].map { now - $0 < rest } ?? false
+    }
+
+    mutating func note(_ part: String, at now: TimeInterval) { failed[part] = now }
+    mutating func forget(_ part: String) { failed[part] = nil }
+}
+
 /// An open picture-and-text model run with Apple's Core ML: EmbeddingGemma 2's text and picture parts,
 /// converted once (`scripts/semantic/convert_pictures.py`) and kept in a folder with the model's vocabulary
 /// and a small description. A picture is cut into patches, the picture part turns them into pieces of the
@@ -144,6 +162,8 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
     private var textLastUsed: [Int: (at: TimeInterval, forPicture: Bool)] = [:]
     private var pictureLastUsed: TimeInterval = 0
     private var lettingGo: DispatchSourceTimer?
+    /// The parts that would not load. (Guarded by `loading`.)
+    var failedLoads = FailedLoads()
     /// How long a part stays loaded after its last use: what words are read with, and what pictures are.
     var wordsIdleTime: TimeInterval = 600
     var pictureIdleTime: TimeInterval = 60
@@ -237,11 +257,18 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
 
     /// The part by that name, loaded when it is not. One part is loaded at a time under a gate of its own,
     /// so that a part that takes long (the first time ever) holds up nobody who wants another.
+    ///
+    /// A part that would not load is left alone for a while (`FailedLoads`): it was asked for anew for every
+    /// picture and every question, and each try loads the model's files again.
     private func loaded(_ name: String, known: () -> MLModel?, keep: (MLModel) -> Void, make: () -> MLModel?) -> MLModel? {
         loading.lock()
         if let known = known() {
             loading.unlock()
             return known
+        }
+        if failedLoads.rests(name, at: ProcessInfo.processInfo.systemUptime) {
+            loading.unlock()
+            return nil
         }
         let gate = gates[name] ?? NSLock()
         gates[name] = gate
@@ -250,8 +277,13 @@ public final class CoreMLPictureEmbedding: PictureEmbedding, @unchecked Sendable
         defer { gate.unlock() }
         // (Someone else may have loaded it while this waited at the gate.)
         if let known = loading.withLock(known) { return known }
-        guard let made = make() else { return nil }
+        guard let made = make() else {
+            loading.withLock { failedLoads.note(name, at: ProcessInfo.processInfo.systemUptime) }
+            Log.search.error("semantic: a part of the picture model did not load")
+            return nil
+        }
         loading.withLock {
+            failedLoads.forget(name)
             keep(made)
             // (The watch may have ended while a long load ran, with nothing loaded to watch.)
             watchForIdleParts()

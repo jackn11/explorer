@@ -62,7 +62,8 @@ utility priority; with every worker only while a build someone asked for is on i
 each time it is shown), with one when the index brings itself up to date; with one that rests as long as it
 worked while the Mac saves power or runs hot; and not at all when it has to cool down. What a build has read
 is kept on the disk while it runs (after a minute, then at growing intervals), and what it did not get to
-stays in the index as it was. A change in the folders is worth a look only when the index could read it
+stays in the index as it was. Nothing is read while Explorer holds more memory than a quarter of the Mac's
+(`SemanticIndex.mostHeld`). A change in the folders is worth a look only when the index could read it
 (`TreeWatcher.matters`): not inside a folder
 that tools fill, not a file of a kind that is not read. Where the folders hold more than the index takes,
 what people write and look at is chosen before source code and files of rows (`SemanticIndex.chosen`); source
