@@ -470,6 +470,16 @@ public enum DocumentText {
         }
     }
 
+    /// True for a file that gives way to others where the index cannot take every file: source code, and
+    /// a file of rows or records.
+    static func givesWay(_ url: URL) -> Bool {
+        switch kind(of: url) {
+        case .data: true
+        case .plain: codeEndings.contains(url.pathExtension.lowercased())
+        default: false
+        }
+    }
+
     /// True for text that is not written to be read: code packed by a tool for sending, data written out
     /// as letters, with hardly a space in it. Judged by its first four thousand characters: plain letters
     /// and digits only (writing in a script that has no spaces is no such thing), and fewer than one
@@ -1217,7 +1227,7 @@ public final class SemanticIndex: @unchecked Sendable {
             found = found.filter { places[$0.url.path] != nil } + found.filter { places[$0.url.path] == nil }
         }
         let leftOut = max(0, found.count - maxDocuments)
-        let chosen = found.prefix(maxDocuments)
+        let chosen = Self.chosen(from: found, most: maxDocuments)
         // With more documents than the index takes, the look could not end above. It ends here when every
         // document chosen is held as it is: before the whole index is copied to find nothing to read.
         if keeping, due.isEmpty, chosen.count == oldFiles.count, chosen.allSatisfy({ places[$0.url.path]?.stamp == $0.stamp }) {
@@ -1527,6 +1537,26 @@ public final class SemanticIndex: @unchecked Sendable {
             if file.owed { laid.owed.append(index) }
         }
         return laid
+    }
+
+    /// The documents the index takes when the folders hold more than it takes: what people write and look at
+    /// (documents, pictures, films, saved pages, mail) before source code and files of rows and records, and
+    /// each of the two in the order given (the most recent first); what is chosen stays in that order. With
+    /// the most recent taken whatever they were, a few folders of code that a tool had just written over
+    /// took the index, and the documents of someone who writes code were not in it.
+    static func chosen(from found: [(url: URL, stamp: Stamp)], most: Int) -> [(url: URL, stamp: Stamp)] {
+        guard found.count > most else { return found }
+        var taken = [Bool](repeating: false, count: found.count)
+        var count = 0
+        for place in found.indices where count < most && !DocumentText.givesWay(found[place].url) {
+            taken[place] = true
+            count += 1
+        }
+        for place in found.indices where count < most && !taken[place] {
+            taken[place] = true
+            count += 1
+        }
+        return found.indices.filter { taken[$0] }.map { found[$0] }
     }
 
     /// Whether a file is a film (not a sound recording).

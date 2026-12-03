@@ -317,6 +317,32 @@ import Testing
         #expect(Set(names(index.search("the heron", holdingBackAlike: nil))) == ["note 1.txt", "note 2.txt"])
     }
 
+    /// With more files than the index takes, what people write is chosen before source code and files of
+    /// rows, however recently those were changed; with room for everything, the most recent is read first
+    /// whatever it is.
+    @Test func whereThereIsNoRoomForEverythingCodeGivesWayToWriting() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        try write("func heron() {}", "repo/reader.swift", in: folder, daysOld: 0.01)
+        try write("let kettle = 1", "repo/tool.py", in: folder, daysOld: 0.02)
+        try write("tulips,7", "repo/rows.csv", in: folder, daysOld: 0.03)
+        try write("a letter about the heron", "letter.txt", in: folder, daysOld: 40)
+        try write("a note about the kettle", "note.md", in: folder, daysOld: 50)
+        func held(_ index: SemanticIndex) -> [String] { names(index.search("anything", limit: 10, holdingBackAlike: nil)).sorted() }
+        let tight = SemanticIndex(embedding: Counting(), folder: nil)
+        tight.lastOpened = { _ in [:] }
+        let built = tight.build(roots: [folder], maxDocuments: 3)
+        #expect(built.files == 3 && built.filesLeftOut == 2 && held(tight) == ["letter.txt", "note.md", "reader.swift"])
+        // Another look chooses the same, and reads nothing.
+        #expect(tight.build(roots: [folder], maxDocuments: 3).filesFound == 0)
+        // Room for all: the most recent first.
+        let model = Counting()
+        let roomy = SemanticIndex(embedding: model, folder: nil)
+        roomy.lastOpened = { _ in [:] }
+        #expect(roomy.build(roots: [folder], workers: 1).files == 5)
+        #expect(model.read.first?.contains("reader") == true && model.read.last?.contains("note") == true)
+    }
+
     // MARK: What is worth a look
 
     /// A change is worth looking at the folders again when the index could read what changed: not inside a

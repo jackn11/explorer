@@ -64,8 +64,10 @@ worked while the Mac saves power or runs hot; and not at all when it has to cool
 is kept on the disk while it runs (after a minute, then at growing intervals), and what it did not get to
 stays in the index as it was. A change in the folders is worth a look only when the index could read it
 (`TreeWatcher.matters`): not inside a folder
-that tools fill, not a file of a kind that is not read. Source code gives twenty passages at most, and a file
-that is one long run of packed code (`DocumentText.isPacked`) its beginning alone.
+that tools fill, not a file of a kind that is not read. Where the folders hold more than the index takes,
+what people write and look at is chosen before source code and files of rows (`SemanticIndex.chosen`); source
+code gives twenty passages at most, and a file that is one long run of packed code (`DocumentText.isPacked`)
+its beginning alone.
 
 Pictures, a few frames of the most recent films, and the pages of a PDF that are scans also get a vector
 from a second model that puts pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding`
