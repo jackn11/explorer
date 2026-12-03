@@ -77,6 +77,13 @@ what people write and look at is chosen before source code and files of rows (`S
 code gives twenty passages at most, and a file that is one long run of packed code (`DocumentText.isPacked`)
 its beginning alone.
 
+A look goes through the folders once, an entry at a time (`DocumentText.walk`: a folder is read with
+`readdir`, and a file is asked about only when its name is a document's), and keeps no more of what it passes
+than the index could take (`SemanticIndex.Gathered`): what a look holds does not grow with the number of
+files under the folders. Where going through them takes long (millions of files), the looks the index takes
+by itself leave twenty times that long between them (`LiveSemanticSearch.restBeforeLook`); a build someone
+asked for is never held back.
+
 Pictures, a few frames of the most recent films, and the pages of a PDF that are scans also get a vector
 from a second model that puts pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding`
 with its own tokenizer, `PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads

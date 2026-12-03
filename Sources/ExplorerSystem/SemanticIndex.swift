@@ -642,9 +642,13 @@ public enum DocumentText {
     /// True for a file that gives way to others where the index cannot take every file: source code, and
     /// a file of rows or records.
     static func givesWay(_ url: URL) -> Bool {
-        switch kind(of: url) {
+        kind(of: url).map { givesWay($0, path: url.path) } ?? false
+    }
+
+    static func givesWay(_ kind: Kind, path: String) -> Bool {
+        switch kind {
         case .data: true
-        case .plain: codeEndings.contains(url.pathExtension.lowercased())
+        case .plain: codeEndings.contains((path as NSString).pathExtension.lowercased())
         default: false
         }
     }
@@ -671,9 +675,11 @@ public enum DocumentText {
     /// opened): reading it would fetch it, so it is left alone.
     static func isElsewhere(_ url: URL) -> Bool {
         var info = stat()
-        // SF_DATALESS: the file is a stand-in for contents kept elsewhere.
-        return lstat(url.path, &info) == 0 && info.st_flags & 0x4000_0000 != 0
+        return lstat(url.path, &info) == 0 && info.st_flags & datalessFlag != 0
     }
+
+    /// SF_DATALESS: the file is a stand-in for contents kept elsewhere.
+    private static let datalessFlag: UInt32 = 0x4000_0000
 
     /// The words of a PDF, page after page. A page without words that can be taken out is a scan: it is
     /// drawn as a picture, the words in that picture are read (unless `recognising` is false: then only
@@ -949,21 +955,113 @@ public enum DocumentText {
 
     /// The documents under some folders, in the order of their paths. Hidden files and what is inside
     /// packages are left out; a package that is itself a document (a Keynote file kept as a folder) is one.
+    /// (For folders of a size to be listed whole: a build goes through them with `walk`.)
     public static func documents(under roots: [URL]) -> [URL] {
-        var found: [URL] = []
+        var found: [String] = []
+        walk(roots) { document in
+            found.append(document.path)
+            return true
+        }
+        return found.sorted().map { URL(fileURLWithPath: $0) }
+    }
+
+    /// A document a walk came to: where it is, what kind it is, and its file's stamp.
+    struct Found: Sendable {
+        let path: String
+        let kind: Kind
+        let stamp: SemanticIndex.Stamp
+        /// Whether its contents are kept elsewhere until it is opened (`isElsewhere`).
+        let isElsewhere: Bool
+        /// (Said to be a folder or not, so that the system is not asked again: a document that is a folder,
+        /// a package, has no size.)
+        var url: URL { URL(fileURLWithPath: path, isDirectory: stamp.size < 0) }
+    }
+
+    /// Goes through the folders and hands over every document in them, one at a time; `each` says whether
+    /// to go on. Hidden files and folders are passed over, and the folders tools fill (`passedOverFolders`).
+    /// A package is not gone into, and is a document itself when it is one (a Keynote file kept as a
+    /// folder). Symbolic links are not followed, and a folder to walk that is one itself gives nothing; the
+    /// paths handed over are real ones (with a link on the way to the folder resolved), as they always were.
+    ///
+    /// Nothing is kept of the files passed, so what a walk holds does not grow with their number: a folder
+    /// is read an entry at a time, and only the folders inside it are remembered until it has been read.
+    /// The system is asked about a file (`lstat`) only when its name says it is a document, and about every
+    /// folder. As it was (FileManager's enumerator, a URL to each file, each asked again for its size and
+    /// date), every file under the folders took a quarter of a thousandth of a second and left about a
+    /// kilobyte behind until the build ended: 300,000 files were 76 seconds and 400 MB at every look, and
+    /// folders of tens of millions of files tens of gigabytes.
+    @discardableResult
+    static func walk(_ roots: [URL], each: (Found) -> Bool) -> Int {
+        // How many files and folders were looked at: not the hidden ones, nor what is inside a package or a
+        // folder that is passed over.
+        var looked = 0
         for root in roots {
-            guard let walker = FileManager.default.enumerator(at: root, includingPropertiesForKeys: [.isRegularFileKey, .isPackageKey, .isDirectoryKey],
-                                                               options: [.skipsHiddenFiles, .skipsPackageDescendants]) else { continue }
-            for case let url as URL in walker {
-                if passedOverFolders.contains(url.lastPathComponent), (try? url.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true {
-                    walker.skipDescendants()
-                    continue
+            var itself = stat()
+            guard lstat(root.path, &itself) == 0, itself.st_mode & S_IFMT == S_IFDIR, let start = realpath(root.path, nil) else { continue }
+            // The folders still to go into (the last one next: which order they come in does not matter).
+            var waiting = [String(cString: start)]
+            free(start)
+            while let folder = waiting.popLast() {
+                guard let directory = opendir(folder) else { continue }
+                defer { closedir(directory) }
+                let inFolder = folder == "/" ? "/" : folder + "/"
+                while let entry = readdir(directory) {
+                    let length = Int(entry.pointee.d_namlen)
+                    var type = Int32(entry.pointee.d_type)
+                    // One entry: its name's ending, and the whole path only when something is asked of it.
+                    let goesOn: Bool = withUnsafePointer(to: &entry.pointee.d_name) { tuple in
+                        tuple.withMemoryRebound(to: UInt8.self, capacity: length + 1) { name in
+                            // Hidden by its name (which also takes "." and ".." out).
+                            guard length > 0, name[0] != 0x2E else { return true }
+                            let ending = Self.ending(of: name, length: length)
+                            // A plain file whose name is no document's: nothing to ask, nothing to keep.
+                            if type == DT_REG, ending.flatMap({ kindOfExtension[$0] }) == nil {
+                                looked += 1
+                                return true
+                            }
+                            guard type == DT_REG || type == DT_DIR || type == DT_UNKNOWN else { return true }
+                            let path = inFolder + String(decoding: UnsafeBufferPointer(start: name, count: length), as: UTF8.self)
+                            var info = stat()
+                            guard lstat(path, &info) == 0 else { return true }
+                            // (Some file systems do not say what an entry is: then the file itself does.)
+                            if type == DT_UNKNOWN { type = info.st_mode & S_IFMT == S_IFDIR ? DT_DIR : info.st_mode & S_IFMT == S_IFREG ? DT_REG : DT_UNKNOWN }
+                            // Hidden by the flag (as the Library folder is, and as the system shows what the
+                            // Finder was told to keep out of sight).
+                            guard type != DT_UNKNOWN, info.st_flags & UInt32(UF_HIDDEN) == 0 else { return true }
+                            looked += 1
+                            if type == DT_REG {
+                                guard let ending, let kind = kindOfExtension[ending] else { return true }
+                                return each(Found(path: path, kind: kind, stamp: SemanticIndex.Stamp(info), isElsewhere: info.st_flags & datalessFlag != 0))
+                            }
+                            guard !passedOverFolders.contains(String(decoding: UnsafeBufferPointer(start: name, count: length), as: UTF8.self)) else { return true }
+                            // Whether a folder is a package is the system's to say (by its ending, as the
+                            // programs on this Mac declare it, or by a mark on the folder itself): asked of
+                            // every folder, in a pool of its own so that nothing of the question stays.
+                            let isPackage = autoreleasepool {
+                                (try? URL(fileURLWithPath: path, isDirectory: true).resourceValues(forKeys: [.isPackageKey]))?.isPackage == true
+                            }
+                            guard isPackage else {
+                                waiting.append(path)
+                                return true
+                            }
+                            guard let ending, let kind = kindOfExtension[ending], kind == .iWork || kind == .rich else { return true }
+                            return each(Found(path: path, kind: kind, stamp: SemanticIndex.Stamp(info), isElsewhere: false))
+                        }
+                    }
+                    if !goesOn { return looked }
                 }
-                guard let kind = kind(of: url), let values = try? url.resourceValues(forKeys: [.isRegularFileKey, .isPackageKey]) else { continue }
-                if values.isRegularFile == true || (values.isPackage == true && (kind == .iWork || kind == .rich)) { found.append(url) }
             }
         }
-        return found.sorted { $0.path < $1.path }
+        return looked
+    }
+
+    /// The end of a file's name after its last dot, in lower case; nil for a name without one (or with
+    /// nothing before it or after it).
+    private static func ending(of name: UnsafePointer<UInt8>, length: Int) -> String? {
+        var dot = length - 1
+        while dot > 0, name[dot] != 0x2E { dot -= 1 }
+        guard dot > 0, dot < length - 1 else { return nil }
+        return String(decoding: UnsafeBufferPointer(start: name + dot + 1, count: length - dot - 1), as: UTF8.self).lowercased()
     }
 }
 
@@ -1161,6 +1259,10 @@ public final class SemanticIndex: @unchecked Sendable {
     /// When the files were last opened, as Spotlight last said: used again when it does not answer in time,
     /// so that the choice and the order of what is read do not jump about with Spotlight's mood.
     private var lastOpenedKnown: [String: TimeInterval]?
+    /// What going through the folders came to the last time a build did it: how long it took, how many
+    /// files and folders were looked at, and how many of them were documents.
+    private var walkLast = (seconds: 0.0, looked: 0, documents: 0)
+    var lastWalk: (seconds: Double, looked: Int, documents: Int) { lock.withLock { walkLast } }
     /// The rare words of each file (`RareWords.marks`), one file's after another's, and where each file's begin
     /// (one more entry than there are files).
     private var rareMarks: [UInt64] = []
@@ -1243,11 +1345,30 @@ public final class SemanticIndex: @unchecked Sendable {
         var size: Int64
         var modified: Double
 
+        /// The stamp of the file at a place, asked of the system now (a link is not followed).
         static func of(_ url: URL) -> Stamp {
-            // Asked of a URL made afresh: a URL keeps the values it was once asked for, so a file written
-            // again under the same URL would keep its old size and date.
-            let values = try? URL(fileURLWithPath: url.path).resourceValues(forKeys: [.fileSizeKey, .contentModificationDateKey])
-            return Stamp(size: Int64(values?.fileSize ?? -1), modified: values?.contentModificationDate?.timeIntervalSinceReferenceDate ?? 0)
+            var info = stat()
+            guard lstat(url.path, &info) == 0 else { return Stamp(size: -1, modified: 0) }
+            return Stamp(info)
+        }
+
+        init(size: Int64, modified: Double) {
+            self.size = size
+            self.modified = modified
+        }
+
+        /// From what the system says of a file: its size (a folder that is a document, a package, has
+        /// none) and when it was last changed, in seconds since 2001 as Foundation counts them.
+        init(_ info: stat) {
+            size = info.st_mode & S_IFMT == S_IFREG ? Int64(info.st_size) : -1
+            modified = Double(info.st_mtimespec.tv_sec) - 978_307_200 + Double(info.st_mtimespec.tv_nsec) / 1_000_000_000
+        }
+
+        /// The same file as it was: the same size, and the same date to within two millionths of a second.
+        /// (A date is kept as a number that holds a tenth of a millionth of a second at best, and stamps
+        /// kept by an Explorer that asked Foundation for it may differ from these in its last place.)
+        static func == (one: Stamp, other: Stamp) -> Bool {
+            one.size == other.size && abs(one.modified - other.modified) < 0.000_002
         }
 
         /// The stamp of a file that was not read to its end (the build's time ran out): no file has it, so
@@ -1393,8 +1514,50 @@ public final class SemanticIndex: @unchecked Sendable {
         var owedAsTheyWere: [String: Stamp] = [:]
         // The documents opened or changed most recently first, and no more than `maxDocuments` of them: in
         // folders with an enormous number of files the oldest are left out, rather than the index (which is
-        // kept in memory) and its builds growing without end.
-        let walked = DocumentText.documents(under: roots).map { ($0, Stamp.of($0)) }
+        // kept in memory) and its builds growing without end. The folders are gone through once, and no
+        // more is kept of them on the way than the index could take (`Gathered`): what a look holds, and
+        // how long it takes, used to grow with every file under the folders.
+        var gathered = Gathered(most: maxDocuments)
+        var walkedCount = 0
+        // Whether every document met is in the index as it is.
+        var asItIs = keeping
+        // When each file was last opened, as Spotlight keeps it: asked once, and only when it is needed
+        // (to tell which documents are the most recent when there are more than can be kept, and to order
+        // what is read).
+        var opened: [String: TimeInterval]?
+        var openedAsked = false
+        var heldTooMuch = false
+        let walkStarted = now()
+        let looked = DocumentText.walk(roots) { document in
+            walkedCount += 1
+            let known = places[document.path]
+            if asItIs, known?.stamp != document.stamp { asItIs = false }
+            if gathered.add(document, held: known != nil) {
+                if !openedAsked {
+                    opened = openedDatesIfKnown(under: roots)
+                    openedAsked = true
+                    // (Until Spotlight has said, what the index holds stays chosen: see below.)
+                    gathered.setOrder(opened: opened, heldFirst: opened == nil && keeping)
+                }
+                gathered.thin()
+            }
+            // (Not while Explorer holds too much memory: see `mostHeld`.)
+            if walkedCount % 4096 == 0, Self.holdsTooMuch {
+                heldTooMuch = true
+                return false
+            }
+            return true
+        }
+        lock.withLock { walkLast = (now() - walkStarted, looked, walkedCount) }
+        if heldTooMuch {
+            lock.lock()
+            state.isBuilding = false
+            state.changedOnly = false
+            let asBefore = state
+            lock.unlock()
+            onProgress?(asBefore)
+            return asBefore
+        }
         // Nothing new, nothing changed, nothing gone, and no more documents than the index takes: the index
         // stays as it is, and the walk alone has told. The look ends here, before Spotlight is asked when
         // each file was last opened (that only orders what is read, and chooses the documents when there are
@@ -1404,7 +1567,7 @@ public final class SemanticIndex: @unchecked Sendable {
         let picturesWait = pictures != nil && !mayReadPictures()
         // The ones owed a reading that can have it now.
         let due = pictures == nil || picturesWait || !keeping ? Set<String>() : owedBefore.subtracting(failedBefore)
-        if keeping, due.isEmpty, walked.count <= maxDocuments, walked.count == oldFiles.count, walked.allSatisfy({ places[$0.0.path]?.stamp == $0.1 }) {
+        if keeping, due.isEmpty, walkedCount <= maxDocuments, walkedCount == oldFiles.count, asItIs {
             lock.lock()
             state.filesFound = 0
             state.filesLeftOut = 0
@@ -1415,14 +1578,14 @@ public final class SemanticIndex: @unchecked Sendable {
             onProgress?(same)
             return same
         }
-        let opened = openedDatesIfKnown(under: roots)
-        var found = DocumentText.newestFirst(walked, opened: opened ?? [:])
-        if opened == nil, keeping, found.count > maxDocuments {
+        if !openedAsked { opened = openedDatesIfKnown(under: roots) }
+        var found = DocumentText.newestFirst(gathered.all.map { ($0.url, $0.stamp) }, opened: opened ?? [:])
+        if opened == nil, keeping, walkedCount > maxDocuments {
             // More documents than the index takes, and Spotlight has not said when any was opened: the ones
             // the index holds stay chosen, rather than others being read in their place by change date.
             found = found.filter { places[$0.url.path] != nil } + found.filter { places[$0.url.path] == nil }
         }
-        let leftOut = max(0, found.count - maxDocuments)
+        let leftOut = max(0, walkedCount - maxDocuments)
         let chosen = Self.chosen(from: found, most: maxDocuments)
         // With more documents than the index takes, the look could not end above. It ends here when every
         // document chosen is held as it is: before the whole index is copied to find nothing to read.
@@ -1733,6 +1896,69 @@ public final class SemanticIndex: @unchecked Sendable {
             if file.owed { laid.owed.append(index) }
         }
         return laid
+    }
+
+    /// What a look keeps of the documents it meets on its way through the folders: of each of the two sorts
+    /// (what people write and look at; source code and files of rows, which give way to it, `givesWay`) the
+    /// most recent, and never more than twice as many as the index takes. With no more documents than that
+    /// under the folders it keeps them all; with millions it still keeps a few tens of thousands.
+    struct Gathered {
+        private struct Kept {
+            let document: DocumentText.Found
+            /// When it was last opened or changed, whichever is later.
+            var recent: Double
+            /// Whether the index holds it.
+            let held: Bool
+        }
+
+        let most: Int
+        private var writing: [Kept] = []
+        private var others: [Kept] = []
+        private var opened: [String: TimeInterval]?
+        private var heldFirst = false
+
+        init(most: Int) { self.most = max(1, most) }
+
+        /// Takes a document. True when one sort has grown to twice what is kept of it: time to `thin`.
+        mutating func add(_ document: DocumentText.Found, held: Bool) -> Bool {
+            let kept = Kept(document: document, recent: max(opened?[document.path] ?? 0, document.stamp.modified), held: held)
+            if DocumentText.givesWay(document.kind, path: document.path) {
+                others.append(kept)
+                return others.count >= 2 * most
+            }
+            writing.append(kept)
+            return writing.count >= 2 * most
+        }
+
+        /// What the documents are ordered by from now on: when each was last opened, where Spotlight has
+        /// said; and, where it has not and an index is kept, what the index holds before what it does not.
+        mutating func setOrder(opened: [String: TimeInterval]?, heldFirst: Bool) {
+            self.opened = opened
+            self.heldFirst = heldFirst
+            guard let opened else { return }
+            for place in writing.indices { writing[place].recent = max(opened[writing[place].document.path] ?? 0, writing[place].document.stamp.modified) }
+            for place in others.indices { others[place].recent = max(opened[others[place].document.path] ?? 0, others[place].document.stamp.modified) }
+        }
+
+        /// Lets go of all but the most recent of a sort that has grown to twice what is kept.
+        mutating func thin() {
+            let heldFirst = heldFirst
+            func first(_ one: Kept, _ other: Kept) -> Bool {
+                if heldFirst, one.held != other.held { return one.held }
+                return one.recent != other.recent ? one.recent > other.recent : one.document.path < other.document.path
+            }
+            if writing.count >= 2 * most {
+                writing.sort(by: first)
+                writing.removeLast(writing.count - most)
+            }
+            if others.count >= 2 * most {
+                others.sort(by: first)
+                others.removeLast(others.count - most)
+            }
+        }
+
+        /// The documents kept, in no order.
+        var all: [DocumentText.Found] { writing.map(\.document) + others.map(\.document) }
     }
 
     /// The documents the index takes when the folders hold more than it takes: what people write and look at
@@ -2931,7 +3157,12 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             lastBuildEnded = ProcessInfo.processInfo.systemUptime
             lastBuildWasFresh = fresh
             lock.unlock()
-            // What a build did goes to the log, in numbers alone, when it read anything (or would not read).
+            // What a build did goes to the log, in numbers alone, when it read anything (or would not read),
+            // and when going through the folders took long.
+            let walk = index.lastWalk
+            if walk.seconds >= 5 {
+                Log.search.info("semantic: went through \(walk.looked, privacy: .public) files and folders in \(Int(walk.seconds), privacy: .public) s, \(walk.documents, privacy: .public) documents")
+            }
             let megabytes = Int((SemanticIndex.held ?? 0) >> 20)
             if SemanticIndex.holdsTooMuch {
                 Log.search.error("semantic: not reading, \(megabytes, privacy: .public) MB held")
@@ -2985,7 +3216,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         }
         let made = TreeWatcher(folders: folders) { [weak self] paths in
             guard let self, paths.contains(where: { TreeWatcher.matters($0, under: folders) }) else { return }
-            self.scheduleUpdate(after: self.quietTime)
+            self.scheduleLook(after: self.quietTime)
         }
         watcher = made
         let timer = DispatchSource.makeTimerSource(queue: timing)
@@ -2996,7 +3227,9 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             guard let self else { return }
             self.keepWatching()
             // At once, not after a quiet time: this is no change being written. (One update at a time; one
-            // asked for while another runs follows it.)
+            // asked for while another runs follows it.) Not while the folders rest after a look that took
+            // long (`restBeforeLook`): the next time round, then.
+            guard self.restBeforeLook() <= 0 else { return }
             Task.detached(priority: .utility) { await self.update() }
         }
         check = timer
@@ -3004,7 +3237,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         // model are read by it (the look finds them owed).
         let look: @Sendable (Notification) -> Void = { [weak self] _ in
             guard let self else { return }
-            self.scheduleUpdate(after: self.lookAfterPowerChange)
+            self.scheduleLook(after: self.lookAfterPowerChange)
         }
         powerWatch = [Notification.Name.NSProcessInfoPowerStateDidChange, ProcessInfo.thermalStateDidChangeNotification].map {
             NotificationCenter.default.addObserver(forName: $0, object: nil, queue: nil, using: look)
@@ -3058,6 +3291,27 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         running?.stop()
     }
 
+    /// How long a look by itself should still wait. Going through the folders is work too, and where they
+    /// hold millions of files it takes minutes: a look is not taken sooner after the last one than
+    /// `restPerWalk` times as long as going through them took then, however often something in them
+    /// changes. Where it took under a second (`restFromWalksOf`) there is no rest at all. A build someone
+    /// asked for is never held back.
+    var restPerWalk: Double = 20
+    var restFromWalksOf: TimeInterval = 1
+    private func restBeforeLook() -> TimeInterval {
+        let (ended, known) = lock.withLock { (lastBuildEnded, index) }
+        guard let known, ended > 0 else { return 0 }
+        let took = known.lastWalk.seconds
+        guard took >= restFromWalksOf else { return 0 }
+        return ended + restPerWalk * took - ProcessInfo.processInfo.systemUptime
+    }
+
+    /// A look by itself because something changed in the folders or about the Mac: `seconds` from now, and
+    /// not before the rest after the last look is over (`restBeforeLook`).
+    func scheduleLook(after seconds: TimeInterval) {
+        scheduleUpdate(after: max(seconds, restBeforeLook()))
+    }
+
     /// An update by itself `seconds` from now, unless another change comes first (then from that one).
     func scheduleUpdate(after seconds: TimeInterval) {
         let work = DispatchWorkItem { [weak self] in
@@ -3098,6 +3352,15 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
                 return again
             }
             if !again { return }
+            // One asked for while this ran follows it: at once where going through the folders takes no
+            // time, after the rest where it takes long (in folders that large something always changes
+            // while a look runs, and the looks would follow each other without end).
+            let rest = restBeforeLook()
+            if rest > 0 {
+                lock.withLock { updating = false }
+                scheduleUpdate(after: rest)
+                return
+            }
         }
     }
 
@@ -3114,8 +3377,15 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             let opened = index?.openedDates(under: folders) ?? DocumentText.lastOpenedDates(under: folders)
             // Only the films and recordings opened or changed most recently are transcribed, newest first: a
             // library of thousands would keep the Mac busy for days. The others are found by their names.
-            let media = DocumentText.documents(under: folders).filter { DocumentText.kind(of: $0) == .media && !DocumentText.isElsewhere($0) }
-            let recent = DocumentText.newestFirst(media.map { ($0, SemanticIndex.Stamp.of($0)) }, opened: opened)
+            // (No more is kept on the way through the folders than twice what is transcribed.)
+            var media: [(url: URL, stamp: SemanticIndex.Stamp)] = []
+            DocumentText.walk(folders) { document in
+                guard document.kind == .media, !document.isElsewhere else { return true }
+                media.append((document.url, document.stamp))
+                if media.count >= 2 * max(limit, 1_000) { media = Array(DocumentText.newestFirst(media, opened: opened).prefix(max(limit, 1_000))) }
+                return true
+            }
+            let recent = DocumentText.newestFirst(media, opened: opened)
             return recent.prefix(limit).map(\.url).filter { transcripts.text(for: $0) == nil }
         }.value
         guard !waitingFiles.isEmpty else { return 0 }

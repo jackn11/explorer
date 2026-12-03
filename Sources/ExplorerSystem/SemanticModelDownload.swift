@@ -233,9 +233,13 @@ public struct SemanticModelDownload: SemanticModelFetching {
         let handle = try FileHandle(forReadingFrom: file)
         defer { try? handle.close() }
         var hash = SHA256()
-        while let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty {
+        // (Each megabyte in a pool of its own: read in a row, they all stood in memory until the fetch was
+        // done, the whole zip beside the program, 660 MB of it for the picture model.)
+        while try autoreleasepool(invoking: { () throws -> Bool in
+            guard let chunk = try handle.read(upToCount: 1 << 20), !chunk.isEmpty else { return false }
             hash.update(data: chunk)
-        }
+            return true
+        }) {}
         return hash.finalize().map { String(format: "%02x", $0) }.joined()
     }
 
