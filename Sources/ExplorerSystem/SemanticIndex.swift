@@ -3228,16 +3228,17 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             lastBuildWasFresh = fresh
             lock.unlock()
             // What a build did goes to the log, in numbers alone, when it read anything (or would not read),
-            // and when going through the folders took long.
+            // and when going through the folders took long. (As notices: the system keeps those on the disk,
+            // so that they are still there after a restart, which is when they are wanted.)
             let walk = index.lastWalk
             if walk.seconds >= 5 {
-                Log.search.info("semantic: went through \(walk.looked, privacy: .public) files and folders in \(Int(walk.seconds), privacy: .public) s, \(walk.documents, privacy: .public) documents")
+                Log.search.notice("semantic: went through \(walk.looked, privacy: .public) files and folders in \(Int(walk.seconds), privacy: .public) s, \(walk.documents, privacy: .public) documents")
             }
             let megabytes = Int((SemanticIndex.held ?? 0) >> 20)
             if SemanticIndex.holdsTooMuch {
                 Log.search.error("semantic: not reading, \(megabytes, privacy: .public) MB held")
             } else if done.filesRead > 0 {
-                Log.search.info("semantic: read \(done.filesRead, privacy: .public) of \(done.filesFound, privacy: .public), now \(done.files, privacy: .public) files, \(done.passages, privacy: .public) passages, \(done.pictures, privacy: .public) pictures, \(megabytes, privacy: .public) MB held")
+                Log.search.notice("semantic: read \(done.filesRead, privacy: .public) of \(done.filesFound, privacy: .public), now \(done.files, privacy: .public) files, \(done.passages, privacy: .public) passages, \(done.pictures, privacy: .public) pictures, \(megabytes, privacy: .public) MB held")
             }
             // (The folders may hold pictures now that nothing was fetched for before.)
             settlePictures(for: index)
