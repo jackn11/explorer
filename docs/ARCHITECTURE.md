@@ -57,6 +57,13 @@ named by what was typed first. Films and recordings are transcribed by Apple's o
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
 
+The open model is kept as one function to each length a passage is padded to, with every shape fixed and
+its attention written out (`scripts/semantic/convert.py`): in that make it runs on the neural engine, where
+a passage costs the processor next to nothing. A question is read on the processor, so that a search never
+waits for the neural engine. A Mac that holds the model's earlier make (one function for all lengths, read
+on the processor) reads with it until the newer one has been fetched behind everything else
+(`SemanticModelFetching.betters`), and then takes its index up with that: the two give the same vectors.
+
 Reading is work nobody waits at the screen for, and is done that way (`SemanticIndex.Pace`): on a queue of
 utility priority; with every worker only while a build someone asked for is on its way (the page asks for one
 each time it is shown), with one when the index brings itself up to date; with one that rests as long as it

@@ -174,6 +174,13 @@ public final class AppleTextEmbedding: TextEmbedding, @unchecked Sendable {
 /// (`scripts/semantic/convert.py`) and kept in a folder with its vocabulary and a small description. The
 /// vector is the model's own for the passage (its first position), at length 1. Words are cut into the
 /// model's pieces by Explorer's own `WordPieceTokenizer`.
+///
+/// The model comes in two makes, which give the same vectors. Kept as one function to each of its lengths
+/// (`Info.functions`, in `engine.mlmodelc`), with every shape fixed and its attention written out, it runs
+/// on the neural engine: passages are read there, at next to no cost to the processor and several times as
+/// fast. Kept as one function that takes a list of lengths (`model.mlmodelc`, the make Explorer published
+/// first), Core ML runs none of it on the neural engine, and it is read on the processor, on a few copies
+/// at once.
 public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
     /// What `info.json` in the model's folder says.
     struct Info: Codable {
@@ -188,48 +195,96 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
         var sizes: [Int]?
         /// The score from which a match is close to what was asked, measured for this model.
         var closeScore: Float?
+        /// For the make with one function to each length: what the functions' names begin with ("embed_"
+        /// for `embed_32` … `embed_512`). Nil for the make that is one function for all lengths.
+        var functions: String?
     }
+
+    /// The compiled model of each make. (They are named apart so that an Explorer from before the second
+    /// make reads a folder that holds it as no model, and fetches the one it knows, in place of loading one
+    /// function of it and getting no answer for any other length.)
+    static let compiledForProcessor = "model.mlmodelc"
+    static let compiledForEngine = "engine.mlmodelc"
 
     public let name: String
     public let dimension: Int
     public let needsCentring = false
     public let closeScore: Float?
     public let passageBudget: Int
+    /// True for the make that is read on the neural engine (one function to a length).
+    public let runsOnEngine: Bool
     private let info: Info
     private let tokenizer: WordPieceTokenizer
-    /// A Core ML model is used from one thread at a time, so there are a few copies: the ones not in use
-    /// wait in `free`, and `gate` lets in as many threads as there are copies.
+    private let compiled: URL
+    /// A Core ML model is used from one thread at a time. On the processor there are a few copies: the ones
+    /// not in use wait in `free`, and `gate` lets in as many threads as there are copies.
     private var free: [MLModel]
     private let gate: DispatchSemaphore
     private let lock = NSLock()
     /// Three copies read about 35 full passages a second on a Mac, one reads 22, six read 39 (measured
     /// 2026-11-26).
     static let copies = 3
+    /// The functions loaded so far, by length: on the neural engine (for passages), and on the processor
+    /// (for a question, and for a length the neural engine would not take). Each is loaded when it is first
+    /// needed. Guarded by `lock`; one load runs at a time on each (`loadingEngine`, `loadingProcessor`:
+    /// apart, so that a question never waits for the neural engine), and one reading at a time on each
+    /// (`asking`, `askingProcessor`).
+    private var onEngine: [Int: MLModel] = [:]
+    private var onProcessor: [Int: MLModel] = [:]
+    private var refused: Set<Int> = []
+    private let loadingEngine = NSLock()
+    private let loadingProcessor = NSLock()
+    private let asking = NSLock()
+    private let askingProcessor = NSLock()
 
     /// Nil when the folder does not hold a model that can be loaded: `info.json`, `vocab.txt` and the
-    /// compiled model `model.mlmodelc`.
+    /// compiled model.
     public init?(folder: URL) {
         guard let data = try? Data(contentsOf: folder.appendingPathComponent("info.json")),
               let info = try? JSONDecoder().decode(Info.self, from: data),
               let tokenizer = WordPieceTokenizer(vocabularyFile: folder.appendingPathComponent("vocab.txt"), lowercases: info.lowercases) else { return nil }
-        let configuration = MLModelConfiguration()
-        configuration.computeUnits = Self.computeUnits
-        let compiled = folder.appendingPathComponent("model.mlmodelc", isDirectory: true)
-        let models = (0..<Self.copies).compactMap { _ in try? MLModel(contentsOf: compiled, configuration: configuration) }
-        guard !models.isEmpty else { return nil }
         self.info = info
         self.tokenizer = tokenizer
-        free = models
-        gate = DispatchSemaphore(value: models.count)
         name = info.name
         dimension = info.dimension
         closeScore = info.closeScore
         // The opening and the closing piece are the model's own.
         passageBudget = info.maxTokens - 2
+        if let functions = info.functions {
+            // One function to a length. The shortest is loaded on the processor, which takes a moment: it
+            // shows that the model loads, and it is what a question is read with.
+            let compiled = folder.appendingPathComponent(Self.compiledForEngine, isDirectory: true)
+            guard let shortest = (info.sizes ?? []).min(),
+                  let first = Self.function(functions + String(shortest), of: compiled, units: .cpuOnly) else { return nil }
+            self.compiled = compiled
+            runsOnEngine = true
+            free = []
+            gate = DispatchSemaphore(value: 1)
+            onProcessor[shortest] = first
+        } else {
+            let compiled = folder.appendingPathComponent(Self.compiledForProcessor, isDirectory: true)
+            let configuration = MLModelConfiguration()
+            configuration.computeUnits = Self.computeUnits
+            let models = (0..<Self.copies).compactMap { _ in try? MLModel(contentsOf: compiled, configuration: configuration) }
+            guard !models.isEmpty else { return nil }
+            self.compiled = compiled
+            runsOnEngine = false
+            free = models
+            gate = DispatchSemaphore(value: models.count)
+        }
     }
 
-    /// What the model runs on: the processor, which is the fastest for this model by far. A benchmark can ask
-    /// for another with EXPLORER_SEMANTIC_UNITS (all, gpu, ane).
+    /// Whether a folder's description says it holds the make with one function to a length. (Nothing is
+    /// loaded for this: it is how a fetch tells the make it brings from the other, which may be in use.)
+    static func saysEngineMake(_ folder: URL) -> Bool {
+        guard let data = try? Data(contentsOf: folder.appendingPathComponent("info.json")),
+              let info = try? JSONDecoder().decode(Info.self, from: data) else { return false }
+        return info.functions != nil
+    }
+
+    /// What the make that is one function for all lengths runs on: the processor, which is the fastest for
+    /// it by far (Core ML puts none of it on the neural engine). A benchmark can ask for another with
+    /// EXPLORER_SEMANTIC_UNITS (all, gpu, ane).
     static var computeUnits: MLComputeUnits {
         switch ProcessInfo.processInfo.environment["EXPLORER_SEMANTIC_UNITS"] {
         case "all": return .all
@@ -239,8 +294,110 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
         }
     }
 
-    /// Runs the model on one of its copies, waiting for one when all are in use.
-    private func predict(_ input: MLFeatureProvider) -> MLFeatureProvider? {
+    /// What the make with one function to a length reads passages on: the neural engine. A benchmark can
+    /// ask for the processor with EXPLORER_SEMANTIC_UNITS=cpu.
+    static var engineUnits: MLComputeUnits {
+        switch ProcessInfo.processInfo.environment["EXPLORER_SEMANTIC_UNITS"] {
+        case "cpu": return .cpuOnly
+        case "all": return .all
+        case "gpu": return .cpuAndGPU
+        default: return .cpuAndNeuralEngine
+        }
+    }
+
+    /// A load that took longer than this was the system making the function ready for the neural engine.
+    static let longLoad: TimeInterval = 5
+
+    /// Loads one function of the model. The first time ever, the system makes it ready for the neural
+    /// engine, which takes a while, and what that first load gives can run slower than what every later
+    /// load gives (measured for the picture model, `CoreMLPictureEmbedding.part`): a load that took long is
+    /// done once more.
+    private static func function(_ name: String, of compiled: URL, units: MLComputeUnits) -> MLModel? {
+        let configuration = MLModelConfiguration()
+        configuration.computeUnits = units
+        configuration.functionName = name
+        let started = ProcessInfo.processInfo.systemUptime
+        guard let first = try? MLModel(contentsOf: compiled, configuration: configuration) else { return nil }
+        guard units != .cpuOnly, ProcessInfo.processInfo.systemUptime - started > longLoad else { return first }
+        return (try? MLModel(contentsOf: compiled, configuration: configuration)) ?? first
+    }
+
+    /// The function for a length, loaded when it is not: on the neural engine for a passage; on the
+    /// processor for a question (which is short and asked seldom, takes the processor a few thousandths of
+    /// a second, and must not wait while the system makes a function ready for the neural engine) and for
+    /// a length the neural engine would not load.
+    private func function(length: Int, forQuestion: Bool) -> (model: MLModel, onEngine: Bool)? {
+        guard let functions = info.functions else { return nil }
+        let name = functions + String(length)
+        if !forQuestion, Self.engineUnits != .cpuOnly, let model = engineFunction(name, length: length) { return (model, true) }
+        return processorFunction(name, length: length).map { ($0, false) }
+    }
+
+    private func engineFunction(_ name: String, length: Int) -> MLModel? {
+        func known() -> (model: MLModel?, refused: Bool) { lock.withLock { (onEngine[length], refused.contains(length)) } }
+        var found = known()
+        if found.model != nil || found.refused { return found.model }
+        loadingEngine.lock()
+        defer { loadingEngine.unlock() }
+        // (Another thread may have loaded it while this one waited.)
+        found = known()
+        if found.model != nil || found.refused { return found.model }
+        var made = Self.function(name, of: compiled, units: Self.engineUnits)
+        // What the neural engine gives is compared once with what the processor gives for the same passage
+        // (the model was measured on some Macs, not on every chip there is): where the two differ, this
+        // length is read on the processor.
+        if let engine = made, !agrees(engine, name: name, length: length) { made = nil }
+        if made == nil { Log.search.error("semantic: length \(length, privacy: .public) is read on the processor") }
+        lock.withLock {
+            if let made { onEngine[length] = made } else { refused.insert(length) }
+        }
+        return made
+    }
+
+    /// From this closeness on, two answers for the same pieces are the same answer (the two makes, and the
+    /// neural engine beside the processor, were measured at 0.9999 and more).
+    static let sameAnswer: Float = 0.995
+
+    /// Whether a function loaded for the neural engine answers as the processor does: a short passage,
+    /// padded to the function's length, against the same passage read on the processor by the shortest
+    /// function (which is loaded already; padding does not change a passage's vector). Loading every
+    /// length on the processor as well, to compare like with like, took two seconds and more a length.
+    private func agrees(_ engine: MLModel, name: String, length: Int) -> Bool {
+        guard let functions = info.functions, let shortest = (info.sizes ?? []).min() else { return false }
+        let pieces = tokenizer.encode("the letter came on a grey morning in march and nobody opened it for days", most: shortest)
+        guard let processor = processorFunction(functions + String(shortest), length: shortest),
+              let padded = input(pieces, length: length), let short = input(pieces, length: shortest),
+              let one = Self.vector(try? engine.prediction(from: padded), dimension: dimension),
+              let other = Self.vector(askingProcessor.withLock({ try? processor.prediction(from: short) }), dimension: dimension) else { return false }
+        var dot: Float = 0, first: Float = 0, second: Float = 0
+        for index in 0..<dimension {
+            dot += one[index] * other[index]
+            first += one[index] * one[index]
+            second += other[index] * other[index]
+        }
+        return first > 0 && second > 0 && dot / (first.squareRoot() * second.squareRoot()) >= Self.sameAnswer
+    }
+
+    private func processorFunction(_ name: String, length: Int) -> MLModel? {
+        if let model = lock.withLock({ onProcessor[length] }) { return model }
+        loadingProcessor.lock()
+        defer { loadingProcessor.unlock() }
+        if let model = lock.withLock({ onProcessor[length] }) { return model }
+        guard let made = Self.function(name, of: compiled, units: .cpuOnly) else { return nil }
+        lock.withLock { onProcessor[length] = made }
+        return made
+    }
+
+    /// Runs the model: on the function for the length (the make with one to a length), or on one of the
+    /// copies, waiting for one when all are in use.
+    private func predict(_ input: MLFeatureProvider, length: Int, forQuestion: Bool) -> MLFeatureProvider? {
+        if runsOnEngine {
+            guard let (model, engine) = function(length: length, forQuestion: forQuestion) else { return nil }
+            let one = engine ? asking : askingProcessor
+            one.lock()
+            defer { one.unlock() }
+            return try? model.prediction(from: input)
+        }
         gate.wait()
         lock.lock()
         let model = free.removeLast()
@@ -259,7 +416,14 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
         let pieces = tokenizer.encode(isQuery ? info.queryPrefix + text : text, most: info.maxTokens)
         // Padded up to the next length the model takes; the mask says where the passage ends.
         let length = (info.sizes ?? [info.maxTokens]).sorted().first { $0 >= pieces.count } ?? pieces.count
-        guard pieces.count > 2, let ids = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32),
+        guard pieces.count > 2, let input = input(pieces, length: length) else { return nil }
+        return Self.vector(predict(input, length: length, forQuestion: isQuery), dimension: dimension)
+    }
+
+    /// What the model is given: the pieces' numbers padded to a length, and the mask that says which are
+    /// pieces.
+    private func input(_ pieces: [Int32], length: Int) -> MLFeatureProvider? {
+        guard let ids = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32),
               let mask = try? MLMultiArray(shape: [1, NSNumber(value: length)], dataType: .int32) else { return nil }
         ids.withUnsafeMutableBytes { bytes, _ in
             let numbers = bytes.bindMemory(to: Int32.self)
@@ -269,8 +433,12 @@ public final class CoreMLTextEmbedding: TextEmbedding, @unchecked Sendable {
             let numbers = bytes.bindMemory(to: Int32.self)
             for index in 0..<length { numbers[index] = index < pieces.count ? 1 : 0 }
         }
-        guard let input = try? MLDictionaryFeatureProvider(dictionary: ["input_ids": ids, "attention_mask": mask]) else { return nil }
-        guard let made = predict(input)?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
+        return try? MLDictionaryFeatureProvider(dictionary: ["input_ids": ids, "attention_mask": mask])
+    }
+
+    /// The vector in what the model answered.
+    private static func vector(_ answer: MLFeatureProvider?, dimension: Int) -> [Float]? {
+        guard let made = answer?.featureValue(for: "embedding")?.multiArrayValue, made.count >= dimension else { return nil }
         var vector = [Float](repeating: 0, count: dimension)
         for index in 0..<dimension { vector[index] = made[index].floatValue }
         return vector
@@ -867,6 +1035,8 @@ public final class SemanticIndex: @unchecked Sendable {
     /// has something to read or more documents than it takes (tests count the asking).
     var lastOpened: @Sendable ([URL]) -> [String: TimeInterval]? = { DocumentText.lastOpenedDatesIfAnswered(under: $0) }
     private let embedding: any TextEmbedding
+    /// The model the passages are read with.
+    var textModel: any TextEmbedding { embedding }
     /// Where the index is kept between launches; nil keeps it in memory only.
     private let folder: URL?
     private let lock = NSLock()
@@ -2165,6 +2335,13 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     private var downloadProgress: Double?
     private var downloadTried = false
     private var downloadFailed = false
+    /// The fetch of a better make of the model that is in use (`fetchBetterMake`): whether one runs, whether
+    /// one has brought it, and when the last ended without it (the system's uptime). Guarded by `lock`.
+    private var betterMakeFetching = false
+    private var betterMakeCame = false
+    private var betterMakeEnded: TimeInterval?
+    /// How long after a fetch of the better make that failed the next is tried.
+    var betterMakeRetry: TimeInterval = 6 * 3600
     /// What is said in films and recordings, and who writes it out; nil for neither.
     private let transcripts: TranscriptStore?
     private let transcriber: (any MediaTranscribing)?
@@ -2306,7 +2483,10 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
         guard !tried, !fetching else { return nil }
         // The model trained for search when its files are here; fetched (once a launch) when they are not;
         // Apple's general one when it could not be.
-        if let models, let model = modelIn(models) { return adopt(model) }
+        if let models, let model = modelIn(models) {
+            fetchBetterMake(than: model)
+            return adopt(model)
+        }
         if let models, let download, !fetchedOnce {
             fetch(download, into: models)
             return nil
@@ -2316,6 +2496,61 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             return nil
         }
         return adopt(general)
+    }
+
+    /// The search model on this Mac is one Explorer fetched in an earlier make (the one that is read on the
+    /// processor), and what it fetches now is the same model in a make it reads better (on the neural
+    /// engine): that one is fetched behind everything else, off connections that cost, and takes the
+    /// other's place in the models folder once it is whole and checked. The index is then taken up with it
+    /// as it is, between builds: the two makes give the same vectors, so nothing is read again. A fetch
+    /// the connection failed is tried again after `betterMakeRetry`, and when Explorer next starts. When
+    /// what came was not a model this Mac loads (or not the published file), it is not fetched again: a
+    /// hidden file in the models folder, named after that zip, says so from then on (`betterMakeRefusal`).
+    private func fetchBetterMake(than model: any TextEmbedding) {
+        guard let models, let download, download.betters(model) else { return }
+        let refusal = betterMakeRefusal(in: models)
+        if let refusal, FileManager.default.fileExists(atPath: refusal.path) { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        let due = lock.withLock { () -> Bool in
+            if betterMakeFetching || betterMakeCame { return false }
+            if let ended = betterMakeEnded, now - ended < betterMakeRetry { return false }
+            betterMakeFetching = true
+            return true
+        }
+        guard due else { return }
+        let fetch = download.sparing
+        Task.detached(priority: .utility) { [self] in
+            var came = false, refused = false
+            do {
+                try await fetch.install(into: models) { _ in }
+                came = true
+            } catch {
+                if let failure = error as? SemanticModelDownload.Failure, failure == .checksum || failure == .unpack { refused = true }
+            }
+            if refused, let refusal { try? Data().write(to: refusal) }
+            lock.withLock {
+                betterMakeFetching = false
+                // (Neither is tried again while Explorer runs: the one that came, and the one refused.)
+                betterMakeCame = came || refused
+                betterMakeEnded = came || refused ? nil : ProcessInfo.processInfo.systemUptime
+            }
+            guard came else { return }
+            queue.async { [self] in
+                lock.withLock {
+                    index = nil
+                    triedModel = false
+                }
+                scheduleUpdate(after: 1)
+            }
+        }
+    }
+
+    /// Where it is noted that the better make, as this Explorer fetches it, was not a model this Mac loads:
+    /// a hidden file in the models folder named after the zip (so a later Explorer's other zip is tried).
+    /// Nil for a fetch that is not Explorer's own.
+    private func betterMakeRefusal(in models: URL) -> URL? {
+        guard let download = download as? SemanticModelDownload else { return nil }
+        return models.appendingPathComponent(".refused-" + download.name + "-" + download.sha256.lowercased().prefix(12))
     }
 
     private func adopt(_ embedding: any TextEmbedding) -> SemanticIndex {
@@ -2850,6 +3085,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
             return false
         }
         if joined { return }
+        if let model = lock.withLock({ index })?.textModel { fetchBetterMake(than: model) }
         while true {
             _ = await read(fresh: false) { _ in }
             if await transcribeWaiting() > 0 {

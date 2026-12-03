@@ -12,16 +12,24 @@ public protocol SemanticModelFetching: Sendable {
     /// Takes away what a fetch that did not end kept in `models` to go on from: for when the model is no
     /// longer wanted.
     func forget(in models: URL)
+    /// True when what this fetches should take the place of a model that is on the Mac: the same model in
+    /// a make Explorer reads better (`install` then puts it where the other is).
+    func betters(_ model: any TextEmbedding) -> Bool
 }
 
 public extension SemanticModelFetching {
     var sparing: any SemanticModelFetching { self }
     func forget(in models: URL) {}
+    func betters(_ model: any TextEmbedding) -> Bool { false }
 }
 
 /// The search model, fetched once: Snowflake's arctic-embed-m v1.5 (Apache License 2.0), converted for
 /// Core ML, published as one zip beside Explorer's releases (about 200 MB). The zip is checked against the
 /// SHA-256 written here before anything in it is used, so only that exact file is ever unpacked.
+///
+/// The model was first published in a make that is read on the processor, and is now in one that is read
+/// on the neural engine (`CoreMLTextEmbedding`). A Mac that holds the first gets the second once
+/// (`betters`), in the same folder.
 ///
 /// A fetch that the connection cuts off goes on where it stopped: what has come of the zip is kept in a
 /// hidden file beside the models (`partFile`), and the next fetch asks the server for the rest alone. The
@@ -33,8 +41,11 @@ public struct SemanticModelDownload: SemanticModelFetching {
     public let url: URL
     /// The zip's SHA-256, in hex.
     public let sha256: String
-    /// Whether an unpacked folder holds a model that loads (by default: Core ML can load it).
+    /// Whether an unpacked folder holds a model that loads (by default: Core ML can load it). A folder
+    /// in the models folder that holds none makes way for the one fetched.
     let isModel: @Sendable (URL) -> Bool
+    /// Whether a model on the Mac should make way for what this fetches (by default: none).
+    var bettersModel: @Sendable (any TextEmbedding) -> Bool = { _ in false }
     /// False to stay off connections that cost and off Low Data Mode (`sparing`).
     var onAnyConnection = true
     /// How often one fetch takes the zip up again by itself after the connection cut it off, as long as
@@ -62,11 +73,25 @@ public struct SemanticModelDownload: SemanticModelFetching {
         self.isModel = isModel
     }
 
-    /// The one Explorer uses.
-    public static let standard = SemanticModelDownload(
-        name: "snowflake-arctic-embed-m-v1.5",
-        url: URL(string: "https://github.com/jackn11/explorer/releases/download/search-model-1/snowflake-arctic-embed-m-v1.5.zip")!,
-        sha256: "17acc8e389ce1d4797379ea28a2378d5076b7e00eefc111e1573c6705befad11")
+    public func betters(_ model: any TextEmbedding) -> Bool { bettersModel(model) }
+
+    /// The one Explorer uses: the make that is read on the neural engine. In the models folder it takes
+    /// the place of the make of the same model that is read on the processor.
+    public static let standard = searchModel(
+        url: URL(string: "https://github.com/jackn11/explorer/releases/download/search-model-2/snowflake-arctic-embed-m-v1.5.zip")!,
+        sha256: "4146703bc8e229ebc98fd01a7e64752dd6eb369c7059280ac8bd239958879da3")
+
+    /// The search model's fetch, from an address (the tests fetch the same zip from a folder).
+    static func searchModel(url: URL, sha256: String) -> SemanticModelDownload {
+        let name = "snowflake-arctic-embed-m-v1.5"
+        var download = SemanticModelDownload(name: name, url: url, sha256: sha256,
+                                             isModel: { CoreMLTextEmbedding.saysEngineMake($0) && CoreMLTextEmbedding(folder: $0) != nil })
+        download.bettersModel = { model in
+            guard let known = model as? CoreMLTextEmbedding else { return false }
+            return known.name == name && !known.runsOnEngine
+        }
+        return download
+    }
 
     /// The picture model, fetched once where pictures are read by what they show: the text and picture
     /// parts of Google's EmbeddingGemma 2 (Apache License 2.0), converted for Core ML and laid out as

@@ -84,9 +84,9 @@ Explorer asks for what a feature needs, when it first needs it:
 
 Semantic Search is in the sidebar. It reads your Documents, Desktop and Downloads folders, or the folders
 you choose with the **Folders…** button on its page, the files you opened or changed most recently first.
-It reads in the background at low priority, faster while its page is open and gently in Low Power Mode. It
-takes up to 20,000 files; where the folders hold more, documents, pictures and videos are chosen before
-source code and data files.
+It reads in the background, on the Neural Engine, so it takes little of the processor, and more gently
+still in Low Power Mode. It takes up to 20,000 files; where the folders hold more, documents, pictures and
+videos are chosen before source code and data files.
 
 The first time it is used, Explorer downloads its search model once (about 200 MB): Snowflake's
 [arctic-embed-m v1.5](https://huggingface.co/Snowflake/snowflake-arctic-embed-m-v1.5) (Apache License 2.0),
@@ -152,8 +152,9 @@ Explorer sends nothing about your files anywhere unless you set up Filing. Where
 
 - **Network page:** it looks for computers on your local network, and connects to servers you ask it to.
 - **Updates:** it looks for a newer version once a day, in this repository's releases on GitHub.
-- **Semantic Search:** it downloads its search model once, from the same releases, and its picture model
-  when the disk has room for it or you turn that on in Settings. If macOS does not have its speech model
+- **Semantic Search:** it downloads its search model once, from the same releases (once more if you have
+  the one Explorer 0.1.24 or earlier fetched, which ran on the processor), and its picture model when the
+  disk has room for it or you turn that on in Settings. If macOS does not have its speech model
   for your language yet, it asks macOS to fetch it.
 - **Filing**, only after you buy credit or give it a key: it sends the names of your folders and of the
   newest files in them and, for each loose file or folder in Downloads and on the Desktop, its name, its
