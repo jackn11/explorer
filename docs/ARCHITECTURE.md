@@ -56,6 +56,9 @@ turns the words typed into a vector the same way and lists the files whose passa
 named by what was typed first. Films and recordings are transcribed by Apple's on-device speech model
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
+Every reader has a limit to what it takes of one file. Rich text and Word files go to AppKit's readers, each
+named by what the file's first bytes are and none over 64 MB (`DocumentText.richText`); a web page under any
+name, a page Safari saved among them, is read as text, with nothing in it run, drawn or fetched.
 
 The open model is kept as one function to each length a passage is padded to, with every shape fixed and
 its attention written out (`scripts/semantic/convert.py`): in that make it runs on the neural engine, where

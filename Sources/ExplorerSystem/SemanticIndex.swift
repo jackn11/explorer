@@ -721,10 +721,7 @@ public enum DocumentText {
             guard let data = try? Data(contentsOf: url, options: .mappedIfSafe) else { return nil }
             return String(decoding: data.prefix(mostCharacters), as: UTF8.self)
         case .rich:
-            // AppKit reads Word and rich text; a Word file it makes nothing of is read as the archive it is.
-            let read = (try? NSAttributedString(url: url, options: [:], documentAttributes: nil))?.string
-            if let read, read.contains(where: { !$0.isWhitespace }) { return read }
-            return OfficeText.text(of: url) ?? read
+            return richText(of: url)
         case .pdf:
             return text(ofPDF: url)
         case .webPage:
@@ -749,6 +746,79 @@ public enum DocumentText {
             // What is said in it comes from its transcript, which the index asks for (`TranscriptStore`).
             return nil
         }
+    }
+
+    /// A rich-text or Word file larger than this is not handed to AppKit's readers, which take a whole
+    /// file into memory with every picture in it; it is found by its name. (64 MB: text alone never comes
+    /// near it.)
+    static let mostForAppKit: Int64 = 64 << 20
+
+    /// What a rich-text or Word file says, or a page Safari saved. AppKit reads each kind with the reader
+    /// named for it, never with the one it would choose by looking into the file: left to choose, it
+    /// reads a file that turns out to be a web page (a saved page, a ".doc" written as HTML) with its HTML
+    /// importer, which is not made for whole pages nor for any thread but the main one, and may ask the
+    /// network for what the page refers to. Such a file is read here as a web page is: as text, nothing
+    /// in it run, drawn or fetched.
+    static func richText(of url: URL) -> String? {
+        let ending = url.pathExtension.lowercased()
+        // (The text of a package is the one file in it; what is attached to it is not read.)
+        let file = ending == "rtfd" ? url.appendingPathComponent("TXT.rtf") : url
+        guard let size = ((try? FileManager.default.attributesOfItem(atPath: file.path))?[.size] as? NSNumber)?.int64Value else { return nil }
+        // (Too large for AppKit: a Word file is still read as the archive it is, which takes its text out
+        // and leaves the pictures where they are.)
+        guard size <= mostForAppKit else { return OfficeText.text(of: url) }
+        if ending == "webarchive" { return text(ofSavedPage: file) }
+        // What the file begins with says what it is, whatever its name says.
+        let head = (try? FileHandle(forReadingFrom: file)).flatMap { handle -> Data? in
+            defer { try? handle.close() }
+            return try? handle.read(upToCount: 1024)
+        } ?? Data()
+        let type: NSAttributedString.DocumentType
+        if head.starts(with: Array("{\\rtf".utf8)) {
+            type = .rtf
+        } else if looksLikeAWebPage(head) {
+            guard let data = try? Data(contentsOf: file, options: .mappedIfSafe) else { return nil }
+            return plainText(fromHTML: String(decoding: data.prefix(3_000_000), as: UTF8.self))
+        } else if head.starts(with: [0x50, 0x4B]) {
+            // (A zip: Word's format since 2007, or OpenDocument.)
+            type = ending == "odt" ? .openDocument : .officeOpenXML
+        } else {
+            switch ending {
+            case "rtf", "rtfd": type = .plain
+            case "odt": type = .openDocument
+            case "docx", "docm": type = .officeOpenXML
+            default: type = .docFormat
+            }
+        }
+        let read = (try? NSAttributedString(url: file, options: [.documentType: type], documentAttributes: nil))?.string
+        if let read, read.contains(where: { !$0.isWhitespace }) { return String(read.prefix(mostCharacters)) }
+        // (A Word file AppKit makes nothing of is read as the archive it is.)
+        return OfficeText.text(of: url) ?? read
+    }
+
+    /// Whether a file's first bytes are a web page's: a tag at the start, and one of the marks of HTML.
+    static func looksLikeAWebPage(_ head: Data) -> Bool {
+        let text = String(decoding: head, as: UTF8.self).drop { $0.isWhitespace || $0 == "\u{FEFF}" }.lowercased()
+        guard text.hasPrefix("<") else { return false }
+        return ["<!doctype html", "<html", "<head", "<body", "<meta "].contains { text.contains($0) }
+    }
+
+    /// The words of a page Safari saved (a .webarchive: a property list that holds the page and what it
+    /// uses): the page itself, read as a web page is.
+    static func text(ofSavedPage url: URL) -> String? {
+        guard let data = try? Data(contentsOf: url, options: .mappedIfSafe),
+              let list = (try? PropertyListSerialization.propertyList(from: data, options: [], format: nil)) as? [String: Any],
+              let main = list["WebMainResource"] as? [String: Any], let page = main["WebResourceData"] as? Data else { return nil }
+        let start = page.prefix(3_000_000)
+        // (In the encoding the archive names, when it names one the system knows; as UTF-8 otherwise.)
+        if let name = main["WebResourceTextEncodingName"] as? String {
+            let known = CFStringConvertIANACharSetNameToEncoding(name as CFString)
+            if known != kCFStringEncodingInvalidId, known != CFStringBuiltInEncodings.UTF8.rawValue,
+               let text = String(data: start, encoding: String.Encoding(rawValue: CFStringConvertEncodingToNSStringEncoding(known))) {
+                return plainText(fromHTML: text)
+            }
+        }
+        return plainText(fromHTML: String(decoding: start, as: UTF8.self))
     }
 
     /// The words written in a drawing kept as text (SVG): what its text, title and description elements
