@@ -312,7 +312,7 @@ import Testing
         index.lastOpened = { _ in [:] }
         async let done = offTheTaskThreads { index.build(roots: [shelf], workers: 1, searchableAfter: 0) }
         // The second note is held at the model; the first is read, and kept.
-        let kept = await waitUntil { FileManager.default.fileExists(atPath: store.appendingPathComponent("index.json").path) }
+        let kept = await waitUntil { FileManager.default.fileExists(atPath: store.appendingPathComponent(IndexLedger.fileName).path) }
         #expect(kept && index.status.isBuilding)
         let other = SemanticIndex(embedding: Counting(), folder: store)
         #expect(other.load() && other.status.files == 1)

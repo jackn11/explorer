@@ -543,6 +543,7 @@ import UniformTypeIdentifiers
         let store = folder.appendingPathComponent("store", isDirectory: true)
         #expect(SemanticIndex(embedding: ThingsNamed(), folder: store, pictures: ThingsShown()).build(roots: [drawer]).files == 2)
         // As the earlier version kept it: no word of the pages, and no picture of the PDF's.
+        try EarlierIndex.keep(in: store)
         let file = store.appendingPathComponent("index.json")
         var kept = try #require(JSONSerialization.jsonObject(with: Data(contentsOf: file)) as? [String: Any])
         let set = try #require(kept["set"] as? String)

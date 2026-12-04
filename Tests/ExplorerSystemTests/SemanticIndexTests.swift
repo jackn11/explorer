@@ -214,13 +214,13 @@ import Testing
         let asked = model.calls
         #expect(Set(index.search("leaves", limit: 10).map(\.url.lastPathComponent)) == ["fern.txt", "ivy.txt", "palm.txt"])
         #expect(index.search("leaves", limit: 10).first { $0.url.lastPathComponent == "ivy.txt" }?.snippet == "the ivy now climbs past the kitchen window and wants a stake")
-        // A kept index whose numbers do not fit together (a passage of a file that is not there) is not
-        // taken up: a damaged file must not bring the search down.
-        let kept = store.appendingPathComponent("index.json")
+        // A kept index whose numbers do not fit together (a file with more passages than there are rows) is
+        // not taken up: a damaged file must not bring the search down.
+        let kept = store.appendingPathComponent(IndexLedger.fileName)
         let whole = try Data(contentsOf: kept)
-        var damaged = try #require(try JSONSerialization.jsonObject(with: whole) as? [String: Any])
-        damaged["passageFile"] = [0, 1, 7]
-        try JSONSerialization.data(withJSONObject: damaged).write(to: kept)
+        var damaged = try #require(IndexLedger(whole))
+        damaged.entries[0].passages = 0..<7
+        #expect(damaged.write(in: store))
         #expect(!SemanticIndex(embedding: model, folder: store).load())
         try whole.write(to: kept)
         // Across launches: another index over what was kept reads nothing either.

@@ -57,9 +57,9 @@ import UniformTypeIdentifiers
         ((try? FileManager.default.contentsOfDirectory(atPath: store.path)) ?? []).sorted()
     }
 
-    /// The index is four files that belong together: three of numbers under names of one save, and
-    /// index.json, written last, which names them. A later save leaves only its own; a file of the set
-    /// that is gone is not made up for by one of another name.
+    /// The index is five files that belong together: four of rows, each under a name of its own, and the
+    /// ledger, written last, which names them. A later save adds to the same four and writes the ledger anew;
+    /// a file of rows that is gone is not made up for by one of another name.
     @Test func theIndexIsKeptAsOneSetOfFiles() throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
@@ -70,20 +70,52 @@ import UniformTypeIdentifiers
         let index = SemanticIndex(embedding: NoMeaning(closeScore: 0.5), folder: store)
         index.build(roots: [shelf])
         let first = kept(in: store)
-        #expect(first.count == 4 && first.contains("index.json"))
-        let set = try #require(first.first { $0.hasPrefix("vectors-") }).dropFirst("vectors-".count).dropLast(".bin".count)
-        #expect(first == ["index.json", "pictures-\(set).bin", "vectors-\(set).bin", "words-\(set).bin"])
-        // Saved again (a file is new): the earlier set is gone, the new one whole.
+        #expect(first.count == 5 && first.contains("index.ledger"))
+        #expect(["pictures-", "starts-", "vectors-", "words-"].allSatisfy { kind in first.filter { $0.hasPrefix(kind) && $0.hasSuffix(".bin") }.count == 1 })
+        // Saved again (a file is new): the same four files, longer, and the ledger.
         try "more notes".write(to: shelf.appendingPathComponent("b.txt"), atomically: true, encoding: .utf8)
         index.build(roots: [shelf])
-        let second = kept(in: store)
-        #expect(second.count == 4 && !second.contains("vectors-\(set).bin"))
+        #expect(kept(in: store) == first)
         let again = SemanticIndex(embedding: NoMeaning(closeScore: 0.5), folder: store)
         #expect(again.load() && again.status.files == 2)
-        // A file of numbers left from some other save does not stand in for the set's own.
-        let vectors = try #require(second.first { $0.hasPrefix("vectors-") })
+        // A file of rows left from some other save does not stand in for the ledger's own.
+        let vectors = try #require(first.first { $0.hasPrefix("vectors-") })
         try FileManager.default.moveItem(at: store.appendingPathComponent(vectors), to: store.appendingPathComponent("vectors.bin"))
         #expect(!SemanticIndex(embedding: NoMeaning(closeScore: 0.5), folder: store).load())
+    }
+
+    /// A picture that is read again leaves its earlier rows behind, as a document does. When the leftovers
+    /// are cleared out, the pictures' vectors go along with the passages', and the index is taken up with them.
+    @Test func picturesStayFoundWhenLeftoversAreClearedOut() throws {
+        let folder = try scratch()
+        defer { try? FileManager.default.removeItem(at: folder) }
+        let shelf = folder.appendingPathComponent("shelf", isDirectory: true)
+        let store = folder.appendingPathComponent("store", isDirectory: true)
+        try FileManager.default.createDirectory(at: shelf, withIntermediateDirectories: true)
+        try picture(at: shelf.appendingPathComponent("near.png"))
+        try picture(at: shelf.appendingPathComponent("far.png"))
+        try "notes on the shelf".write(to: shelf.appendingPathComponent("a.txt"), atomically: true, encoding: .utf8)
+        func found(_ index: SemanticIndex) -> [String] {
+            index.search("anything", holdingBackAlike: nil).map { "\($0.url.lastPathComponent) \(Int(($0.score * 1000).rounded()))" }
+        }
+        let index = SemanticIndex(embedding: NoMeaning(closeScore: 0.5), folder: store, pictures: NearAndFar())
+        index.tidiesFrom = 0
+        #expect(index.build(roots: [shelf]).pictures == 2)
+        let first = kept(in: store)
+        let before = found(index)
+        #expect(before.first?.hasPrefix("near.png") == true && before.count == 3)
+        // Both pictures are as good as new (their dates change): they are read again.
+        for name in ["near.png", "far.png"] {
+            try FileManager.default.setAttributes([.modificationDate: Date().addingTimeInterval(-3600)], ofItemAtPath: shelf.appendingPathComponent(name).path)
+        }
+        let done = index.build(roots: [shelf])
+        #expect(done.pictures == 2 && done.files == 3 && done.passages == 3)
+        let second = kept(in: store)
+        #expect(second.count == 5 && Set(second).intersection(first) == [IndexLedger.fileName])
+        #expect(found(index) == before)
+        let again = SemanticIndex(embedding: NoMeaning(closeScore: 0.5), folder: store, pictures: NearAndFar())
+        #expect(again.load() && again.status.pictures == 2 && found(again) == before)
+        #expect(again.build(roots: [shelf]).filesFound == 0)
     }
 
     /// With more documents than the index takes, the ones opened or changed most recently are chosen. When

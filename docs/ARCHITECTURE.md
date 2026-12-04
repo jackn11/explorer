@@ -87,6 +87,19 @@ files under the folders. Where going through them takes long (millions of files)
 by itself leave twenty times that long between them (`LiveSemanticSearch.restBeforeLook`); a build someone
 asked for is never held back.
 
+What the index holds lies on the disk, and nothing of a passage is held in memory (`SemanticStore.swift`).
+The passages' vectors (16 bits a number), how each passage starts, the pictures' vectors and the files' rare
+words are rows of four files that only grow at their end (`GrowingFile`); a ledger (`IndexLedger`) says which
+model read them and where each file's rows lie, and is the one part written whole, in one step, after the
+rows it names are on the disk. A file that is read has its rows added at the end and is searched from that
+moment; what the index held of it before is no longer pointed at, and when such leftovers are more than half
+of a file the four are written anew without them (`SemanticIndex.tidy`). A search reads the vectors a block
+at a time, on several cores when there are many (`HalfRows.closeness`). So what Explorer holds does not grow
+with what has been read, bringing the index up to date costs what changed and never the whole of it, and a
+start takes up the ledger and reads nothing else. An index kept the earlier way (index.json beside three
+files of numbers, read whole into memory and written whole at every save) is taken up once and kept this way
+from then on.
+
 Pictures, a few frames of the most recent films, and the pages of a PDF that are scans also get a vector
 from a second model that puts pictures and words in one space (`PictureEmbedding`; `CoreMLPictureEmbedding`
 with its own tokenizer, `PairMergeTokenizer`), kept beside the passages' vectors; a search asks both and reads
@@ -96,7 +109,7 @@ and hands it to the index while it runs (`SemanticIndex.use(pictures:)`). A fetc
 keeps what has come in a hidden file beside the models and the next one asks for the rest alone; the check
 of the whole zip against its SHA-256 stands as before. A picture the model cannot read at the moment (the Mac
 is saving power or running hot, or the model could not be run) is in the index by its words and is owed the
-reading (`picturesOwed`), which a later look gives it; a PDF read before there was a model is owed it too,
+reading (`SemanticIndex.Held.owed`), which a later look gives it; a PDF read before there was a model is owed it too,
 and then only its scanned pages are looked at, its words are not read again. Numbers, codes and words the text model cuts into pieces are
 kept per file as they are written (`RareWords`), so that a file that holds the exact ones asked for stands
 higher.

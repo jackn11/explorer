@@ -1140,8 +1140,8 @@ public enum DocumentText {
 /// trade, unusual forms), which it reads only as a row of fragments.
 public enum RareWords {
     /// No more than this many are kept for one file, and fewer for a file of rows or records (a table of
-    /// numbers has a great many, and is seldom looked for by one of them): eight bytes each, in memory and on
-    /// disk, for every file in the index.
+    /// numbers has a great many, and is seldom looked for by one of them): eight bytes each on the disk, for
+    /// every file in the index.
     static let mostPerFile = 1000
     static let mostPerDataFile = 200
 
@@ -1197,7 +1197,8 @@ public enum RareWords {
 /// are called off the main thread (`LiveSemanticSearch` does).
 public final class SemanticIndex: @unchecked Sendable {
     /// The most documents the index takes: in folders with more, the ones opened or changed most recently.
-    /// Twenty thousand documents of a few passages each is some hundreds of megabytes of vectors in memory.
+    /// Twenty thousand documents of a few passages each is some hundreds of megabytes of vectors on the disk,
+    /// all of which a search goes through.
     public static let maxDocuments = 20_000
     /// When the files under some folders were last opened, as Spotlight keeps it. Asked only by a build that
     /// has something to read or more documents than it takes (tests count the asking).
@@ -1208,26 +1209,64 @@ public final class SemanticIndex: @unchecked Sendable {
     /// Where the index is kept between launches; nil keeps it in memory only.
     private let folder: URL?
     private let lock = NSLock()
-    private var files: [String] = []
-    /// For each file, what it was when it was read: a file that still is that is not read again.
-    private var stamps: [Stamp] = []
-    /// For each file, the words of its name and its ending, for telling when what is typed names it.
-    private var names: [(words: [String], ending: String)] = []
-    /// For each passage: which file it is from, and how it starts.
-    private var passageFile: [Int] = []
-    private var snippets: [String] = []
-    /// The passages' vectors as the model gave them, one after another: kept only for a model whose vectors
-    /// have the mean taken off (the mean changes with every build, so it is taken off afresh). For any other
-    /// model `unit` is all there is, which halves what the index holds in memory.
-    private var vectors: [Float] = []
-    /// The passages' vectors as a build keeps them for a file that has not changed, and as they are saved.
-    /// (Called with the lock held.)
-    private var keptVectors: [Float] { embedding.needsCentring ? vectors : unit }
-    /// The mean of all of them. Every vector has much in common with every other (the model's vectors for
-    /// any English text point roughly the same way); with the mean taken off, what differs is what counts.
-    private var centre: [Float] = []
-    /// The vectors with the mean taken off and brought to length 1, ready to be compared.
-    private var unit: [Float] = []
+    /// What the index holds of one file. Its passages, how each starts, what the picture model made of it
+    /// and its rare words are rows of the index's four files (`GrowingFile`), read from there when they are
+    /// asked for: nothing of a passage is held in memory, so what Explorer holds does not grow with what
+    /// has been read.
+    struct Held: Sendable {
+        /// What the file was when it was read: a file that still is that is not read again.
+        var stamp: Stamp
+        /// Its passages: rows of the file of vectors.
+        var passages = 0..<0
+        /// How each passage starts, one after another, each behind its length: bytes of the file of starts.
+        var starts = 0..<0
+        /// What the picture model made of it, each at length 1 (one vector for a picture, a few for a film,
+        /// one for each scanned page of a PDF): rows of the file of pictures.
+        var pictures = 0..<0
+        /// Its rare words (`RareWords.marks`): marks of the file of words.
+        var words = 0..<0
+        /// Whether the picture model has yet to read it: a picture, a film or a PDF read while the model
+        /// had to wait (the Mac saving power or running hot), when it could not be run on it, or, for a PDF,
+        /// before there was a model that reads its scanned pages. It is found by its words meanwhile, and
+        /// the first build that may run the model gives it its reading: a picture or a film is read again,
+        /// a PDF keeps what was read of its words and has only its scanned pages looked at.
+        var owed = false
+        /// For a film the picture model has read: what the film was then. A film waiting for its transcript
+        /// is read again and again, its pictures only once.
+        var shown: Stamp?
+        /// The words of its name and its ending, for telling when what is typed names it.
+        var name: [String] = []
+        var ending = ""
+        /// Whether it is a PDF, whose pictures are scanned pages (`pageOffset`).
+        var isPDF = false
+    }
+
+    /// Every file in the index, by its path.
+    private var held: [String: Held] = [:]
+    /// The index's four files (`IndexLedger.kinds`): the passages' vectors, how the passages start, the
+    /// pictures' vectors, and the files' rare words. The passages' vectors are kept as the model gave them
+    /// for a model whose vectors have the mean taken off (the mean changes with every file read, so it is
+    /// taken off when a search asks), and at length 1, ready to be compared, for any other.
+    private var vectorFile = GrowingFile()
+    private var startFile = GrowingFile()
+    private var shownFile = GrowingFile()
+    private var wordFile = GrowingFile()
+    /// How much of the four files a file in the index points at: passages, bytes of starts, pictures, rare
+    /// words. The rest is what files read again, or gone, have left behind (`tidy`).
+    private var passageCount = 0
+    private var startBytes = 0
+    private var shownCount = 0
+    private var wordCount = 0
+    /// How many of the files are pictures and films the picture model has read.
+    private var shownFiles = 0
+    /// All the passages' vectors added up, for a model whose vectors have the mean taken off: the mean is
+    /// this over the number of passages. Every vector of such a model has much in common with every other
+    /// (its vectors for any English text point roughly the same way); with the mean taken off, what differs
+    /// is what counts.
+    private var centreSum: [Double] = []
+    /// Leftovers in one of the four files are cleared out when they are more than half of what the file
+    /// holds that is pointed at, and more than this many bytes (`tidy`).
+    var tidiesFrom = 1 << 20
     private var state = SemanticIndexStatus()
     /// What is said in films and recordings; nil when they are found by their names alone.
     private let transcripts: TranscriptStore?
@@ -1243,7 +1282,7 @@ public final class SemanticIndex: @unchecked Sendable {
     var mostFilmsShown = 2000
     /// Whether the picture model may be run now. Reading pictures is the heaviest work the index does, so
     /// it waits while the Mac saves power or runs hot: pictures and films are then read by their words
-    /// alone and are owed their reading by the model (`picturesOwed`), which a later look gives them.
+    /// alone and are owed their reading by the model (`Held.owed`), which a later look gives them.
     var mayReadPictures: @Sendable () -> Bool = {
         !ProcessInfo.processInfo.isLowPowerModeEnabled && ProcessInfo.processInfo.thermalState.rawValue < ProcessInfo.ThermalState.serious.rawValue
     }
@@ -1303,27 +1342,12 @@ public final class SemanticIndex: @unchecked Sendable {
     /// many documents takes passes of ten minutes each, and a program that is ended in the middle of one
     /// would otherwise start that pass again every time. It is kept for the first time after this long,
     /// and then each time after twice as long as the time before (two minutes, four, and so on up to
-    /// `keepsAtLeastEvery`): keeping writes the whole index, which for many documents is a hundred
-    /// megabytes and more. Nil for only at the end.
+    /// `keepsAtLeastEvery`): keeping has what was read written through to the disk and writes the ledger
+    /// anew. Nil for only at the end.
     var keepsEvery: TimeInterval? = 60
     static let keepsAtLeastEvery: TimeInterval = 480
 
-    /// What the picture model made of each film read so far, by its path, with the file's size and date:
-    /// a film waiting for its transcript is read again and again, its pictures only once.
-    private var filmsShown: [String: (stamp: Stamp, vectors: [[Float]])] = [:]
-    /// For each picture read by that model (a picture, a picture out of a film, a scanned page of a PDF):
-    /// which file it is, and its vector at length 1, one after another.
-    private var pictureFile: [Int] = []
-    private var pictureUnit: [Float] = []
-    /// For each of them, whether it is a scanned page of a PDF (`pageOffset`).
-    private var pictureIsPage: [Bool] = []
-    /// The pictures, films and PDFs in the index that the picture model has yet to read, by path: read
-    /// while it had to wait (the Mac saving power or running hot), when it could not be run on them, or,
-    /// for a PDF, before there was a model that reads its scanned pages. They are found by their words
-    /// meanwhile, and the first build that may run the model gives them their reading: a picture or a film
-    /// is read again, a PDF keeps what was read of its words and has only its scanned pages looked at.
-    private var picturesOwed: Set<String> = []
-    /// Those of them the model failed on since the program started: not tried again until it starts anew,
+    /// The files owed the picture model's reading (`Held.owed`) that it failed on since the program started    /// Those of them the model failed on since the program started: not tried again until it starts anew,
     /// so that a model that does not run is not asked for every picture at every look.
     private var picturesFailed: Set<String> = []
     /// When the files were last opened, as Spotlight last said: used again when it does not answer in time,
@@ -1333,11 +1357,6 @@ public final class SemanticIndex: @unchecked Sendable {
     /// files and folders were looked at, and how many of them were documents.
     private var walkLast = (seconds: 0.0, looked: 0, documents: 0)
     var lastWalk: (seconds: Double, looked: Int, documents: Int) { lock.withLock { walkLast } }
-    /// The rare words of each file (`RareWords.marks`), one file's after another's, and where each file's begin
-    /// (one more entry than there are files).
-    private var rareMarks: [UInt64] = []
-    private var rareStarts: [Int] = [0]
-
     public init(embedding: any TextEmbedding, folder: URL?, transcripts: TranscriptStore? = nil, pictures: (any PictureEmbedding)? = nil) {
         self.embedding = embedding
         self.folder = folder
@@ -1370,11 +1389,11 @@ public final class SemanticIndex: @unchecked Sendable {
     }
 
     /// How many pictures and films in the index the picture model has yet to read (for tests).
-    var owedCount: Int { lock.withLock { picturesOwed.count } }
+    var owedCount: Int { lock.withLock { held.values.reduce(0) { $0 + ($1.owed ? 1 : 0) } } }
 
     /// Whether any file in the index is a picture or a film: what a picture model would have to read.
     public var holdsPicturesOrFilms: Bool {
-        let paths = lock.withLock { files }
+        let paths = lock.withLock { Array(held.keys) }
         return paths.contains {
             let url = URL(fileURLWithPath: $0)
             return DocumentText.kind(of: url) == .picture || Self.isFilm(url)
@@ -1385,7 +1404,7 @@ public final class SemanticIndex: @unchecked Sendable {
     /// earlier one made of the pictures is dropped, and the pictures in the index are read again by the
     /// next build (with a model, the films too): by what they show, or, without a model, with the few words
     /// for what they show among their text again. With a model, the PDFs are owed its reading of their
-    /// scanned pages (`picturesOwed`). The other documents stay as they are. Not to be called while a build
+    /// scanned pages (`Held.owed`). The other documents stay as they are. Not to be called while a build
     /// runs (the service calls both from one queue).
     public func use(pictures model: (any PictureEmbedding)?) {
         lock.lock()
@@ -1393,19 +1412,110 @@ public final class SemanticIndex: @unchecked Sendable {
         // The same model again: the one in use stays, with what it has loaded.
         guard model?.name != pictures?.name || model?.dimension != pictures?.dimension else { return }
         pictures = model
-        pictureFile = []
-        pictureUnit = []
-        filmsShown = [:]
-        picturesOwed = []
         picturesFailed = []
-        state.pictures = 0
-        for (place, path) in files.enumerated() {
+        forgetPictures()
+        for (path, entry) in held {
             let url = URL(fileURLWithPath: path)
             let kind = DocumentText.kind(of: url)
-            if kind == .picture || (model != nil && Self.isFilm(url)) { stamps[place] = .unfinished }
-            if kind == .pdf, model != nil { picturesOwed.insert(path) }
+            var changed = entry
+            if kind == .picture || (model != nil && Self.isFilm(url)) { changed.stamp = .unfinished }
+            if kind == .pdf, model != nil { changed.owed = true }
+            held[path] = changed
         }
         state.revision += 1
+    }
+
+    /// Lets go of what a picture model made of the files. Another model's rows are of another width, so
+    /// the file of pictures is begun anew (the one before goes when the ledger is next written). (Called
+    /// with the lock held.)
+    private func forgetPictures() {
+        for (path, entry) in held where !entry.pictures.isEmpty || entry.shown != nil || entry.owed {
+            var changed = entry
+            changed.pictures = 0..<0
+            changed.shown = nil
+            changed.owed = false
+            held[path] = changed
+        }
+        shownCount = 0
+        shownFiles = 0
+        state.pictures = 0
+        // (An empty one serves any model.)
+        guard shownFile.end > 0 else { return }
+        if let folder, vectorFile.url != nil, let made = Self.newFile("pictures", in: folder) {
+            shownFile = made
+        } else {
+            shownFile = GrowingFile()
+        }
+    }
+
+    /// Puts what the index holds of a file in place of what it held of it (nil: the file goes), and keeps
+    /// count of how much of the four files is pointed at. (Called with the lock held.)
+    private func set(_ entry: Held?, for path: String) {
+        let old = held[path]
+        if let old {
+            passageCount -= old.passages.count
+            startBytes -= old.starts.count
+            wordCount -= old.words.count
+            shownCount -= old.pictures.count
+            if !old.pictures.isEmpty, !old.isPDF { shownFiles -= 1 }
+        }
+        if let entry {
+            passageCount += entry.passages.count
+            startBytes += entry.starts.count
+            wordCount += entry.words.count
+            shownCount += entry.pictures.count
+            if !entry.pictures.isEmpty, !entry.isPDF { shownFiles += 1 }
+        }
+        if embedding.needsCentring, old?.passages != entry?.passages {
+            if let old { addToCentre(old.passages, times: -1) }
+            if let entry { addToCentre(entry.passages, times: 1) }
+        }
+        held[path] = entry
+        state.files = held.count
+        state.passages = passageCount
+        state.pictures = shownFiles
+    }
+
+    /// Adds some passages' vectors to the sum of them all, or takes them off it. (Called with the lock held.)
+    private func addToCentre(_ rows: Range<Int>, times: Double) {
+        let width = embedding.dimension
+        guard !rows.isEmpty, let sum = HalfRows.sum(of: vectorFile.view, rows: rows, width: width) else { return }
+        if centreSum.count != width { centreSum = [Double](repeating: 0, count: width) }
+        for column in 0..<width { centreSum[column] += times * sum[column] }
+    }
+
+    /// The mean of all the passages' vectors, for a model whose vectors have it taken off; nil for any
+    /// other. (Called with the lock held.)
+    private var centreNow: [Float]? {
+        guard embedding.needsCentring else { return nil }
+        let dimension = embedding.dimension
+        guard passageCount > 0, centreSum.count == dimension else { return [Float](repeating: 0, count: dimension) }
+        return centreSum.map { Float($0 / Double(passageCount)) }
+    }
+
+    /// Counts anew how much of the four files is pointed at. (Called with the lock held.)
+    private func recount() {
+        (passageCount, startBytes, shownCount, wordCount, shownFiles) = (0, 0, 0, 0, 0)
+        for entry in held.values {
+            passageCount += entry.passages.count
+            startBytes += entry.starts.count
+            wordCount += entry.words.count
+            shownCount += entry.pictures.count
+            if !entry.pictures.isEmpty, !entry.isPDF { shownFiles += 1 }
+        }
+        state.files = held.count
+        state.passages = passageCount
+        state.pictures = shownFiles
+    }
+
+    /// What the index holds of a file at a path before anything of it is read: what its name tells.
+    private static func held(at path: String, stamp: Stamp) -> Held {
+        let url = URL(fileURLWithPath: path)
+        var made = Held(stamp: stamp)
+        made.name = words(ofName: url.deletingPathExtension().lastPathComponent)
+        made.ending = url.pathExtension.lowercased()
+        made.isPDF = DocumentText.kind(of: url) == .pdf
+        return made
     }
 
     // MARK: Building
@@ -1446,20 +1556,6 @@ public final class SemanticIndex: @unchecked Sendable {
         /// file was kept under its real size and date, counted as unchanged ever after, and the rest of
         /// it was never read.)
         static let unfinished = Stamp(size: -2, modified: -1)
-    }
-
-    private struct Read: Sendable {
-        var path: String
-        var stamp: Stamp
-        var passages: [(snippet: String, vector: [Float])]
-        /// What the picture model made of the file, each at length 1: one vector for a picture, a few for
-        /// a film (of pictures out of it), one for each scanned page of a PDF; none for other files, and
-        /// when there is no picture model.
-        var pictures: [[Float]] = []
-        /// The file's rare words, as they are kept.
-        var words: [UInt64] = []
-        /// Whether the picture model has yet to read it (`picturesOwed`).
-        var owed = false
     }
 
     /// What stands in front of every passage of a file before it is turned into a vector: the folders that
@@ -1541,12 +1637,12 @@ public final class SemanticIndex: @unchecked Sendable {
         state.isBuilding = true
         state.filesFound = 0
         state.filesRead = 0
-        let (oldFiles, oldStamps, oldPassageFile, oldSnippets, oldVectors) = (files, stamps, passageFile, snippets, keptVectors)
-        let (oldPictureFile, oldPictureUnit) = (pictureFile, pictureUnit)
-        let (oldWords, oldWordStarts) = (rareMarks, rareStarts)
+        // What the index holds as the build begins. (What is read is put in its place as the build goes;
+        // nothing that is kept is copied.)
+        let before = held
         let pictures = self.pictures
-        let (owedBefore, failedBefore) = (picturesOwed, picturesFailed)
-        let keeping = !fresh && !oldFiles.isEmpty && oldStamps.count == oldFiles.count
+        let failedBefore = picturesFailed
+        let keeping = !fresh && !before.isEmpty
         state.changedOnly = keeping
         // How long reading everything took is kept while only what changed is read.
         let lastFullRead = state.seconds
@@ -1554,39 +1650,16 @@ public final class SemanticIndex: @unchecked Sendable {
         lock.unlock()
         onProgress?(status)
 
-        // What is kept: the passages of each file that is as it was.
-        let dimension = self.embedding.dimension
-        var places: [String: (stamp: Stamp, passages: Range<Int>)] = [:]
-        if keeping {
-            var first = 0
-            for passage in 0...oldPassageFile.count where passage == oldPassageFile.count || oldPassageFile[passage] != oldPassageFile[first] {
-                if passage > first { places[oldFiles[oldPassageFile[first]]] = (oldStamps[oldPassageFile[first]], first..<passage) }
-                first = passage
-            }
-        }
-        // What the picture model made of each picture and film, by the file's path.
-        var shownBefore: [String: [[Float]]] = [:]
-        if keeping, let size = pictures?.dimension, size > 0 {
-            for (place, file) in oldPictureFile.enumerated() where file < oldFiles.count && (place + 1) * size <= oldPictureUnit.count {
-                shownBefore[oldFiles[file], default: []].append(Array(oldPictureUnit[(place * size)..<((place + 1) * size)]))
-            }
-        }
-        // Each file's rare words, by its path.
-        var wordsBefore: [String: [UInt64]] = [:]
-        if keeping, oldWordStarts.count == oldFiles.count + 1 {
-            for (place, path) in oldFiles.enumerated() where oldWordStarts[place + 1] <= oldWords.count {
-                wordsBefore[path] = Array(oldWords[oldWordStarts[place]..<oldWordStarts[place + 1]])
-            }
-        }
-        var kept: [Read] = []
+        // What is kept: what the index holds of each file that is as it was.
+        let earlier: [String: Held] = keeping ? before : [:]
         var toRead: [(url: URL, stamp: Stamp)] = []
         // The files read again for the picture model alone: as they were, and owed its reading.
         var owedAsTheyWere: [String: Stamp] = [:]
         // The documents opened or changed most recently first, and no more than `maxDocuments` of them: in
-        // folders with an enormous number of files the oldest are left out, rather than the index (which is
-        // kept in memory) and its builds growing without end. The folders are gone through once, and no
-        // more is kept of them on the way than the index could take (`Gathered`): what a look holds, and
-        // how long it takes, used to grow with every file under the folders.
+        // folders with an enormous number of files the oldest are left out, rather than the index and its
+        // builds growing without end. The folders are gone through once, and no more is kept of them on the
+        // way than the index could take (`Gathered`): what a look holds, and how long it takes, used to grow
+        // with every file under the folders.
         var gathered = Gathered(most: maxDocuments)
         var walkedCount = 0
         // Whether every document met is in the index as it is.
@@ -1600,7 +1673,7 @@ public final class SemanticIndex: @unchecked Sendable {
         let walkStarted = now()
         let looked = DocumentText.walk(roots) { document in
             walkedCount += 1
-            let known = places[document.path]
+            let known = earlier[document.path]
             if asItIs, known?.stamp != document.stamp { asItIs = false }
             if gathered.add(document, held: known != nil) {
                 if !openedAsked {
@@ -1631,13 +1704,14 @@ public final class SemanticIndex: @unchecked Sendable {
         // Nothing new, nothing changed, nothing gone, and no more documents than the index takes: the index
         // stays as it is, and the walk alone has told. The look ends here, before Spotlight is asked when
         // each file was last opened (that only orders what is read, and chooses the documents when there are
-        // too many) and before anything that is kept is copied. Most looks are this one: the index looks
-        // after every change in its folders and every quarter of an hour.
+        // too many). Most looks are this one: the index looks after every change in its folders and every
+        // quarter of an hour.
         // While the picture model may not be run, the pictures and films wait for it (see `mayReadPictures`).
         let picturesWait = pictures != nil && !mayReadPictures()
-        // The ones owed a reading that can have it now.
-        let due = pictures == nil || picturesWait || !keeping ? Set<String>() : owedBefore.subtracting(failedBefore)
-        if keeping, due.isEmpty, walkedCount <= maxDocuments, walkedCount == oldFiles.count, asItIs {
+        // The ones owed a reading, and those of them that can have it now.
+        let owedBefore = pictures == nil ? Set<String>() : Set(earlier.lazy.filter { $0.value.owed }.map(\.key))
+        let due = picturesWait ? Set<String>() : owedBefore.subtracting(failedBefore)
+        if keeping, due.isEmpty, walkedCount <= maxDocuments, walkedCount == before.count, asItIs {
             lock.lock()
             state.filesFound = 0
             state.filesLeftOut = 0
@@ -1653,13 +1727,13 @@ public final class SemanticIndex: @unchecked Sendable {
         if opened == nil, keeping, walkedCount > maxDocuments {
             // More documents than the index takes, and Spotlight has not said when any was opened: the ones
             // the index holds stay chosen, rather than others being read in their place by change date.
-            found = found.filter { places[$0.url.path] != nil } + found.filter { places[$0.url.path] == nil }
+            found = found.filter { earlier[$0.url.path] != nil } + found.filter { earlier[$0.url.path] == nil }
         }
         let leftOut = max(0, walkedCount - maxDocuments)
         let chosen = Self.chosen(from: found, most: maxDocuments)
         // With more documents than the index takes, the look could not end above. It ends here when every
-        // document chosen is held as it is: before the whole index is copied to find nothing to read.
-        if keeping, due.isEmpty, chosen.count == oldFiles.count, chosen.allSatisfy({ places[$0.url.path]?.stamp == $0.stamp }) {
+        // document chosen is held as it is.
+        if keeping, due.isEmpty, chosen.count == before.count, chosen.allSatisfy({ earlier[$0.url.path]?.stamp == $0.stamp }) {
             lock.lock()
             state.filesFound = 0
             state.filesLeftOut = leftOut
@@ -1672,16 +1746,15 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         // The films read by their pictures: the most recent ones.
         let filmsToShow = pictures == nil ? Set<String>() : Set(chosen.lazy.filter { Self.isFilm($0.url) }.prefix(mostFilmsShown).map(\.url.path))
+        var keptCount = 0
         for (url, stamp) in chosen {
             // A file that is as it was keeps what was read of it, unless the picture model owes it a
             // reading that it can have now.
-            if let known = places[url.path], known.stamp == stamp, !due.contains(url.path) {
-                kept.append(Read(path: url.path, stamp: stamp, passages: known.passages.map { passage in
-                    (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
-                }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? [], owed: pictures != nil && owedBefore.contains(url.path)))
+            if let known = earlier[url.path], known.stamp == stamp, !due.contains(url.path) {
+                keptCount += 1
             } else {
                 toRead.append((url, stamp))
-                if places[url.path]?.stamp == stamp { owedAsTheyWere[url.path] = stamp }
+                if earlier[url.path]?.stamp == stamp { owedAsTheyWere[url.path] = stamp }
             }
         }
         let asItWas = owedAsTheyWere
@@ -1689,35 +1762,35 @@ public final class SemanticIndex: @unchecked Sendable {
         // the likeliest to be looked for, and with what is read searched as the build goes, they are found
         // within seconds.
         let documents = toRead
-        // A changed document keeps its old passages until it is read again, so that it is not missing from a
-        // search made in the meantime.
-        var stillFound: [String: Read] = [:]
-        for (url, _) in documents {
-            guard let known = places[url.path] else { continue }
-            stillFound[url.path] = Read(path: url.path, stamp: .unfinished, passages: known.passages.map { passage in
-                (oldSnippets[passage], Array(oldVectors[(passage * dimension)..<((passage + 1) * dimension)]))
-            }, pictures: shownBefore[url.path] ?? [], words: wordsBefore[url.path] ?? [], owed: pictures != nil && owedBefore.contains(url.path))
-        }
-        let earlier = stillFound
-        let unchanged = keeping && documents.isEmpty && kept.count == oldFiles.count
+        let unchanged = keeping && documents.isEmpty && keptCount == before.count
         lock.lock()
+        if !unchanged {
+            // The files that are gone, or no longer among the ones chosen, go from the index now; the first
+            // time, and when everything is read anew, all it held goes. A changed document keeps its old
+            // passages until it is read again, so that it is not missing from a search made in the meantime.
+            // (Whoever shows results hears of it with what is read: `revision` goes up once for a build.)
+            let stays = keeping ? Set(chosen.lazy.map(\.url.path)) : Set<String>()
+            for path in before.keys where !stays.contains(path) && held[path] != nil { set(nil, for: path) }
+            putFilesOnDisk()
+        }
         state.filesFound = documents.count
         state.filesLeftOut = leftOut
         lock.unlock()
         if !documents.isEmpty { onProgress?(status) }
 
         let embedding = self.embedding
+        let filmFrames = self.filmFrames
+        let pictureSize = pictures?.dimension ?? 0
         let progress = NSLock()
         nonisolated(unsafe) var next = 0
-        nonisolated(unsafe) var read: [Read] = kept
         nonisolated(unsafe) var lastReport = Date.distantPast
         nonisolated(unsafe) var nextSearchable = now() + searchableAfter
         nonisolated(unsafe) var searchableEvery = max(searchableAfter, 0)
-        nonisolated(unsafe) var makingSearchable = false
         // The documents a worker took up, whatever came of them.
         nonisolated(unsafe) var reached = Set<String>()
         nonisolated(unsafe) var nextKept = keepsEvery.map { now() + $0 } ?? .infinity
         nonisolated(unsafe) var keepsAfter = keepsEvery ?? 0
+        nonisolated(unsafe) var keepingNow = false
         let askPace = pace
         let every = max(1, workers), quiet = max(1, quietWorkers)
         DispatchQueue.concurrentPerform(iterations: documents.isEmpty ? 1 : every) { worker in
@@ -1753,6 +1826,10 @@ public final class SemanticIndex: @unchecked Sendable {
                     // model, when there is one and it may be run. One it cannot read now (it has to wait, or
                     // could not be run) is found by its words and is owed the reading.
                     var shown: [[Float]] = []
+                    // Whether the file keeps what the picture model made of it before, and, for a film the
+                    // model has read now, what the film is.
+                    var shownKept = false
+                    var shownStamp: Stamp?
                     var owed = false
                     let isFilm = filmsToShow.contains(url.path)
                     if let pictures, kind == .picture || isFilm, !DocumentText.isElsewhere(url) {
@@ -1761,7 +1838,14 @@ public final class SemanticIndex: @unchecked Sendable {
                         } else if now() - started >= budget {
                             cutShort = true
                         } else if isFilm {
-                            (shown, owed) = self.shown(ofFilm: url, stamp: stamp, by: pictures)
+                            if let read = self.lock.withLock({ self.held[url.path]?.shown }), read == stamp {
+                                // (A film that is as it was when the model read it is not read again.)
+                                shownKept = true
+                                shownStamp = stamp
+                            } else {
+                                (shown, owed) = Self.shown(ofFilm: url, frames: filmFrames, by: pictures)
+                                if !owed { shownStamp = stamp }
+                            }
                         } else {
                             switch pictures.reading(ofPictureAt: url) {
                             case .shown(let vector): shown = [Self.unitVector(vector, centre: [])]
@@ -1772,11 +1856,11 @@ public final class SemanticIndex: @unchecked Sendable {
                         if owed, !picturesWait { self.lock.withLock { _ = self.picturesFailed.insert(url.path) } }
                     } else if pictures != nil, Self.isFilm(url) {
                         // A film no longer among the most recent keeps the pictures it was read by.
-                        shown = earlier[url.path]?.pictures ?? []
+                        shownKept = true
                     }
                     // A PDF that is as it was and only owed the picture model's reading of its scanned pages
                     // keeps what was read of its words: its pages are looked at, nothing is read again.
-                    let wordsKept = kind == .pdf && asItWas[url.path] != nil ? earlier[url.path] : nil
+                    let wordsKept = kind == .pdf && asItWas[url.path] != nil && earlier[url.path] != nil
                     // A film or a recording not yet transcribed is found by its name and place until it is, and
                     // is kept under a stamp no file has, so that the build after the transcript reads it again.
                     var waiting = false
@@ -1791,7 +1875,7 @@ public final class SemanticIndex: @unchecked Sendable {
                         var scans = 0
                         var failed = false
                         var ranOut = false
-                        text = DocumentText.text(ofPDF: url, recognising: wordsKept == nil) { page in
+                        text = DocumentText.text(ofPDF: url, recognising: !wordsKept) { page in
                             scans += 1
                             guard !picturesWait, !ranOut else { return }
                             guard now() - started < budget else {
@@ -1817,11 +1901,8 @@ public final class SemanticIndex: @unchecked Sendable {
                         // a little less well. One it has not read is.)
                         text = DocumentText.text(of: url, namingWhatPicturesShow: passaging.picturesNamed ?? shown.isEmpty) ?? ""
                     }
-                    let words: [UInt64]
-                    if let wordsKept {
-                        passages = wordsKept.passages
-                        words = wordsKept.words
-                    } else {
+                    var words: [UInt64] = []
+                    if !wordsKept {
                         let lead = passaging.leadWords > 0 ? text.split(whereSeparator: { $0.isWhitespace }).prefix(passaging.leadWords).joined(separator: " ") : ""
                         let room = max(40, embedding.passageBudget - embedding.cost(of: header) - 1 - (lead.isEmpty ? 0 : embedding.cost(of: lead) + 2))
                         // (A file that is one long line of packed code gives its beginning alone.)
@@ -1852,45 +1933,47 @@ public final class SemanticIndex: @unchecked Sendable {
                         words = passages.isEmpty ? [] : RareWords.marks(in: header + "\n" + text, most: kind == .data || packed ? RareWords.mostPerDataFile : RareWords.mostPerFile,
                                                                          cost: embedding.cost)
                     }
-                    progress.lock()
-                    reached.insert(url.path)
+                    // What was read, made ready to be kept: also before the others are held up at the lock.
                     // A file the time ran out on is found by what was read of it, and is read again by the next
                     // build: it is kept under a stamp no file has, so that it never counts as unchanged.
-                    if !passages.isEmpty {
-                        read.append(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: passages, pictures: shown,
-                                         words: words, owed: owed))
-                    }
+                    let read = self.packed(Read(path: url.path, stamp: cutShort || waiting ? .unfinished : stamp, passages: wordsKept ? nil : passages,
+                                                words: words, pictures: shownKept ? nil : shown, owed: owed, shown: shownStamp), pictureSize: pictureSize)
+                    progress.lock()
+                    reached.insert(url.path)
                     let report = Date().timeIntervalSince(lastReport) > 0.25
                     if report { lastReport = Date() }
-                    // Time to make what is read so far searchable (one worker does it; the others read on).
-                    var snapshot: [Read]?
-                    if !makingSearchable, now() >= nextSearchable, index + 1 < documents.count {
-                        makingSearchable = true
-                        snapshot = read
-                    }
-                    progress.unlock()
-                    if let snapshot {
-                        self.makeSearchable(snapshot, keepingEarlier: earlier)
-                        // Kept on the disk too, about once a minute (only the worker that made the snapshot
-                        // is here, so the two times are its own to read).
-                        let keeps = now() >= nextKept
-                        if keeps { self.save(seconds: keeping ? lastFullRead : now() - started) }
-                        progress.lock()
-                        makingSearchable = false
+                    // What is read is searched from the moment the index takes it. Whoever shows results is
+                    // told that there is more to find at longer and longer intervals, so that a large first
+                    // build does not have every search made again several times a second.
+                    var tells = false
+                    if now() >= nextSearchable, index + 1 < documents.count {
+                        tells = true
                         searchableEvery = min(max(searchableEvery * 2, 1), 60)
                         nextSearchable = now() + searchableEvery
-                        if keeps {
-                            keepsAfter = min(keepsAfter * 2, Self.keepsAtLeastEvery)
-                            nextKept = now() + keepsAfter
-                        }
-                        progress.unlock()
                     }
+                    // Kept on the disk too, about once a minute (one worker does it; the others read on).
+                    var keeps = false
+                    if !keepingNow, now() >= nextKept, index + 1 < documents.count {
+                        keepingNow = true
+                        keeps = true
+                    }
+                    progress.unlock()
                     self.lock.lock()
+                    self.take(read)
+                    if tells { self.state.revision += 1 }
                     self.state.filesRead += 1
                     if !keeping { self.state.seconds = now() - started }
-                    let now = self.state
+                    let soFar = self.state
                     self.lock.unlock()
-                    if report { onProgress?(now) }
+                    if keeps {
+                        self.keep(seconds: keeping ? lastFullRead : now() - started)
+                        progress.lock()
+                        keepingNow = false
+                        keepsAfter = min(keepsAfter * 2, Self.keepsAtLeastEvery)
+                        nextKept = now() + keepsAfter
+                        progress.unlock()
+                    }
+                    if report { onProgress?(soFar) }
                     return true
                 }
                 if !goesOn { return }
@@ -1911,61 +1994,124 @@ public final class SemanticIndex: @unchecked Sendable {
         // was: a file that has changed under a stamp no file has, so that the next build reads it, and a
         // file that is as it was and only owed the picture model's reading as it is, still owed. (A changed
         // file that was not reached used to go from the index until a later build read it.)
-        for (path, before) in earlier where !reached.contains(path) {
-            if let stamp = asItWas[path] {
-                read.append(Read(path: path, stamp: stamp, passages: before.passages, pictures: before.pictures, words: before.words, owed: true))
-            } else {
-                read.append(before)
-            }
-        }
-        let laid = Self.laidOut(read)
         lock.lock()
-        adopt(laid)
+        for (url, _) in documents where !reached.contains(url.path) {
+            guard var entry = held[url.path] else { continue }
+            if asItWas[url.path] != nil { entry.owed = true } else { entry.stamp = .unfinished }
+            held[url.path] = entry
+        }
+        state.model = embedding.name
+        state.closeScore = embedding.closeScore
+        state.revision += 1
         state.isBuilding = false
         state.changedOnly = false
         state.seconds = keeping ? lastFullRead : now() - started
         let done = state
         lock.unlock()
-        save(seconds: done.seconds)
+        keep(seconds: done.seconds)
+        tidy()
         onProgress?(done)
         return done
     }
 
-    /// What the index keeps of the documents read.
-    private struct Laid {
-        var files: [String] = []
-        var stamps: [Stamp] = []
-        var passageFile: [Int] = []
-        var snippets: [String] = []
-        var vectors: [Float] = []
-        var pictureFile: [Int] = []
-        var pictureUnit: [Float] = []
-        var rareMarks: [UInt64] = []
-        var rareStarts: [Int] = [0]
-        /// The files the picture model has yet to read.
-        var owed: [Int] = []
+    /// What was read of a file.
+    private struct Read: Sendable {
+        var path: String
+        var stamp: Stamp
+        /// Its passages, each with how it starts; nil when the file keeps the ones it has, and its rare words.
+        var passages: [(snippet: String, vector: [Float])]?
+        /// The file's rare words, as they are kept.
+        var words: [UInt64] = []
+        /// What the picture model made of the file, each at length 1: one vector for a picture, a few for
+        /// a film (of pictures out of it), one for each scanned page of a PDF, none for other files and
+        /// when there is no picture model; nil when the file keeps what the model made of it before.
+        var pictures: [[Float]]?
+        /// Whether the picture model has yet to read it.
+        var owed = false
+        /// For a film the picture model has read: what the film was then.
+        var shown: Stamp?
     }
 
-    /// The documents read, in the order of their paths, as the index keeps them.
-    private static func laidOut(_ read: [Read]) -> Laid {
-        var laid = Laid()
-        for (index, file) in read.sorted(by: { $0.path < $1.path }).enumerated() {
-            laid.files.append(file.path)
-            laid.stamps.append(file.stamp)
-            for passage in file.passages {
-                laid.passageFile.append(index)
-                laid.snippets.append(passage.snippet)
-                laid.vectors.append(contentsOf: passage.vector)
+    /// What was read of a file as it goes into the index's four files: the vectors in 16 bits a number, each
+    /// passage's start behind its length. (Made outside the lock: turning the numbers takes a moment.)
+    private struct Packed {
+        var path: String
+        var stamp: Stamp
+        var passages: (rows: Data, count: Int, starts: Data, words: Data)?
+        var pictures: (rows: Data, count: Int)?
+        var owed: Bool
+        var shown: Stamp?
+    }
+
+    private func packed(_ read: Read, pictureSize: Int) -> Packed {
+        var made = Packed(path: read.path, stamp: read.stamp, owed: read.owed, shown: read.shown)
+        if let passages = read.passages {
+            let dimension = embedding.dimension
+            var numbers: [Float] = []
+            numbers.reserveCapacity(passages.count * dimension)
+            var starts = Data()
+            var count = 0
+            for passage in passages where passage.vector.count == dimension {
+                numbers.append(contentsOf: embedding.needsCentring ? passage.vector : Self.unitVector(passage.vector, centre: []))
+                // (A start is 220 characters at most; no more than this many bytes of it are kept.)
+                let text = Array(passage.snippet.utf8.prefix(60_000))
+                starts.append(UInt8(text.count & 0xff))
+                starts.append(UInt8(text.count >> 8))
+                starts.append(contentsOf: text)
+                count += 1
             }
-            for picture in file.pictures {
-                laid.pictureFile.append(index)
-                laid.pictureUnit.append(contentsOf: picture)
-            }
-            laid.rareMarks.append(contentsOf: file.words)
-            laid.rareStarts.append(laid.rareMarks.count)
-            if file.owed { laid.owed.append(index) }
+            made.passages = (HalfFloats.data(numbers), count, starts, read.words.withUnsafeBufferPointer { Data(buffer: $0) })
         }
-        return laid
+        if let pictures = read.pictures {
+            var numbers: [Float] = []
+            var count = 0
+            for picture in pictures where pictureSize > 0 && picture.count == pictureSize {
+                numbers.append(contentsOf: picture)
+                count += 1
+            }
+            made.pictures = (HalfFloats.data(numbers), count)
+        }
+        return made
+    }
+
+    /// Takes what was read of a file as the index's own, in place of what it held of it: the rows are added
+    /// at the end of the four files, and what the index held of the file before is no longer pointed at. A
+    /// file that gave no passage goes from the index. False when the rows could not be written (the disk
+    /// is full): what the index held of the file then stays, and the next build reads it again. (Called
+    /// with the lock held.)
+    @discardableResult
+    private func take(_ read: Packed) -> Bool {
+        var entry = held[read.path] ?? Self.held(at: read.path, stamp: read.stamp)
+        if let passages = read.passages {
+            guard passages.count > 0 else {
+                set(nil, for: read.path)
+                return true
+            }
+            guard let rows = vectorFile.append(passages.rows), let starts = startFile.append(passages.starts),
+                  let words = wordFile.append(passages.words) else { return false }
+            let width = embedding.dimension * 2
+            entry.passages = (rows / width)..<(rows / width + passages.count)
+            entry.starts = starts..<(starts + passages.starts.count)
+            entry.words = (words / 8)..<((words + passages.words.count) / 8)
+        }
+        if let pictures = read.pictures {
+            if pictures.count == 0 {
+                entry.pictures = 0..<0
+            } else {
+                guard let rows = shownFile.append(pictures.rows) else { return false }
+                let width = pictures.rows.count / pictures.count
+                entry.pictures = (rows / width)..<(rows / width + pictures.count)
+            }
+            entry.shown = read.shown
+        }
+        guard !entry.passages.isEmpty else {
+            set(nil, for: read.path)
+            return true
+        }
+        entry.stamp = read.stamp
+        entry.owed = read.owed
+        set(entry, for: read.path)
+        return true
     }
 
     /// What a look keeps of the documents it meets on its way through the folders: of each of the two sorts
@@ -2056,14 +2202,12 @@ public final class SemanticIndex: @unchecked Sendable {
         DocumentText.kind(of: url) == .media && DocumentText.movieEndings.contains(url.pathExtension.lowercased())
     }
 
-    /// What the picture model makes of a few pictures out of a film, each at length 1. A film that is as it
-    /// was the last time (the same size and date) is not read again.
+    /// What the picture model makes of a few pictures out of a film, each at length 1.
     /// `owed`: the model could not be run on any of its pictures this time, so the film is owed its reading.
-    private func shown(ofFilm url: URL, stamp: Stamp, by pictures: any PictureEmbedding) -> (vectors: [[Float]], owed: Bool) {
-        if let known = lock.withLock({ filmsShown[url.path] }), known.stamp == stamp { return (known.vectors, false) }
+    private static func shown(ofFilm url: URL, frames: @Sendable (URL) -> [CGImage], by pictures: any PictureEmbedding) -> (vectors: [[Float]], owed: Bool) {
         var vectors: [[Float]] = []
         var failed = false
-        for frame in filmFrames(url) {
+        for frame in frames(url) {
             switch pictures.reading(ofPicture: frame) {
             case .shown(let vector): vectors.append(Self.unitVector(vector, centre: []))
             case .nothing: break
@@ -2072,72 +2216,7 @@ public final class SemanticIndex: @unchecked Sendable {
         }
         // (What a failed model gave is not kept as the film's reading.)
         if vectors.isEmpty, failed { return ([], true) }
-        lock.withLock { filmsShown[url.path] = (stamp, vectors) }
         return (vectors, false)
-    }
-
-    /// While a build runs: what it has read so far is searched, with the changed documents not read again yet
-    /// still found by their earlier passages. Nothing is saved: the build saves when it is done.
-    private func makeSearchable(_ read: [Read], keepingEarlier earlier: [String: Read]) {
-        let done = Set(read.map(\.path))
-        let waiting = earlier.filter { !done.contains($0.key) }.map(\.value)
-        let laid = Self.laidOut(read + waiting)
-        lock.lock()
-        adopt(laid)
-        lock.unlock()
-    }
-
-    /// Takes the passages as the index's own and makes them ready to be compared. (Called with the lock held.)
-    private func adopt(_ laid: Laid) {
-        let (files, stamps, passageFile, snippets, vectors) = (laid.files, laid.stamps, laid.passageFile, laid.snippets, laid.vectors)
-        let dimension = embedding.dimension
-        let count = dimension > 0 ? vectors.count / dimension : 0
-        pictureFile = laid.pictureFile
-        pictureUnit = laid.pictureUnit
-        picturesOwed = Set(laid.owed.lazy.filter { $0 >= 0 && $0 < laid.files.count }.map { laid.files[$0] })
-        // (Which of the files the picture model read are PDFs, whose pictures are scanned pages.)
-        let read = Set(laid.pictureFile)
-        let pdfs = read.filter { $0 >= 0 && $0 < laid.files.count && DocumentText.kind(of: URL(fileURLWithPath: laid.files[$0])) == .pdf }
-        pictureIsPage = laid.pictureFile.map { pdfs.contains($0) }
-        state.pictures = read.count - pdfs.count
-        // (Films no longer in the index are forgotten.)
-        let held = Set(laid.files)
-        filmsShown = filmsShown.filter { held.contains($0.key) }
-        if laid.rareStarts.count == laid.files.count + 1, laid.rareStarts.last == laid.rareMarks.count {
-            rareMarks = laid.rareMarks
-            rareStarts = laid.rareStarts
-        } else {
-            rareMarks = []
-            rareStarts = [Int](repeating: 0, count: laid.files.count + 1)
-        }
-        self.files = files
-        self.stamps = stamps
-        names = files.map { path in
-            let url = URL(fileURLWithPath: path)
-            return (Self.words(ofName: url.deletingPathExtension().lastPathComponent), url.pathExtension.lowercased())
-        }
-        self.passageFile = passageFile
-        self.snippets = snippets
-        self.vectors = embedding.needsCentring ? vectors : []
-        var centre = [Float](repeating: 0, count: dimension)
-        if embedding.needsCentring {
-            for row in 0..<count {
-                for column in 0..<dimension { centre[column] += vectors[row * dimension + column] }
-            }
-            if count > 0 { for column in 0..<dimension { centre[column] /= Float(count) } }
-        }
-        self.centre = centre
-        var unit = [Float](repeating: 0, count: count * dimension)
-        for row in 0..<count {
-            let made = Self.unitVector(Array(vectors[(row * dimension)..<((row + 1) * dimension)]), centre: centre)
-            unit.replaceSubrange((row * dimension)..<((row + 1) * dimension), with: made)
-        }
-        self.unit = unit
-        state.files = files.count
-        state.passages = count
-        state.model = embedding.name
-        state.closeScore = embedding.closeScore
-        state.revision += 1
     }
 
     /// A vector with the mean taken off, at length 1 (all zeros when nothing is left).
@@ -2227,113 +2306,165 @@ public final class SemanticIndex: @unchecked Sendable {
         guard !asked.isEmpty, let raw = embedding.vector(for: asked, isQuery: true) else { return [] }
         lock.lock()
         let dimension = embedding.dimension
-        let count = dimension > 0 ? unit.count / dimension : 0
-        let unit = self.unit, centre = self.centre, files = self.files, passageFile = self.passageFile, snippets = self.snippets
-        let names = self.names
-        let pictureFile = self.pictureFile, pictureUnit = self.pictureUnit, pictureIsPage = self.pictureIsPage
-        let rareMarks = self.rareMarks, rareStarts = self.rareStarts
+        // What the index holds at this moment: its files, and the four files of rows as far as they go now.
+        // (Rows added while the search runs are not looked at, and none that is there is ever changed.)
+        let files = Array(held)
+        let vectors = vectorFile.view, starts = startFile.view, shown = shownFile.view, marks = wordFile.view
+        let centre = centreNow
+        let shownCount = self.shownCount
         let pictures = self.pictures
         lock.unlock()
-        guard count > 0, raw.count == dimension else { return [] }
-        let wanted = Self.unitVector(raw, centre: centre)
-        var scores = [Float](repeating: 0, count: count)
-        vDSP_mmul(unit, 1, wanted, 1, &scores, 1, vDSP_Length(count), 1, vDSP_Length(dimension))
+        let count = dimension > 0 ? vectors.count / (dimension * 2) : 0
+        guard !files.isEmpty, count > 0, raw.count == dimension else { return [] }
+        let wanted = Self.unitVector(raw, centre: centre ?? [])
+        let scores = HalfRows.closeness(of: vectors, rows: count, width: dimension, to: wanted, centre: centre)
         // For each file: its best score, the passage that gave its best score among passages (whose start is
         // shown), and the picture, when what the picture shows is what scored best.
-        var best: [Int: (score: Float, passage: Int, picture: Int?)] = [:]
-        for passage in 0..<count {
-            let file = passageFile[passage]
-            if let known = best[file], known.score >= scores[passage] { continue }
-            best[file] = (scores[passage], passage, nil)
+        var best = [(score: Float, passage: Int, picture: Int?)?](repeating: nil, count: files.count)
+        for (place, file) in files.enumerated() {
+            for passage in file.value.passages where passage < count {
+                if let known = best[place], known.score >= scores[passage] { continue }
+                best[place] = (scores[passage], passage, nil)
+            }
         }
         let pictureSize = pictures?.dimension ?? 0
-        if let pictures, pictureSize > 0, !pictureFile.isEmpty, pictureUnit.count == pictureFile.count * pictureSize,
-           let words = pictures.vector(forWords: asked), words.count == pictureSize {
+        let shownRows = pictureSize > 0 ? shown.count / (pictureSize * 2) : 0
+        if let pictures, shownCount > 0, shownRows > 0, let words = pictures.vector(forWords: asked), words.count == pictureSize {
             let sought = Self.unitVector(words, centre: [])
-            var closeness = [Float](repeating: 0, count: pictureFile.count)
-            vDSP_mmul(pictureUnit, 1, sought, 1, &closeness, 1, vDSP_Length(pictureFile.count), 1, vDSP_Length(pictureSize))
-            for (picture, file) in pictureFile.enumerated() {
-                // Where the text model has no mark for a close match (the general model), the two models'
-                // scores cannot be laid side by side: a picture then counts only when the picture model
-                // itself calls it close, and not for every question it lies somewhere near.
-                if embedding.closeScore == nil, let mark = pictures.close, closeness[picture] < mark { continue }
-                var score = Self.score(ofPictureAt: closeness[picture], by: pictures, besideTextCloseAt: embedding.closeScore)
-                if picture < pictureIsPage.count, pictureIsPage[picture] { score -= Self.pageOffset }
-                guard let known = best[file] else { continue }
-                if score > known.score { best[file] = (score, known.passage, picture) }
-            }
-        }
-        // Exact words: the rare words asked for, and which files hold them.
-        let sought = Array(Set(RareWords.words(in: asked).filter { RareWords.isRare($0, cost: embedding.cost) }.map(RareWords.mark)))
-        if wordsWeight > 0, !sought.isEmpty, rareStarts.count == files.count + 1 {
-            var raised: [(file: Int, by: Float)] = []
-            rareMarks.withUnsafeBufferPointer { all in
-                for file in best.keys {
-                    let held = sought.filter { Self.holds(all, from: rareStarts[file], to: rareStarts[file + 1], $0) }.count
-                    if held > 0 {
-                        let share = Float(held) / Float(sought.count)
-                        raised.append((file, wordsWeight * share * share))
-                    }
+            let closeness = HalfRows.closeness(of: shown, rows: shownRows, width: pictureSize, to: sought)
+            for (place, file) in files.enumerated() {
+                for picture in file.value.pictures where picture < shownRows {
+                    // Where the text model has no mark for a close match (the general model), the two models'
+                    // scores cannot be laid side by side: a picture then counts only when the picture model
+                    // itself calls it close, and not for every question it lies somewhere near.
+                    if embedding.closeScore == nil, let mark = pictures.close, closeness[picture] < mark { continue }
+                    var score = Self.score(ofPictureAt: closeness[picture], by: pictures, besideTextCloseAt: embedding.closeScore)
+                    if file.value.isPDF { score -= Self.pageOffset }
+                    guard let known = best[place] else { continue }
+                    if score > known.score { best[place] = (score, known.passage, picture) }
                 }
             }
-            for (file, by) in raised {
-                if let known = best[file] { best[file] = (known.score + by, known.passage, known.picture) }
+        }
+        // Exact words: the rare words asked for, and which files hold them. The files' words are read a
+        // stretch of their file at a time, in the order they lie in it.
+        let sought = Array(Set(RareWords.words(in: asked).filter { RareWords.isRare($0, cost: embedding.cost) }.map(RareWords.mark)))
+        if wordsWeight > 0, !sought.isEmpty {
+            let all = marks.count / 8
+            var stretch: [UInt64] = []
+            var stretchStart = 0
+            for place in files.indices.sorted(by: { files[$0].value.words.lowerBound < files[$1].value.words.lowerBound }) {
+                let words = files[place].value.words
+                guard let known = best[place], !words.isEmpty, words.upperBound <= all else { continue }
+                if words.lowerBound < stretchStart || words.upperBound > stretchStart + stretch.count {
+                    let length = min(max(words.count, 1 << 17), all - words.lowerBound)
+                    stretch = [UInt64](repeating: 0, count: length)
+                    stretchStart = words.lowerBound
+                    let read = stretch.withUnsafeMutableBytes { bytes in
+                        bytes.baseAddress.map { marks.read((stretchStart * 8)..<((stretchStart + length) * 8), into: $0) } ?? false
+                    }
+                    if !read {
+                        stretch = []
+                        continue
+                    }
+                }
+                let holds = stretch.withUnsafeBufferPointer { kept in
+                    sought.filter { Self.holds(kept, from: words.lowerBound - stretchStart, to: words.upperBound - stretchStart, $0) }.count
+                }
+                if holds > 0 {
+                    let share = Float(holds) / Float(sought.count)
+                    best[place] = (known.score + wordsWeight * share * share, known.passage, known.picture)
+                }
             }
         }
         // The files named by what was typed, the most fully named first, the closer one first among equals.
         var named: [(file: Int, share: Float, score: Float)] = []
         let typed = namesFirst ? Self.words(ofName: asked) : []
         if !typed.isEmpty {
-            for (file, name) in names.enumerated() {
-                if let share = Self.share(ofName: name.words, ending: name.ending, typed: typed), let found = best[file] {
-                    named.append((file, share, found.score))
+            for (place, file) in files.enumerated() {
+                if let share = Self.share(ofName: file.value.name, ending: file.value.ending, typed: typed), let found = best[place] {
+                    named.append((place, share, found.score))
                 }
             }
-            named.sort { ($0.share, $0.score) > ($1.share, $1.score) }
+            named.sort { ($0.share, $0.score) != ($1.share, $1.score) ? ($0.share, $0.score) > ($1.share, $1.score) : files[$0.file].key < files[$1.file].key }
             named = Array(named.prefix(limit))
         }
         let byName = Set(named.map(\.file))
-        // (Ties go by the file's place, so that the same search lists the same way every time.)
-        var listed = Array(best.filter { !byName.contains($0.key) }
-            .sorted { $0.value.score != $1.value.score ? $0.value.score > $1.value.score : $0.key < $1.key }.prefix(limit - named.count))
+        // (Ties go by the file's path, so that the same search lists the same way every time.)
+        var listed: [(file: Int, found: (score: Float, passage: Int, picture: Int?))] = files.indices.compactMap { place in
+            byName.contains(place) ? nil : best[place].map { (place, $0) }
+        }
+        listed.sort { $0.found.score != $1.found.score ? $0.found.score > $1.found.score : files[$0.file].key < files[$1.file].key }
+        listed = Array(listed.prefix(max(0, limit - named.count)))
         if let alike {
-            var front: [(key: Int, value: (score: Float, passage: Int, picture: Int?))] = []
-            var held: [(key: Int, value: (score: Float, passage: Int, picture: Int?))] = []
-            unit.withUnsafeBufferPointer { all in
-                pictureUnit.withUnsafeBufferPointer { shown in
-                    guard let base = all.baseAddress else { return }
-                    for candidate in listed {
-                        // Two files found by their words are alike when the passages are; two found by
-                        // what they show, when the pictures are; one of each is not compared, nor a film
-                        // with a picture (a film that holds a picture is no copy of it).
-                        let isAlike = front.contains { other in
-                            var closeness: Float = 0
-                            if let first = candidate.value.picture, let second = other.value.picture, let pictures = shown.baseAddress,
-                               Self.isFilm(URL(fileURLWithPath: files[candidate.key])) == Self.isFilm(URL(fileURLWithPath: files[other.key])) {
-                                vDSP_dotpr(pictures + first * pictureSize, 1, pictures + second * pictureSize, 1, &closeness, vDSP_Length(pictureSize))
-                            } else if candidate.value.picture == nil, other.value.picture == nil {
-                                vDSP_dotpr(base + candidate.value.passage * dimension, 1, base + other.value.passage * dimension, 1, &closeness, vDSP_Length(dimension))
-                            }
-                            return closeness >= alike
-                        }
-                        if isAlike { held.append(candidate) } else { front.append(candidate) }
-                    }
-                }
+            var front: [(file: Int, found: (score: Float, passage: Int, picture: Int?))] = []
+            var back: [(file: Int, found: (score: Float, passage: Int, picture: Int?))] = []
+            // The vectors of the passages and pictures compared, each read once, ready to be compared.
+            var passagesRead: [Int: [Float]] = [:]
+            var picturesRead: [Int: [Float]] = [:]
+            func passage(_ row: Int) -> [Float] {
+                if let known = passagesRead[row] { return known }
+                let read = HalfRows.row(row, of: vectors, width: dimension, centre: centre) ?? []
+                passagesRead[row] = read
+                return read
             }
-            listed = front + held
+            func picture(_ row: Int) -> [Float] {
+                if let known = picturesRead[row] { return known }
+                let read = HalfRows.row(row, of: shown, width: pictureSize) ?? []
+                picturesRead[row] = read
+                return read
+            }
+            for candidate in listed {
+                // Two files found by their words are alike when the passages are; two found by what they
+                // show, when the pictures are; one of each is not compared, nor a film with a picture (a
+                // film that holds a picture is no copy of it).
+                let isAlike = front.contains { other in
+                    var closeness: Float = 0
+                    if let first = candidate.found.picture, let second = other.found.picture,
+                       Self.isFilm(URL(fileURLWithPath: files[candidate.file].key)) == Self.isFilm(URL(fileURLWithPath: files[other.file].key)) {
+                        let one = picture(first), two = picture(second)
+                        if pictureSize > 0, one.count == pictureSize, two.count == pictureSize { vDSP_dotpr(one, 1, two, 1, &closeness, vDSP_Length(pictureSize)) }
+                    } else if candidate.found.picture == nil, other.found.picture == nil {
+                        let one = passage(candidate.found.passage), two = passage(other.found.passage)
+                        if one.count == dimension, two.count == dimension { vDSP_dotpr(one, 1, two, 1, &closeness, vDSP_Length(dimension)) }
+                    }
+                    return closeness >= alike
+                }
+                if isAlike { back.append(candidate) } else { front.append(candidate) }
+            }
+            listed = front + back
+        }
+        func start(of passage: Int, in file: Int) -> String {
+            Self.start(ofPassage: passage - files[file].value.passages.lowerBound, among: files[file].value.starts, of: starts)
         }
         let first = named.compactMap { entry in
-            best[entry.file].map { SemanticMatch(url: URL(fileURLWithPath: files[entry.file]), score: $0.score, snippet: snippets[$0.passage], byName: true) }
+            best[entry.file].map { SemanticMatch(url: URL(fileURLWithPath: files[entry.file].key), score: $0.score, snippet: start(of: $0.passage, in: entry.file), byName: true) }
         }
-        return first + listed.map { file, found in
-            SemanticMatch(url: URL(fileURLWithPath: files[file]), score: found.score, snippet: snippets[found.passage])
+        return first + listed.map { entry in
+            SemanticMatch(url: URL(fileURLWithPath: files[entry.file].key), score: entry.found.score, snippet: start(of: entry.found.passage, in: entry.file))
         }
+    }
+
+    /// How one of a file's passages starts: the starts lie one after another in the file of starts, each
+    /// behind its length (two bytes).
+    private static func start(ofPassage passage: Int, among range: Range<Int>, of starts: GrowingFile.View) -> String {
+        guard passage >= 0, let bytes = starts.bytes(range) else { return "" }
+        var at = 0
+        var index = 0
+        while at + 2 <= bytes.count {
+            let length = Int(bytes[at]) | Int(bytes[at + 1]) << 8
+            at += 2
+            guard at + length <= bytes.count else { break }
+            if index == passage { return String(decoding: bytes[at..<(at + length)], as: UTF8.self) }
+            at += length
+            index += 1
+        }
+        return ""
     }
 
     /// Gets the picture model ready to be asked for words (it loads when first used, which takes a moment):
     /// called when a search is likely to follow.
     public func prepareToSearch() {
-        let model = lock.withLock { pictureFile.isEmpty ? nil : pictures }
+        let model = lock.withLock { shownCount == 0 ? nil : pictures }
         model?.prepare()
     }
 
@@ -2370,16 +2501,19 @@ public final class SemanticIndex: @unchecked Sendable {
 
     // MARK: Keeping
 
+    /// The index as it was kept before the ledger (versions 4 to 6: index.json beside three files of
+    /// numbers, all read into memory when the program started and written whole at every save). One kept
+    /// that way is taken up once (`takeUpEarlier`) and kept the new way from then on.
     private struct Saved: Codable {
-        /// Raised when what is embedded changes (2: the folders and the name in front of each passage,
+        /// Raised when what is embedded changed (2: the folders and the name in front of each passage,
         /// passages by the model's own measure with an overlap, a passage for a file without text; 3: many
         /// more kinds of file, and the kind named after the file's name; 4: each file's size and date, so
         /// that a file that has not changed is not read again; 5: what is said in films and recordings in
         /// passages of 120 words; 6: each file's rare words, the pictures as the picture model reads them, and
         /// the vectors in 16 bits a number: an earlier index is taken up with everything read again, and one
         /// made with another picture model or with none with its pictures read again).
-        static let current = 6
-        var version = Saved.current
+        static let last = 6
+        var version: Int
         var model: String
         var dimension: Int
         var files: [String]
@@ -2393,130 +2527,344 @@ public final class SemanticIndex: @unchecked Sendable {
         var pictureFile: [Int]?
         /// Where each file's rare words begin in the row of them (one more entry than there are files).
         var wordStarts: [Int]?
-        /// The files the picture model has yet to read (`picturesOwed`).
+        /// The files the picture model has yet to read.
         var owed: [Int]?
         /// True when the picture model also read the scanned pages of the PDFs (or owes them that); nil for
         /// an index kept before it did, and for one kept without a picture model.
         var pages: Bool?
-        /// What this save's three files of numbers are named after ("vectors-<set>.bin" and so on); nil
+        /// What that save's three files of numbers are named after ("vectors-<set>.bin" and so on); nil
         /// for an index kept before they were (then "vectors.bin", "pictures.bin", "words.bin").
         var set: String?
     }
-
-    /// The three files of numbers kept beside index.json, by what they hold.
-    private static let numberFiles = ["vectors", "pictures", "words"]
 
     private static func numberFile(_ kind: String, set: String?, in folder: URL) -> URL {
         folder.appendingPathComponent(set.map { "\(kind)-\($0).bin" } ?? "\(kind).bin")
     }
 
-    /// Keeps the index on disk. The three files of numbers are written first, under names of this save's
-    /// own, and index.json, which names them, last and in one step: so the four always belong together,
-    /// whatever happens in between (the disk fills, the program is ended). An earlier save's files go once
-    /// the new index.json is in place.
-    private func save(seconds: Double) {
+    /// A new, empty file of rows in the index's folder, under a name of its own; nil when it cannot be made.
+    private static func newFile(_ kind: String, in folder: URL) -> GrowingFile? {
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let name = String(UUID().uuidString.prefix(8)).lowercased()
+        return GrowingFile(at: folder.appendingPathComponent("\(kind)-\(name).bin"))
+    }
+
+    /// Four new, empty files of rows (`IndexLedger.kinds`): in the folder, or in memory; nil when they cannot
+    /// all be made in the folder.
+    private static func newFiles(in folder: URL?) -> [GrowingFile]? {
+        guard let folder else { return IndexLedger.kinds.map { _ in GrowingFile() } }
+        let made = IndexLedger.kinds.compactMap { newFile($0, in: folder) }
+        guard made.count == IndexLedger.kinds.count else {
+            remove(made)
+            return nil
+        }
+        return made
+    }
+
+    private static func remove(_ files: [GrowingFile]) {
+        for file in files { if let url = file.url { try? FileManager.default.removeItem(at: url) } }
+    }
+
+    /// Whether a file in the index's folder is one the index made: a file of rows, or the index as it was
+    /// kept before the ledger.
+    private static func isOfTheIndex(_ name: String) -> Bool {
+        name == "index.json" || (name.hasSuffix(".bin") && IndexLedger.kinds.contains { name == "\($0).bin" || name.hasPrefix("\($0)-") })
+    }
+
+    /// The four files are made on the disk the first time something is to be kept in them (an index taken
+    /// up from the disk has them already). Where they cannot be made, the index stays in memory. (Called
+    /// with the lock held.)
+    private func putFilesOnDisk() {
+        guard let folder, vectorFile.url == nil, vectorFile.end == 0, startFile.end == 0, shownFile.end == 0, wordFile.end == 0,
+              let made = Self.newFiles(in: folder) else { return }
+        (vectorFile, startFile, shownFile, wordFile) = (made[0], made[1], made[2], made[3])
+    }
+
+    /// Keeps the index on disk. What was added to the four files since the last time is written through to
+    /// the disk; then the ledger, which names the files and says where each file's rows lie, is written in
+    /// one step. So the ledger and the rows always belong together, whatever happens in between (the disk
+    /// fills, the program is ended), and keeping costs what was read since the last time and the ledger,
+    /// never the whole index. The files an earlier ledger named go once the new one is in place.
+    private func keep(seconds: Double) {
         guard let folder else { return }
         lock.lock()
-        let set = String(UUID().uuidString.prefix(8)).lowercased()
-        let owed = files.indices.filter { picturesOwed.contains(files[$0]) }
-        let saved = Saved(model: embedding.name, dimension: embedding.dimension, files: files, stamps: stamps, passageFile: passageFile,
-                          snippets: snippets, seconds: seconds, pictureModel: pictures?.name, pictureDimension: pictures?.dimension,
-                          pictureFile: pictures == nil ? nil : pictureFile, wordStarts: rareStarts, owed: owed.isEmpty ? nil : owed,
-                          pages: pictures == nil ? nil : true, set: set)
-        let numbers = keptVectors
-        let shown = pictures == nil ? [] : pictureUnit
-        let marks = rareMarks
-        lock.unlock()
-        let disk = FileManager.default
-        try? disk.createDirectory(at: folder, withIntermediateDirectories: true)
-        guard let json = try? JSONEncoder().encode(saved) else { return }
-        // The vectors are kept in 16 bits a number (`HalfFloats`).
-        let parts: [(String, Data)] = [("vectors", HalfFloats.data(numbers)), ("pictures", HalfFloats.data(shown)),
-                                       ("words", marks.withUnsafeBufferPointer { Data(buffer: $0) })]
-        do {
-            for (kind, data) in parts { try data.write(to: Self.numberFile(kind, set: set, in: folder), options: .atomic) }
-            try json.write(to: folder.appendingPathComponent("index.json"), options: .atomic)
-        } catch {
-            // What was not kept whole is not kept at all: the earlier save stays as it is.
-            for (kind, _) in parts { try? disk.removeItem(at: Self.numberFile(kind, set: set, in: folder)) }
+        let files = [vectorFile, startFile, shownFile, wordFile]
+        let names = files.compactMap { $0.url?.lastPathComponent }
+        guard names.count == files.count else {
+            lock.unlock()
             return
         }
-        let mine = Set(Self.numberFiles.map { Self.numberFile($0, set: set, in: folder).lastPathComponent })
-        for name in (try? disk.contentsOfDirectory(atPath: folder.path)) ?? []
-        where name.hasSuffix(".bin") && !mine.contains(name) && Self.numberFiles.contains(where: { name == "\($0).bin" || name.hasPrefix("\($0)-") }) {
-            try? disk.removeItem(at: folder.appendingPathComponent(name))
+        let entries = held.map { path, entry in
+            IndexLedger.Entry(path: path, size: entry.stamp.size, modified: entry.stamp.modified, passages: entry.passages, starts: entry.starts,
+                              pictures: entry.pictures, words: entry.words, owed: entry.owed, shown: entry.shown.map { ($0.size, $0.modified) })
+        }
+        let ledger = IndexLedger(model: embedding.name, dimension: embedding.dimension, pictureModel: pictures?.name, pictureDimension: pictures?.dimension ?? 0,
+                                 seconds: seconds, names: names, ends: files.map(\.end), centre: embedding.needsCentring ? centreSum : [],
+                                 entries: entries.sorted { $0.path < $1.path })
+        lock.unlock()
+        for file in files { file.sync() }
+        guard ledger.write(in: folder) else { return }
+        let mine = Set(names)
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !mine.contains(name) && Self.isOfTheIndex(name) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
         }
     }
 
-    /// Takes up the index kept on disk. False when there is none that fits this model.
-    @discardableResult
-    public func load() -> Bool {
-        let pictures = lock.withLock { self.pictures }
-        guard let folder, let json = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
-              let saved = try? JSONDecoder().decode(Saved.self, from: json), (4...Saved.current).contains(saved.version),
-              saved.model == embedding.name, saved.dimension == embedding.dimension,
-              let data = try? Data(contentsOf: Self.numberFile("vectors", set: saved.set, in: folder)),
-              // (An index kept before version 6 has its vectors in 32 bits a number.)
-              data.count == saved.passageFile.count * saved.dimension * (saved.version == Saved.current ? 2 : MemoryLayout<Float>.size),
-              saved.snippets.count == saved.passageFile.count, saved.stamps.count == saved.files.count,
-              saved.passageFile.allSatisfy({ $0 >= 0 && $0 < saved.files.count }) else { return false }
-        let numbers = saved.version == Saved.current ? HalfFloats.floats(data) : data.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
-        var laid = Laid(files: saved.files, stamps: saved.stamps, passageFile: saved.passageFile, snippets: saved.snippets, vectors: numbers)
-        // Each file's rare words. An index kept before they were (or whose words do not add up) is taken
-        // up as it is, found as before, and everything in it is read again by the next build.
-        if saved.version == Saved.current, let starts = saved.wordStarts, starts.count == saved.files.count + 1, starts.first == 0,
-           zip(starts, starts.dropFirst()).allSatisfy({ $0 <= $1 }),
-           let kept = try? Data(contentsOf: Self.numberFile("words", set: saved.set, in: folder)), kept.count == (starts.last ?? 0) * MemoryLayout<UInt64>.size {
-            laid.rareMarks = kept.withUnsafeBytes { Array($0.bindMemory(to: UInt64.self)) }
-            laid.rareStarts = starts
-        } else {
-            laid.rareStarts = [Int](repeating: 0, count: laid.files.count + 1)
-            for place in laid.stamps.indices { laid.stamps[place] = .unfinished }
+    /// Writes the four files anew without what no file in the index points at any more, when such leftovers
+    /// have come to more than half of what one of them holds that is pointed at (and to more than
+    /// `tidiesFrom` bytes): a file that is read again leaves its earlier rows behind, and one that is gone
+    /// all of them. Each file's rows are copied as they are, in the order of the paths, with never more
+    /// than one file's in memory; whoever is searching goes on reading the files as they were.
+    private func tidy() {
+        lock.lock()
+        let pictureSize = pictures?.dimension ?? 0
+        // How many bytes a row of each of the four files is.
+        let units = [embedding.dimension * 2, 1, pictureSize * 2, 8]
+        let files = [vectorFile, startFile, shownFile, wordFile]
+        let pointedAt = [passageCount * units[0], startBytes, shownCount * units[2], wordCount * 8]
+        guard zip(files, pointedAt).contains(where: { $0.end - $1 > max($1 / 2, tidiesFrom) }) else {
+            lock.unlock()
+            return
         }
-        // The pictures as the picture model read them, when they were read with the one in use now.
-        var picturesKept = false
-        if let pictures, saved.pictureModel == pictures.name, saved.pictureDimension == pictures.dimension, let which = saved.pictureFile,
-           which.allSatisfy({ $0 >= 0 && $0 < saved.files.count }),
-           let shown = try? Data(contentsOf: Self.numberFile("pictures", set: saved.set, in: folder)),
-           shown.count == which.count * pictures.dimension * 2 {
-            laid.pictureFile = which
-            // (Back from 16 bits a number, each is brought to length 1 again.)
-            let size = pictures.dimension
-            let halves = HalfFloats.floats(shown)
-            laid.pictureUnit.reserveCapacity(halves.count)
-            for picture in 0..<which.count { laid.pictureUnit.append(contentsOf: Self.unitVector(Array(halves[(picture * size)..<((picture + 1) * size)]), centre: [])) }
-            picturesKept = true
+        let before = held
+        let views = files.map(\.view)
+        let folder = vectorFile.url == nil ? nil : self.folder
+        lock.unlock()
+        guard let made = Self.newFiles(in: folder) else { return }
+        var moved: [String: Held] = [:]
+        moved.reserveCapacity(before.count)
+        var whole = true
+        func move(_ rows: Range<Int>, of file: Int) -> Range<Int>? {
+            guard !rows.isEmpty else { return 0..<0 }
+            let unit = units[file]
+            guard unit > 0, let bytes = views[file].bytes((rows.lowerBound * unit)..<(rows.upperBound * unit)),
+                  let start = bytes.withUnsafeBytes({ made[file].append($0) }) else { return nil }
+            return (start / unit)..<(start / unit + rows.count)
         }
-        if pictures != nil, !picturesKept {
-            // Read without the picture model, or with another: the next build reads the pictures again
-            // (only them), and looks at the PDFs' pages for scans to read.
-            for (place, path) in laid.files.enumerated() {
-                let url = URL(fileURLWithPath: path)
-                let kind = DocumentText.kind(of: url)
-                if kind == .picture || Self.isFilm(url) { laid.stamps[place] = .unfinished }
-                if kind == .pdf { laid.owed.append(place) }
+        for path in before.keys.sorted() {
+            guard var entry = before[path] else { continue }
+            guard let passages = move(entry.passages, of: 0), let starts = move(entry.starts, of: 1), let pictures = move(entry.pictures, of: 2),
+                  let words = move(entry.words, of: 3) else {
+                whole = false
+                break
             }
-        } else if pictures == nil, saved.pictureModel != nil {
-            // Read with a picture model, and none is in use now: the pictures were read without the few
-            // words for what they show, so the next build reads them again with those.
-            for (place, path) in laid.files.enumerated() where DocumentText.kind(of: URL(fileURLWithPath: path)) == .picture {
-                laid.stamps[place] = .unfinished
-            }
-        } else if picturesKept {
-            laid.owed = (saved.owed ?? []).filter { $0 >= 0 && $0 < laid.files.count }
-            // Kept before the picture model read the scanned pages of PDFs: the PDFs are owed that.
-            if saved.pages != true {
-                let owed = Set(laid.owed)
-                for (place, path) in laid.files.enumerated() where !owed.contains(place) && DocumentText.kind(of: URL(fileURLWithPath: path)) == .pdf {
-                    laid.owed.append(place)
-                }
-            }
+            (entry.passages, entry.starts, entry.pictures, entry.words) = (passages, starts, pictures, words)
+            moved[path] = entry
         }
         lock.lock()
-        adopt(laid)
-        state.seconds = saved.seconds
+        // (Nothing was read meanwhile: only a build adds to the index, and this is the end of one.)
+        let now = [vectorFile, startFile, shownFile, wordFile]
+        guard whole, held.count == before.count, zip(now, zip(files, views)).allSatisfy({ $0 === $1.0 && $0.end == $1.1.count }) else {
+            lock.unlock()
+            Self.remove(made)
+            return
+        }
+        (vectorFile, startFile, shownFile, wordFile) = (made[0], made[1], made[2], made[3])
+        held = moved
+        let seconds = state.seconds
+        lock.unlock()
+        keep(seconds: seconds)
+    }
+
+    /// Takes up the index kept on disk. False when there is none that fits this model. Nothing of the
+    /// passages is read: the ledger says where each file's rows lie, and a search reads them from there.
+    /// Where there is no ledger that can be taken up, an index kept the earlier way is (an earlier Explorer
+    /// run in between keeps its own and clears away files of this one's).
+    @discardableResult
+    public func load() -> Bool {
+        guard let folder else { return false }
+        if let ledger = IndexLedger.read(in: folder), takeUp(ledger, in: folder) { return true }
+        return takeUpEarlier(in: folder)
+    }
+
+    private func takeUp(_ ledger: IndexLedger, in folder: URL) -> Bool {
+        let dimension = embedding.dimension
+        let units = [dimension * 2, 1, ledger.pictureDimension * 2, 8]
+        guard ledger.model == embedding.name, ledger.dimension == dimension, dimension > 0, ledger.names.count == units.count, ledger.ends.count == units.count,
+              ledger.names.allSatisfy({ Self.isOfTheIndex($0) && !$0.contains("/") }), Set(ledger.names).count == units.count,
+              zip(ledger.ends, units).allSatisfy({ $1 > 0 ? $0 % $1 == 0 : $0 == 0 }),
+              !embedding.needsCentring || ledger.centre.count == dimension || ledger.entries.isEmpty else { return false }
+        // The four files as the ledger names them, each holding at least what the ledger counts. (A file
+        // of some other name does not stand in for one that is gone.)
+        let files = zip(ledger.names, ledger.ends).compactMap { name, end -> GrowingFile? in
+            let url = folder.appendingPathComponent(name)
+            return FileManager.default.fileExists(atPath: url.path) ? GrowingFile(at: url, end: end) : nil
+        }
+        guard files.count == units.count else { return false }
+        let rows = zip(ledger.ends, units).map { $1 > 0 ? $0 / $1 : 0 }
+        var taken: [String: Held] = [:]
+        taken.reserveCapacity(ledger.entries.count)
+        for entry in ledger.entries {
+            guard !entry.passages.isEmpty, entry.passages.upperBound <= rows[0], entry.starts.upperBound <= rows[1], entry.pictures.upperBound <= rows[2],
+                  entry.words.upperBound <= rows[3], taken[entry.path] == nil else { return false }
+            var made = Self.held(at: entry.path, stamp: Stamp(size: entry.size, modified: entry.modified))
+            (made.passages, made.starts, made.pictures, made.words) = (entry.passages, entry.starts, entry.pictures, entry.words)
+            made.owed = entry.owed
+            made.shown = entry.shown.map { Stamp(size: $0.size, modified: $0.modified) }
+            taken[entry.path] = made
+        }
+        lock.lock()
+        (vectorFile, startFile, shownFile, wordFile) = (files[0], files[1], files[2], files[3])
+        held = taken
+        recount()
+        centreSum = embedding.needsCentring ? ledger.centre : []
+        settlePictures(keptWith: ledger.pictureModel, dimension: ledger.pictureDimension, pages: true, rowsThere: true)
+        state.seconds = ledger.seconds
+        state.model = embedding.name
+        state.closeScore = embedding.closeScore
+        state.revision += 1
         lock.unlock()
         return true
+    }
+
+    /// After an index is taken up from the disk: what follows from the picture model in use now not being
+    /// the one the index was kept with. (Called with the lock held.)
+    private func settlePictures(keptWith model: String?, dimension: Int, pages: Bool, rowsThere: Bool) {
+        let pictures = self.pictures
+        // The pictures as the picture model read them stay when they were read with the one in use now.
+        let kept = pictures != nil && rowsThere && model == pictures?.name && dimension == pictures?.dimension
+        if !kept { forgetPictures() }
+        if pictures != nil, !kept {
+            // Read without the picture model, or with another: the next build reads the pictures again
+            // (only them), and looks at the PDFs' pages for scans to read.
+            for (path, entry) in held {
+                let url = URL(fileURLWithPath: path)
+                let kind = DocumentText.kind(of: url)
+                var changed = entry
+                if kind == .picture || Self.isFilm(url) { changed.stamp = .unfinished }
+                if kind == .pdf { changed.owed = true }
+                held[path] = changed
+            }
+        } else if pictures == nil, model != nil {
+            // Read with a picture model, and none is in use now: the pictures were read without the few
+            // words for what they show, so the next build reads them again with those.
+            for (path, entry) in held where DocumentText.kind(of: URL(fileURLWithPath: path)) == .picture {
+                var changed = entry
+                changed.stamp = .unfinished
+                held[path] = changed
+            }
+        } else if kept, !pages {
+            // Kept before the picture model read the scanned pages of PDFs: the PDFs are owed that.
+            for (path, entry) in held where entry.isPDF && !entry.owed {
+                var changed = entry
+                changed.owed = true
+                held[path] = changed
+            }
+        }
+    }
+
+    /// Takes up an index kept before the ledger, and keeps it the new way at once: its vectors are copied
+    /// into the new files as they are (an index older than version 6 has them in 32 bits a number, which
+    /// are brought to 16), so nothing is read again that would not have been. False when there is none
+    /// that fits this model.
+    private func takeUpEarlier(in folder: URL) -> Bool {
+        let pictures = lock.withLock { self.pictures }
+        guard let json = try? Data(contentsOf: folder.appendingPathComponent("index.json")),
+              let saved = try? JSONDecoder().decode(Saved.self, from: json), (4...Saved.last).contains(saved.version),
+              saved.model == embedding.name, saved.dimension == embedding.dimension, saved.dimension > 0,
+              saved.snippets.count == saved.passageFile.count, saved.stamps.count == saved.files.count,
+              saved.passageFile.allSatisfy({ $0 >= 0 && $0 < saved.files.count }),
+              // (Each file's passages lie together, in the order of the files.)
+              zip(saved.passageFile, saved.passageFile.dropFirst()).allSatisfy({ $0 <= $1 }) else { return false }
+        let dimension = saved.dimension
+        let count = saved.passageFile.count
+        // (An index kept before version 6 has its vectors in 32 bits a number.)
+        let wide = saved.version != Saved.last
+        func size(_ url: URL) -> Int? { ((try? FileManager.default.attributesOfItem(atPath: url.path))?[.size] as? NSNumber)?.intValue }
+        let vectors = Self.numberFile("vectors", set: saved.set, in: folder)
+        // (What an earlier try at this left in the folder goes first: with no ledger there, only the three
+        // files index.json names are the index's.)
+        let earlier = Set(IndexLedger.kinds.map { Self.numberFile($0, set: saved.set, in: folder).lastPathComponent } + ["index.json"])
+        for name in (try? FileManager.default.contentsOfDirectory(atPath: folder.path)) ?? [] where !earlier.contains(name) && Self.isOfTheIndex(name) {
+            try? FileManager.default.removeItem(at: folder.appendingPathComponent(name))
+        }
+        guard size(vectors) == count * dimension * (wide ? 4 : 2), var made = Self.newFiles(in: folder) else { return false }
+        guard Self.copy(vectors, into: made[0], wide: wide), made[0].end == count * dimension * 2 else {
+            Self.remove(made)
+            return false
+        }
+        // (A file of numbers that could not be copied whole is begun anew, so that what is added later lies where it should.)
+        func begunAnew(_ kind: Int) {
+            Self.remove([made[kind]])
+            made[kind] = Self.newFile(IndexLedger.kinds[kind], in: folder) ?? GrowingFile()
+        }
+        // Each file's rare words. An index kept before they were (or whose words do not add up) is taken
+        // up as it is, found as before, and everything in it is read again by the next build.
+        var wordStarts: [Int]?
+        let words = Self.numberFile("words", set: saved.set, in: folder)
+        if saved.version == Saved.last, let starts = saved.wordStarts, starts.count == saved.files.count + 1, starts.first == 0,
+           zip(starts, starts.dropFirst()).allSatisfy({ $0 <= $1 }), size(words) == (starts.last ?? 0) * 8 {
+            if Self.copy(words, into: made[3], wide: false), made[3].end == (starts.last ?? 0) * 8 { wordStarts = starts } else { begunAnew(3) }
+        }
+        // The pictures as the picture model read them, when they were read with the one in use now.
+        var pictureRows = false
+        let shown = Self.numberFile("pictures", set: saved.set, in: folder)
+        if let pictures, saved.pictureModel == pictures.name, saved.pictureDimension == pictures.dimension, let which = saved.pictureFile,
+           which.allSatisfy({ $0 >= 0 && $0 < saved.files.count }), zip(which, which.dropFirst()).allSatisfy({ $0 <= $1 }),
+           size(shown) == which.count * pictures.dimension * 2 {
+            if Self.copy(shown, into: made[2], wide: false), made[2].end == which.count * pictures.dimension * 2 { pictureRows = true } else { begunAnew(2) }
+        }
+        var taken: [String: Held] = [:]
+        var starts = Data()
+        var passage = 0
+        var picture = 0
+        let which = pictureRows ? saved.pictureFile ?? [] : []
+        let owed = Set(saved.owed ?? [])
+        for (index, path) in saved.files.enumerated() {
+            let first = passage
+            let startsFrom = starts.count
+            while passage < count, saved.passageFile[passage] == index {
+                let text = Array(saved.snippets[passage].utf8.prefix(60_000))
+                starts.append(UInt8(text.count & 0xff))
+                starts.append(UInt8(text.count >> 8))
+                starts.append(contentsOf: text)
+                passage += 1
+            }
+            let firstPicture = picture
+            while picture < which.count, which[picture] == index { picture += 1 }
+            guard passage > first, taken[path] == nil else { continue }
+            var entry = Self.held(at: path, stamp: wordStarts == nil ? .unfinished : saved.stamps[index])
+            entry.passages = first..<passage
+            entry.starts = startsFrom..<starts.count
+            entry.pictures = firstPicture..<picture
+            if let wordStarts { entry.words = wordStarts[index]..<wordStarts[index + 1] }
+            entry.owed = pictureRows && owed.contains(index)
+            taken[path] = entry
+        }
+        guard made[1].append(starts) != nil else {
+            Self.remove(made)
+            return false
+        }
+        lock.lock()
+        (vectorFile, startFile, shownFile, wordFile) = (made[0], made[1], made[2], made[3])
+        held = taken
+        recount()
+        centreSum = embedding.needsCentring ? HalfRows.sum(of: vectorFile.view, rows: 0..<count, width: dimension) ?? [] : []
+        settlePictures(keptWith: saved.pictureModel, dimension: saved.pictureDimension ?? 0, pages: saved.pages == true, rowsThere: pictureRows)
+        state.seconds = saved.seconds
+        state.model = embedding.name
+        state.closeScore = embedding.closeScore
+        state.revision += 1
+        lock.unlock()
+        keep(seconds: saved.seconds)
+        return true
+    }
+
+    /// Copies a file of numbers to the end of one of the index's files, a stretch at a time; numbers in 32
+    /// bits (`wide`) are brought to 16. False when it could not all be copied.
+    private static func copy(_ url: URL, into file: GrowingFile, wide: Bool) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        while true {
+            // (At the file's end there is nothing more; whoever calls checks that all of it came.)
+            guard let stretch = try? handle.read(upToCount: 1 << 22), !stretch.isEmpty else { return true }
+            if wide {
+                guard stretch.count % 4 == 0 else { return false }
+                let numbers = stretch.withUnsafeBytes { Array($0.bindMemory(to: Float.self)) }
+                guard file.append(HalfFloats.data(numbers)) != nil else { return false }
+            } else {
+                guard file.append(stretch) != nil else { return false }
+            }
+        }
     }
 }
 

@@ -150,6 +150,7 @@ import Testing
         let first = SemanticIndex(embedding: WordCounts(), folder: store, transcripts: transcripts)
         #expect(await first.built(roots: [docs]).files == 2)
         // As an older Explorer would have kept it.
+        try EarlierIndex.keep(in: store)
         let kept = store.appendingPathComponent("index.json")
         var saved = try #require(try JSONSerialization.jsonObject(with: Data(contentsOf: kept)) as? [String: Any])
         saved["version"] = 5
