@@ -21,10 +21,12 @@ import Foundation
 ///  - A day written out, month first (`11/25/26`, `11/25/2026`; also `2026-11-25`), after `date:`,
 ///    `created:` or `modified:`: that day; with `>` after it, `>=` from it on, `<` before it, `<=` up to
 ///    and including it; `1/1/26-3/31/26` from the first day to the last. `created:` looks at the date the
-///    content was created and the date the file was; `modified:` at both dates of change; `date:` at all
-///    of these and the date last opened. **As Apple's reader does** for before and after a day (equal
-///    counts in a sealed system folder); the rest is **our reading**. `created:` and `modified:` take the
-///    words too (`created:this week`), which Apple's reader does not.
+///    content was created and the date the file was; `modified:` at both dates of change; `date:` at the
+///    date the content was created, both dates of change and the date last opened, but not at the date
+///    the file was created. **As Apple's reader does** for before and after a day (equal counts in a
+///    sealed system folder, and an item whose record holds no date but the one its file was created at
+///    is found by Apple's `created:` and not by its `date:`); the rest is **our reading**. `created:` and
+///    `modified:` take the words too (`created:this week`), which Apple's reader does not.
 ///  - `name:<text>` matches the name only; `author:<text>` the authors; `tag:<text>` the tags: each as
 ///    `(attribute = "text*"cdw)`, the form Apple's reader gives `author:` (equal counts).
 ///  - Words next to each other must all match; `OR` between two means either; `NOT` (or `-`) before one
@@ -127,13 +129,14 @@ public enum TypedKeywords {
         return "(InRange(kMDItemLastUsedDate,\(bounds.from),\(bounds.to)) || (InRange(kMDItemDueDate,\(bounds.from),\(bounds.to))))"
     }
 
-    /// The dates a typed day is compared with, for each keyword.
+    /// The dates a typed day is compared with, for each keyword. (`date:` leaves out the date the file was
+    /// created, which `created:` asks about: Apple's reader does the same.)
     static func dateAttributes(for key: String) -> [String] {
         switch key {
         case "created": return ["kMDItemContentCreationDate", "kMDItemFSCreationDate"]
         case "modified": return ["kMDItemContentModificationDate", "kMDItemFSContentChangeDate"]
-        default: return ["kMDItemContentCreationDate", "kMDItemFSCreationDate", "kMDItemContentModificationDate",
-                         "kMDItemFSContentChangeDate", "kMDItemLastUsedDate"]
+        default: return ["kMDItemContentCreationDate", "kMDItemContentModificationDate", "kMDItemFSContentChangeDate",
+                         "kMDItemLastUsedDate"]
         }
     }
 

@@ -83,10 +83,12 @@ import Testing
         // A range runs from the first day's start to the end of the last.
         let range = try #require(TypedKeywords.query("created:11/1/26-11/25/26", calendar: utc))
         #expect(range.hasPrefix("(InRange(kMDItemContentCreationDate,$time.iso(2026-11-01T00:00:00Z),\(next))"))
-        // date: looks at every date a file has.
-        let any = try #require(TypedKeywords.query("date:11/25/26", calendar: utc))
-        #expect(any.components(separatedBy: "InRange(").count == 6)
-        #expect(any.contains("kMDItemLastUsedDate"))
+        // date: looks at the dates of the content, of the last change and of the last opening, and not
+        // at the date the file was created (created: does), as Apple's reader.
+        #expect(TypedKeywords.query("date:11/25/26", calendar: utc)
+                == "(InRange(kMDItemContentCreationDate,\(day),\(next)) || InRange(kMDItemContentModificationDate,\(day),\(next))"
+                + " || InRange(kMDItemFSContentChangeDate,\(day),\(next)) || InRange(kMDItemLastUsedDate,\(day),\(next)))")
+        #expect(TypedKeywords.query("date:>11/25/26", calendar: utc)?.contains("kMDItemFSCreationDate") == false)
         // The words work after created: and modified: too.
         #expect(TypedKeywords.query("created:this week")
                 == "(InRange(kMDItemContentCreationDate,$time.this_week,$time.this_week(+1)) || InRange(kMDItemFSCreationDate,$time.this_week,$time.this_week(+1)))")
