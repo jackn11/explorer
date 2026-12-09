@@ -272,28 +272,59 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
             labelOnBottom = settings.iconLabelOnBottom
             showsItemInfo = settings.iconShowsItemInfo
         }
-        services.settings.observe(self) { [weak self] settings in
-            guard let self else { return }
-            guard self.style == .grid else {
-                // The gallery's strip: View Options' Thumbnail size and Show icon preview.
-                if self.iconSize != settings.galleryThumbnailSize || self.stripShowsThumbnails != settings.galleryShowsThumbnails {
-                    self.iconSize = settings.galleryThumbnailSize
-                    self.stripShowsThumbnails = settings.galleryShowsThumbnails
-                    self.applySizes()
-                }
-                return
+        services.settings.observe(self) { [weak self] _ in self?.takeSettings() }
+    }
+
+    /// The settings in force for the place shown: the general ones, with the options the place has of its
+    /// own in this view (its icons, or its gallery's strip).
+    private var placeSettings: BrowserSettings {
+        services.settings.inForce(at: location, in: style == .grid ? .icon : .gallery)
+    }
+
+    /// The icon view options the place shown has of its own in Explorer's record, when it has any.
+    private var ownOptions: BrowserSettings? {
+        style == .grid && services.settings.hasOptions(at: location, in: .icon) ? placeSettings : nil
+    }
+
+    /// Icon view's options as they are in force for the place shown: its own, else the ones Finder keeps
+    /// with the folder, else the general ones.
+    public var optionsInForce: BrowserSettings? {
+        guard style == .grid else { return nil }
+        var settings = placeSettings
+        if ownOptions == nil, let folderOptions {
+            settings.iconTextSize = CGFloat(folderOptions.displayTextSize)
+            settings.iconGridSpacing = CGFloat(folderOptions.gridSpacing)
+            settings.iconViewIconSize = CGFloat(folderOptions.iconSize)
+            settings.iconLabelOnBottom = folderOptions.labelOnBottom
+            settings.iconShowsItemInfo = folderOptions.showsItemInfo
+        }
+        return settings
+    }
+
+    /// Puts the settings in force: when they change (the general ones, or a place's own) and when another
+    /// place is shown.
+    private func takeSettings() {
+        let settings = placeSettings
+        guard style == .grid else {
+            // The gallery's strip: View Options' Thumbnail size and Show icon preview.
+            if iconSize != settings.galleryThumbnailSize || stripShowsThumbnails != settings.galleryShowsThumbnails {
+                iconSize = settings.galleryThumbnailSize
+                stripShowsThumbnails = settings.galleryShowsThumbnails
+                applySizes()
             }
-            self.generalTextSize = settings.iconTextSize
-            self.generalGridSpacing = settings.iconGridSpacing
-            self.generalIconSize = settings.iconViewIconSize
-            self.resolveSizes()
-            self.applyBackground()
-            // View Options' "Show icon preview": the icons in view are drawn again (an icon reads it when
-            // it is made).
-            if settings.iconShowsThumbnails != self.gridShowsThumbnails {
-                self.gridShowsThumbnails = settings.iconShowsThumbnails
-                self.applySizes()
-            }
+            return
+        }
+        let general = services.settings.current
+        generalTextSize = general.iconTextSize
+        generalGridSpacing = general.iconGridSpacing
+        generalIconSize = general.iconViewIconSize
+        resolveSizes()
+        applyBackground()
+        // View Options' "Show icon preview": the icons in view are drawn again (an icon reads it when
+        // it is made).
+        if settings.iconShowsThumbnails != gridShowsThumbnails {
+            gridShowsThumbnails = settings.iconShowsThumbnails
+            applySizes()
         }
     }
 
@@ -624,7 +655,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
 
     private func applyBackground() {
         guard isViewLoaded, style == .grid else { return }
-        let value = services.settings.current.iconBackground
+        let value = placeSettings.iconBackground
         let colour = Self.colour(fromHex: value)
         if colour != backgroundColour {
             backgroundColour = colour
@@ -657,13 +688,15 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         }
     }
 
-    /// Puts the sizes in force: the folder's own where Finder keeps any for it, else Finder's general ones.
-    /// The icon size is taken when the one to follow changes (in Finder's settings, or by going to a folder
-    /// with another); a size chosen here with Command-plus or Command-minus stays until then.
+    /// Puts the sizes in force: the place's own where it has options of its own, else the folder's where
+    /// Finder keeps any for it, else the general ones. The icon size is taken when the one to follow
+    /// changes (in the settings, or by going to a folder with another); a size chosen here with
+    /// Command-plus or Command-minus stays until then.
     private func resolveSizes() {
-        let text = folderOptions.map { CGFloat($0.displayTextSize) } ?? generalTextSize
-        let spacing = folderOptions.map { CGFloat($0.gridSpacing) } ?? generalGridSpacing
-        let icon = folderOptions.map { CGFloat($0.iconSize) } ?? generalIconSize
+        let own = ownOptions
+        let text = own?.iconTextSize ?? folderOptions.map { CGFloat($0.displayTextSize) } ?? generalTextSize
+        let spacing = own?.iconGridSpacing ?? folderOptions.map { CGFloat($0.gridSpacing) } ?? generalGridSpacing
+        let icon = own?.iconViewIconSize ?? folderOptions.map { CGFloat($0.iconSize) } ?? generalIconSize
         var changed = false
         if textSize != text {
             textSize = text
@@ -673,10 +706,11 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
             gridSpacing = spacing
             changed = true
         }
-        // The label's place and the item info line: the folder's own, else the general ones.
+        // The label's place and the item info line: the place's own, else the folder's as Finder keeps
+        // them, else the general ones.
         let settings = services.settings.current
-        let onBottom = folderOptions?.labelOnBottom ?? settings.iconLabelOnBottom
-        let info = folderOptions?.showsItemInfo ?? settings.iconShowsItemInfo
+        let onBottom = own?.iconLabelOnBottom ?? folderOptions?.labelOnBottom ?? settings.iconLabelOnBottom
+        let info = own?.iconShowsItemInfo ?? folderOptions?.showsItemInfo ?? settings.iconShowsItemInfo
         if labelOnBottom != onBottom || showsItemInfo != info {
             labelOnBottom = onBottom
             showsItemInfo = info
@@ -807,6 +841,8 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         loadViewIfNeeded()
         list?.stop()
         self.location = location
+        // The options the place has of its own in this view are put on before its items are made.
+        takeSettings()
         selection = []
         selectionWanted = urls
         typedPrefix = ""
@@ -1104,7 +1140,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         item.labelOnBottom = style == .strip || labelOnBottom
         item.info = style == .grid && showsItemInfo ? itemInfo(for: file) : nil
         item.show(file, iconSize: iconSize, textSize: textSize, icons: services.icons, scale: scale,
-                  showsThumbnail: style == .strip ? stripShowsThumbnails : services.settings.current.iconShowsThumbnails)
+                  showsThumbnail: style == .strip ? stripShowsThumbnails : gridShowsThumbnails)
     }
 
     /// The item info line for an item: what has been read, or nothing yet while it is being read (the

@@ -41,19 +41,29 @@ final class LiveSources: ItemSourceProviding {
 
     /// A folder's listing, its applications and other packages with their sizes as Finder shows them, and
     /// its links to folders known as such (`LinkTargetSource`).
-    private func folder(_ url: URL) -> any ItemSource {
+    private func folder(_ url: URL, shownAs shown: URL? = nil) -> any ItemSource {
         let source = PackageSizingSource(LinkTargetSource(DirectorySource(url: url)), sizes: packageSizes)
-        // "Calculate all sizes" is a list view's option: folders are added up while lists are what the
-        // windows show, and not for a view that has no Size column.
+        // "Calculate all sizes" is a list view's option, the folder's own or the general one: folders are
+        // added up while lists are what the windows show, and not for a view that has no Size column.
         if let settings {
-            source.setSizesFolders(Self.sizesFolders(settings.current))
-            settings.observe(source) { [weak source] changed in source?.setSizesFolders(Self.sizesFolders(changed)) }
+            let place = Location.folder(shown ?? url)
+            source.setSizesFolders(Self.sizesFolders(settings, at: place))
+            settings.observe(source) { [weak source, weak settings] _ in
+                guard let settings else { return }
+                source?.setSizesFolders(Self.sizesFolders(settings, at: place))
+            }
         }
         return source
     }
 
     static func sizesFolders(_ settings: BrowserSettings) -> Bool {
         settings.listCalculatesAllSizes && settings.viewStyle == .list
+    }
+
+    /// Whether the folders listed at a place are added up: the list option in force there, while lists are
+    /// the view windows start in.
+    static func sizesFolders(_ settings: SettingsStore, at place: Location) -> Bool {
+        sizesFolders(settings.inForce(at: place, in: .list))
     }
 
     func source(for location: Location) -> any ItemSource {
@@ -66,7 +76,7 @@ final class LiveSources: ItemSourceProviding {
                 // Finder shows the system's own applications in Applications (and its utilities in
                 // Utilities) although they are kept in another folder.
                 if let partner = Self.systemPartner(of: url) {
-                    return MergedSource([folder(url), folder(partner)])
+                    return MergedSource([folder(url), folder(partner, shownAs: url)])
                 }
                 return folder(url)
             case .computer: return VolumesSource(volumes: volumes)

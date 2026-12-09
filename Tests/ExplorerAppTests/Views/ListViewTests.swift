@@ -419,6 +419,64 @@ extension UITests {
             #expect(ListColumnSet.searches.layoutKey != ListColumnSet.folders.layoutKey)
         }
 
+        /// A list's columns are the folder's own once they are changed there (shown, hidden, moved, made
+        /// wider), as Finder keeps them with the folder: the next folder is in the general arrangement,
+        /// and the folder has its own again when it is shown again. New general ones ("Use as Defaults")
+        /// are put on where the folder has none, and a folder whose own are taken away ("Restore to
+        /// Defaults") is in the general ones again. So are a list's text size and its other options.
+        @Test func aFoldersColumnsAndListOptionsAreItsOwnOnceChangedThere() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig { $0.services.savesInterfaceState = true }
+            let store = rig.world.services.store
+            let memory = ViewMemory(store: store)
+            let root = Fixtures.place("/fixtures/root"), elsewhere = Fixtures.place("/fixtures/elsewhere")
+            rig.world.sources.folders[Fixtures.folder("/fixtures/elsewhere")] = []
+            func shown() -> [String] { rig.content.outline.tableColumns.filter { !$0.isHidden }.map(\.title) }
+            func kept(_ place: Location, _ column: ListColumn) -> [String: Any]? {
+                memory.columns(of: place)?.first { $0["id"] as? String == column.rawValue }
+            }
+            await show(rig, "/fixtures/root")
+            #expect(shown() == ["Name", "Date Modified", "Size", "Kind"])
+            #expect(memory.columns(of: root) == nil)
+            // A column shown here: this folder's own arrangement, and nobody else's.
+            rig.content.setListColumn(ListColumn.dateCreated.rawValue, shown: true)
+            #expect(shown().contains("Date Created"))
+            #expect(kept(root, .dateCreated)?["hidden"] as? Bool == false)
+            #expect(memory.columns(of: elsewhere) == nil && store.object(forKey: ListViewController.layoutKey) == nil)
+            await show(rig, "/fixtures/elsewhere")
+            #expect(shown() == ["Name", "Date Modified", "Size", "Kind"])
+            // A column made wider there is that folder's.
+            try tableColumn(rig, .kind).width = 200
+            #expect(kept(elsewhere, .kind)?["width"] as? Double == 200)
+            #expect(kept(root, .kind)?["width"] as? Double != 200)
+            await show(rig, "/fixtures/root")
+            #expect(shown().contains("Date Created"))
+            #expect(try tableColumn(rig, .kind).width != 200)
+            await show(rig, "/fixtures/elsewhere")
+            #expect(try tableColumn(rig, .kind).width == 200 && !shown().contains("Date Created"))
+
+            // Its own taken away: the general arrangement again, at once.
+            memory.forget(elsewhere, in: .list)
+            rig.world.settings.announce()
+            #expect(try tableColumn(rig, .kind).width != 200)
+            #expect(memory.columns(of: elsewhere) == nil)
+            // New general ones (another folder's, used as defaults): put on here, where there are none of
+            // the folder's own; the folder that has its own keeps them.
+            store.set(memory.columns(of: root), forKey: ListViewController.layoutKey)
+            rig.world.settings.announce()
+            #expect(shown().contains("Date Created"))
+            #expect(memory.columns(of: elsewhere) == nil)
+
+            // The list's text size: this folder's own, the next folder's the general one.
+            let rowHeight = rig.content.outline.rowHeight
+            rig.world.settings.update(at: elsewhere, in: .list) { $0.listTextSize = 16 }
+            #expect(rig.content.outline.rowHeight > rowHeight)
+            await show(rig, "/fixtures/root")
+            #expect(rig.content.outline.rowHeight == rowHeight)
+            await show(rig, "/fixtures/elsewhere")
+            #expect(rig.content.outline.rowHeight > rowHeight)
+        }
+
         @Test func aFolderIsListedWithoutItsHiddenItems() async throws {
             defer { HiddenWindows.closeAll() }
             let rig = try makeRig()

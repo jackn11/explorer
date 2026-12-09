@@ -230,6 +230,33 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
 
     public init() {}
 
+    /// The names of the options a place has for itself once one of them is changed there, for a kind of
+    /// view: the ones Finder keeps with each folder. Column view has none: its options are every place's.
+    static func placeOptionNames(for style: ViewStyle) -> [String] {
+        switch style {
+        case .icon:
+            return ["iconViewIconSize", "iconGridSpacing", "iconTextSize", "iconLabelOnBottom", "iconShowsItemInfo",
+                    "iconShowsThumbnails", "iconBackground"]
+        case .list: return ["listTextSize", "usesRelativeDates", "listCalculatesAllSizes", "listShowsThumbnails"]
+        case .gallery: return ["galleryThumbnailSize", "galleryShowsThumbnails"]
+        case .column: return []
+        }
+    }
+
+    /// Those options as these settings have them, by name, as they are stored.
+    func placeOptions(for style: ViewStyle) -> [String: Any] {
+        let all = dictionary()
+        var options: [String: Any] = [:]
+        for name in Self.placeOptionNames(for: style) { options[name] = all[name] }
+        return options
+    }
+
+    /// These settings with a place's own options written over the general ones.
+    func with(placeOptions options: [String: Any]?) -> BrowserSettings {
+        guard let options, !options.isEmpty else { return self }
+        return BrowserSettings(dictionary: options, startingFrom: self)
+    }
+
     func dictionary() -> [String: Any] {
         [
             "viewStyle": viewStyle.rawValue, "showsSidebar": showsSidebar, "showsPathBar": showsPathBar,
@@ -352,8 +379,48 @@ public final class SettingsStore {
         for observer in observers { observer.handler(next) }
     }
 
-    /// Calls `handler` after every change for as long as `owner` is alive.
+    /// Calls `handler` after every change for as long as `owner` is alive: with the general settings, also
+    /// when what changed was a place's own options (a view asks `inForce` for its place).
     public func observe(_ owner: AnyObject, handler: @escaping (BrowserSettings) -> Void) {
         observers.append((owner: { [weak owner] in owner }, handler: handler))
+    }
+
+    // MARK: A place's own options
+
+    /// The record of what each place has of its own (kept in the same store as the settings).
+    var viewMemory: ViewMemory { ViewMemory(store: store) }
+
+    /// The settings in force for a place shown in a kind of view: the general ones, with the options the
+    /// place has of its own written over them.
+    public func inForce(at location: Location?, in style: ViewStyle) -> BrowserSettings {
+        guard let location else { return current }
+        return current.with(placeOptions: viewMemory.options(of: location, in: style))
+    }
+
+    /// True when a place has options of its own in a kind of view.
+    public func hasOptions(at location: Location, in style: ViewStyle) -> Bool {
+        viewMemory.options(of: location, in: style) != nil
+    }
+
+    /// Changes options of a kind of view at one place. They are the place's own from then on: all of that
+    /// view's options as they are in force there (`starting`, from a view that knows of more than the
+    /// record holds, else `inForce`), with the change; other places keep theirs. Observers are told. A
+    /// place without a record of its own, and column view, change the general settings.
+    public func update(at location: Location, in style: ViewStyle, startingFrom starting: BrowserSettings? = nil,
+                       _ change: (inout BrowserSettings) -> Void) {
+        guard ViewMemory.name(of: location) != nil, !BrowserSettings.placeOptionNames(for: style).isEmpty else {
+            update(change)
+            return
+        }
+        var next = starting ?? inForce(at: location, in: style)
+        change(&next)
+        viewMemory.rememberOptions(next.placeOptions(for: style), of: location, in: style)
+        announce()
+    }
+
+    /// Tells every observer to read its settings again: a place's own options changed.
+    public func announce() {
+        observers.removeAll { $0.owner() == nil }
+        for observer in observers { observer.handler(current) }
     }
 }

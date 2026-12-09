@@ -475,7 +475,7 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         formatter = FileValueFormatter(usesRelativeDates: settings.usesRelativeDates)
         shownThumbnails = settings.listShowsThumbnails
         super.init(nibName: nil, bundle: nil)
-        services.settings.observe(self) { [weak self] settings in self?.settingsChanged(settings) }
+        services.settings.observe(self) { [weak self] _ in self?.takeSettings() }
     }
 
     @available(*, unavailable)
@@ -580,16 +580,18 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         loadViewIfNeeded()
         closeEverything()
         self.location = location
+        // The place's columns: its own, or the arrangement of its set.
         let set = ListColumnSet(for: location)
-        if set != columnSet {
-            columnSet = set
-            applyColumnSet()
-        }
+        let setChanged = set != columnSet
+        columnSet = set
+        if setChanged || (storedLayout() as NSArray?) != appliedLayout { applyColumnSet() }
         wanted = urls
         rootNodes = []
         groupNodes = []
         extraTexts = [:]
         whileBusy { outline.reloadData() }
+        // And the options its list has of its own, or the general ones (with no rows left to make again).
+        settingsChanged(services.settings.inForce(at: location, in: .list))
         FileViewMessages.show(.loading, in: message)
         let list = services.sources.list(for: location, sort: sort, showsHidden: showsHidden)
         list.showsLastOpened = showsLastOpenedColumn
@@ -1125,7 +1127,7 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         if column == .name {
             let cell = (outlineView.makeView(withIdentifier: FileNameCellView.reuseIdentifier, owner: nil) as? FileNameCellView)
                 ?? FileNameCellView(frame: .zero)
-            cell.show(node.item, metrics: metrics, showsFolderArrow: false, showsThumbnail: services.settings.current.listShowsThumbnails,
+            cell.show(node.item, metrics: metrics, showsFolderArrow: false, showsThumbnail: shownThumbnails,
                       showsCloudMark: !location.isSearch, icons: services.icons, tagColors: services.tagColors)
             return cell
         }
@@ -1487,7 +1489,7 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
     }
 
     public func outlineView(_ outlineView: NSOutlineView, userDidChangeVisibilityOf columns: [NSTableColumn]) {
-        saveLayout()
+        saveLayout(byUser: true)
         columnVisibilityChanged()
         fitNameColumn(force: true)
     }
@@ -1512,11 +1514,15 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
     }
 
     public func outlineViewColumnDidMove(_ notification: Notification) {
-        saveLayout()
+        // (A move the list makes itself happens while it is busy, when nothing is saved.)
+        saveLayout(byUser: true)
     }
 
     public func outlineViewColumnDidResize(_ notification: Notification) {
-        saveLayout()
+        // The Name column takes up the width the others leave, by itself; any other column is as wide as
+        // the user made it.
+        let resized = (notification.userInfo?["NSTableColumn"] as? NSTableColumn)?.identifier
+        saveLayout(byUser: resized != nil && resized != ListColumn.name.identifier)
         // Another column got wider or narrower: the Name column makes up for it.
         if !isBusy, (notification.userInfo?["NSTableColumn"] as? NSTableColumn)?.identifier != ListColumn.name.identifier {
             fitNameColumn(force: true)
@@ -1555,19 +1561,41 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         showSortInHeader()
     }
 
-    /// The columns as they are now: order, widths, which are hidden.
-    private func saveLayout() {
-        guard services.savesInterfaceState, !isBusy else { return }
+    /// The arrangement last put on or kept (nil: the set's own, nothing being kept): so that a place with
+    /// another one, the place's own being taken away, and new general ones are noticed.
+    private var appliedLayout: NSArray?
+
+    /// The record of what each place has of its own.
+    private var viewMemory: ViewMemory { ViewMemory(store: services.store) }
+
+    /// The arrangement kept for the place shown: its own once the columns were changed there, else the
+    /// general one of its set (which "Use as Defaults" sets).
+    private func storedLayout() -> [[String: Any]]? {
+        guard services.savesInterfaceState else { return nil }
+        return viewMemory.columns(of: location) ?? services.store.object(forKey: columnSet.layoutKey) as? [[String: Any]]
+    }
+
+    /// Keeps the columns as they are now (order, widths, which are hidden) as the place's own. A change
+    /// the user made (a column shown, hidden, moved or made wider) is the place's from then on, as Finder
+    /// keeps a folder's columns with the folder; and a place that has its own keeps every later
+    /// arrangement. Elsewhere nothing is kept: the place is shown in the general arrangement of its set.
+    private func saveLayout(byUser: Bool = false) {
+        guard services.savesInterfaceState, !isBusy, ViewMemory.name(of: location) != nil else { return }
+        let memory = viewMemory
+        guard byUser || memory.columns(of: location) != nil else { return }
         let columns: [[String: Any]] = outline.tableColumns.map {
             ["id": $0.identifier.rawValue, "width": Double($0.width), "hidden": $0.isHidden]
         }
-        services.store.set(columns, forKey: columnSet.layoutKey)
+        memory.rememberColumns(columns, of: location)
+        appliedLayout = columns as NSArray
     }
 
-    /// Puts the columns back as they were saved. Anything missing or malformed keeps its default.
+    /// Puts the columns back as they were saved for the place, or for its set. Anything missing or
+    /// malformed keeps its default.
     private func restoreLayout() {
-        guard services.savesInterfaceState,
-              let saved = services.store.object(forKey: columnSet.layoutKey) as? [[String: Any]] else { return }
+        appliedLayout = nil
+        guard let saved = storedLayout() else { return }
+        appliedLayout = saved as NSArray
         whileBusy {
             var position = 0
             for entry in saved {
@@ -1699,6 +1727,14 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
 
     /// "Show icon preview" as the rows in view were last made with it.
     private var shownThumbnails: Bool
+
+    /// The settings changed, the general ones or a place's own: the ones in force for the place shown are
+    /// put on. So are the columns kept for it, when they are no longer the ones shown: the place's own
+    /// were taken away ("Restore to Defaults"), or the general ones are new ("Use as Defaults").
+    private func takeSettings() {
+        settingsChanged(services.settings.inForce(at: location, in: .list))
+        if !isClosed, isViewLoaded, !isBusy, (storedLayout() as NSArray?) != appliedLayout { applyColumnSet() }
+    }
 
     private func settingsChanged(_ settings: BrowserSettings) {
         guard !isClosed, isViewLoaded else {

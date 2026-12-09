@@ -51,13 +51,17 @@ extension UITests {
             #expect(read == settings)
         }
 
-        /// View > Show View Options: Finder's options for the front window's view; a change applies at once
-        /// and makes that setting Explorer's own; the same item hides the window.
+        /// View > Show View Options: Finder's options for the front window's view; a change applies at once.
+        /// Column view's options are every folder's, and Explorer's own once changed; those of icons and
+        /// of a gallery are the folder's own. The same item hides the window.
         @Test func viewOptionsChangeTheViewsSettings() async throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
             world.windows.parksWindows = true
-            let controller = BrowserWindowController(services: world.services, location: .folder(URL(fileURLWithPath: "/fixtures/a")))
+            let place = Location.folder(URL(fileURLWithPath: "/fixtures/a"))
+            func icons() -> BrowserSettings { world.settings.inForce(at: place, in: .icon) }
+            func gallery() -> BrowserSettings { world.settings.inForce(at: place, in: .gallery) }
+            let controller = BrowserWindowController(services: world.services, location: place)
             controller.setViewStyle(.column)
             controller.toggleViewOptions(nil)
             let options = try #require(ViewOptionsController.shared)
@@ -86,22 +90,22 @@ extension UITests {
             // (And Finder's "Use as Defaults", which column view does not have.)
             #expect(Set(options.controls.keys) == top.union(["Icon size:", "Grid spacing:", "Text size:", "Show icon preview", "Label position:",
                                                              "Show item info", "Background:", "Background color", "Use as Defaults"]))
-            // Label position, item info and the background are Explorer's own once chosen here.
+            // Label position, item info and the background are the folder's own once chosen here.
             let label = try #require(options.controls["Label position:"] as? NSPopUpButton)
             #expect(label.itemTitles == ["Bottom", "Right"] && label.titleOfSelectedItem == "Bottom")
             label.selectItem(withTitle: "Right")
             label.sendAction(label.action, to: label.target)
-            #expect(!world.settings.current.iconLabelOnBottom)
+            #expect(!icons().iconLabelOnBottom && world.settings.current.iconLabelOnBottom)
             let background = try #require(options.controls["Background:"] as? NSPopUpButton)
             #expect(background.titleOfSelectedItem == "Default")
             background.selectItem(withTitle: "Color")
             background.sendAction(background.action, to: background.target)
-            #expect(world.settings.current.iconBackground == "#FFFFFF")
+            #expect(icons().iconBackground == "#FFFFFF" && world.settings.current.iconBackground == nil)
             let well = try #require(options.controls["Background color"] as? NSColorWell)
             #expect(!well.isHidden)
             well.color = NSColor(srgbRed: 0, green: 0.5, blue: 1, alpha: 1)
             well.sendAction(well.action, to: well.target)
-            #expect(world.settings.current.iconBackground == "#0080FF")
+            #expect(icons().iconBackground == "#0080FF")
             // A picture: asked for in an Open panel under Finder's words. Cancelled, or not a picture: the
             // background stays; a picture: its file is the background.
             #expect(background.itemTitles == ["Default", "Color", "Picture"])
@@ -114,18 +118,18 @@ extension UITests {
             }
             try await choosePicture(nil)
             #expect(world.windows.itemQuestions.last == "Select the picture that will appear in the background of “a”.")
-            #expect(world.settings.current.iconBackground == "#0080FF")
+            #expect(icons().iconBackground == "#0080FF")
             #expect((options.controls["Background:"] as? NSPopUpButton)?.titleOfSelectedItem == "Color")
             try await choosePicture(URL(fileURLWithPath: "/fixtures/a/notes.txt"))
-            #expect(world.settings.current.iconBackground == "#0080FF")
+            #expect(icons().iconBackground == "#0080FF")
             try await choosePicture(URL(fileURLWithPath: "/fixtures/pictures/wall.png"))
-            #expect(world.settings.current.iconBackground == "/fixtures/pictures/wall.png")
+            #expect(icons().iconBackground == "/fixtures/pictures/wall.png")
             #expect((options.controls["Background:"] as? NSPopUpButton)?.titleOfSelectedItem == "Picture")
             #expect((options.controls["Background color"] as? NSColorWell)?.isHidden == true)
-            let icons = try #require(options.controls["Icon size:"] as? NSSlider)
-            icons.doubleValue = 128
-            icons.sendAction(icons.action, to: icons.target)
-            #expect(world.settings.current.iconViewIconSize == 128)
+            let iconSize = try #require(options.controls["Icon size:"] as? NSSlider)
+            iconSize.doubleValue = 128
+            iconSize.sendAction(iconSize.action, to: iconSize.target)
+            #expect(icons().iconViewIconSize == 128 && world.settings.current.iconViewIconSize == 64)
             // Gallery view: the strip's thumbnails, the preview column, pictures of the contents.
             controller.setViewStyle(.gallery)
             controller.toggleViewOptions(nil)
@@ -135,35 +139,43 @@ extension UITests {
             #expect(thumbnails.doubleValue == 48)
             thumbnails.doubleValue = 96
             thumbnails.sendAction(thumbnails.action, to: thumbnails.target)
-            #expect(world.settings.current.galleryThumbnailSize == 96)
+            #expect(gallery().galleryThumbnailSize == 96 && world.settings.current.galleryThumbnailSize == 48)
             let pictures = try #require(options.controls["Show icon preview"] as? NSButton)
             #expect(pictures.state == .on)
             pictures.state = .off
             pictures.sendAction(pictures.action, to: pictures.target)
-            #expect(!world.settings.current.galleryShowsThumbnails)
-            // Restore to Defaults: what was changed here is Finder's again.
-            #expect(world.settings.current.ownSettings.isSuperset(of: ["columnTextSize", "iconViewIconSize", "galleryThumbnailSize"]))
+            #expect(!gallery().galleryShowsThumbnails && world.settings.current.galleryShowsThumbnails)
+            // Only what is every folder's became Explorer's own.
+            #expect(world.settings.current.ownSettings == ["columnTextSize", "columnShowsPreview"])
+            // Restore to Defaults, in the folder's gallery: the gallery has the general options again; its
+            // icons keep theirs.
             var findersNow = finder()
             findersNow.iconView.iconSize = 80
             findersNow.columnView.fontSize = 14
             world.services.finderPreferences = { [findersNow] in findersNow }
             let restoring = ViewOptionsController(services: world.services)
             restoring.show(for: controller)
-            let restore = try #require(restoring.controls["Restore to Defaults"] as? NSButton)
-            #expect(restore.isEnabled)
-            restore.sendAction(restore.action, to: restore.target)
+            func restore() throws -> NSButton { try #require(restoring.controls["Restore to Defaults"] as? NSButton) }
+            #expect(try restore().isEnabled)
+            try restore().sendAction(restore().action, to: restore().target)
+            #expect(gallery().galleryThumbnailSize == 48 && gallery().galleryShowsThumbnails)
+            #expect(icons().iconViewIconSize == 128 && world.settings.current.columnTextSize == 15)
+            // Once more, with nothing of the folder's own left in this view: what was changed here for
+            // every folder is Finder's again.
+            #expect(try restore().isEnabled)
+            try restore().sendAction(restore().action, to: restore().target)
             #expect(world.settings.current.ownSettings.isEmpty)
             #expect(world.settings.current.iconViewIconSize == 80)
             #expect(world.settings.current.columnTextSize == 14)
-            #expect(world.settings.current.galleryThumbnailSize == 48 && world.settings.current.galleryShowsThumbnails)
-            #expect((restoring.controls["Restore to Defaults"] as? NSButton)?.isEnabled == false)
+            #expect(icons().iconViewIconSize == 128)
+            #expect(try !restore().isEnabled)
             // The first change made after that can be restored at once (the button stayed off until the
             // window was filled again).
             let again = try #require(restoring.controls["Show icon preview"] as? NSButton)
             again.state = .off
             again.sendAction(again.action, to: again.target)
-            #expect(!world.settings.current.galleryShowsThumbnails)
-            #expect((restoring.controls["Restore to Defaults"] as? NSButton)?.isEnabled == true)
+            #expect(!gallery().galleryShowsThumbnails)
+            #expect(try restore().isEnabled)
             restoring.hide()
             // The menu item says what it does.
             let item = NSMenuItem(title: "", action: #selector(BrowserWindowController.toggleViewOptions(_:)), keyEquivalent: "")

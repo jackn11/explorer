@@ -1,5 +1,6 @@
 import AppKit
 import ExplorerCore
+import ExplorerSystem
 import Testing
 @testable import ExplorerApp
 
@@ -104,6 +105,91 @@ import Testing
         #expect(memory.entry(for: folder(1), in: .list) != nil)
         #expect(memory.entry(for: folder(ViewMemory.limit), in: .list) != nil)
         #expect((store.object(forKey: ViewMemory.orderKey) as? [String])?.count == ViewMemory.limit)
+    }
+
+    /// A place has the options of a kind of view for itself, and its list's columns, beside its order;
+    /// forgotten for a kind of view, the general ones apply there again. Column view has none.
+    @Test func aPlaceKeepsOptionsAndColumnsOfItsOwn() {
+        let store = MemoryStore()
+        let memory = ViewMemory(store: store)
+        #expect(memory.options(of: a, in: .icon) == nil && !memory.hasAnythingOfItsOwn(for: a, in: .icon))
+        memory.rememberOptions(["iconViewIconSize": 96.0], of: a, in: .icon)
+        #expect(memory.options(of: a, in: .icon)?["iconViewIconSize"] as? Double == 96)
+        #expect(memory.options(of: a, in: .list) == nil && memory.options(of: a, in: .gallery) == nil)
+        #expect(memory.options(of: b, in: .icon) == nil)
+        #expect(memory.hasAnythingOfItsOwn(for: a, in: .icon) && !memory.hasAnythingOfItsOwn(for: a, in: .list))
+        memory.rememberOptions(["columnTextSize": 15.0], of: a, in: .column)
+        #expect(memory.options(of: a, in: .column) == nil && !memory.hasAnythingOfItsOwn(for: a, in: .column))
+        // An order chosen there stands beside the options and leaves them alone.
+        memory.remember(ViewMemory.Entry(sortKey: .size), for: a, in: .icon)
+        #expect(memory.options(of: a, in: .icon)?["iconViewIconSize"] as? Double == 96)
+        // The columns of its list.
+        #expect(memory.columns(of: a) == nil)
+        memory.rememberColumns([["id": "name", "width": 300.0, "hidden": false]], of: a)
+        #expect(memory.columns(of: a)?.first?["width"] as? Double == 300)
+        #expect(memory.hasAnythingOfItsOwn(for: a, in: .list) && !memory.hasOrder(for: a, in: .list))
+        // Forgotten for its list: the columns go, what its icons have stays.
+        memory.forget(a, in: .list)
+        #expect(memory.columns(of: a) == nil && memory.options(of: a, in: .icon) != nil)
+        #expect(memory.entry(for: a, in: .icon)?.sortKey == .size)
+        memory.forget(a, in: .icon)
+        #expect(memory.options(of: a, in: .icon) == nil && memory.entry(for: a, in: .icon) == nil)
+        #expect(store.object(forKey: ViewMemory.key) == nil)
+        // A folder that moved takes them along.
+        memory.rememberOptions(["listTextSize": 15.0], of: a, in: .list)
+        memory.rememberColumns([["id": "name", "width": 280.0, "hidden": false]], of: a)
+        memory.move(from: a, to: b)
+        #expect(memory.options(of: b, in: .list)?["listTextSize"] as? Double == 15 && memory.options(of: a, in: .list) == nil)
+        #expect(memory.columns(of: b) != nil && memory.columns(of: a) == nil)
+    }
+
+    /// The settings in force at a place are the general ones with the place's own options over them. An
+    /// option changed at a place makes all of that view's options the place's, as they were in force
+    /// there: a later change of the general ones is not the place's. Everyone who listens is told.
+    @Test func optionsChangedAtAPlaceAreInForceThereAndNowhereElse() {
+        let settings = SettingsStore(store: MemoryStore())
+        let listener = NSObject()
+        var heard = 0
+        settings.observe(listener) { _ in heard += 1 }
+        #expect(settings.inForce(at: a, in: .list).listTextSize == 13 && !settings.hasOptions(at: a, in: .list))
+        settings.update(at: a, in: .list) { $0.listTextSize = 16 }
+        #expect(heard == 1)
+        #expect(settings.inForce(at: a, in: .list).listTextSize == 16 && settings.hasOptions(at: a, in: .list))
+        // The general settings, another folder and the folder's other views are as they were.
+        #expect(settings.current.listTextSize == 13 && settings.current.ownSettings.isEmpty)
+        #expect(settings.inForce(at: b, in: .list).listTextSize == 13 && !settings.hasOptions(at: a, in: .icon))
+        #expect(settings.inForce(at: a, in: .icon) == settings.current)
+        #expect(settings.inForce(at: nil, in: .list) == settings.current)
+        // The list's other options became the folder's too, as they were: the general ones change, the
+        // folder's stay.
+        settings.update { settings in
+            settings.usesRelativeDates = false
+            settings.listTextSize = 12
+        }
+        #expect(heard == 2)
+        #expect(settings.inForce(at: a, in: .list).usesRelativeDates && settings.inForce(at: a, in: .list).listTextSize == 16)
+        #expect(!settings.inForce(at: b, in: .list).usesRelativeDates && settings.inForce(at: b, in: .list).listTextSize == 12)
+        // Column view's options, and those of a place that keeps no record, are the general ones.
+        settings.update(at: a, in: .column) { $0.columnTextSize = 15 }
+        #expect(settings.current.columnTextSize == 15)
+        settings.update(at: .airDrop, in: .list) { $0.listTextSize = 11 }
+        #expect(settings.current.listTextSize == 11 && settings.inForce(at: a, in: .list).listTextSize == 16)
+        // A view that knows of more than the record holds says what is in force (icon view: the options
+        // Finder keeps with the folder); the change starts from that.
+        var known = settings.current
+        known.iconViewIconSize = 48
+        settings.update(at: a, in: .icon, startingFrom: known) { $0.iconLabelOnBottom = false }
+        #expect(settings.inForce(at: a, in: .icon).iconViewIconSize == 48 && !settings.inForce(at: a, in: .icon).iconLabelOnBottom)
+        #expect(settings.current.iconViewIconSize == 64 && settings.current.iconLabelOnBottom)
+        // No background is an option like any other: the folder has none where every other folder has one.
+        settings.update { $0.iconBackground = "#102030" }
+        #expect(settings.inForce(at: a, in: .icon).iconBackground == nil && settings.inForce(at: b, in: .icon).iconBackground == "#102030")
+        settings.update(at: b, in: .icon) { $0.iconBackground = "#FFFFFF" }
+        #expect(settings.inForce(at: b, in: .icon).iconBackground == "#FFFFFF" && settings.current.iconBackground == "#102030")
+        // Recents and the other places that are searches keep theirs like a folder.
+        settings.update(at: .recents, in: .gallery) { $0.galleryThumbnailSize = 96 }
+        #expect(settings.inForce(at: .recents, in: .gallery).galleryThumbnailSize == 96 && settings.current.galleryThumbnailSize == 48)
+        withExtendedLifetime(listener) {}
     }
 
     /// Recents has a view of its own, kept with its order and its grouping. Only folders and smart
@@ -399,6 +485,91 @@ extension UITests {
             controller.setViewStyle(.column)
             #expect(options.controls["Use as Defaults"] == nil)
             options.hide()
+            controller.window?.close()
+        }
+
+        /// View Options in a folder's list, icons or gallery: an option changed there is the folder's own,
+        /// the next folder keeps the general ones, and the folder has its own again when it is shown
+        /// again. "Use as Defaults" makes them every folder's that has none; "Restore to Defaults" gives the
+        /// folder the general ones back. The status bar's slider sizes the icons of the place shown.
+        @Test func viewOptionsAreTheFoldersOwnUntilUsedAsDefaults() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            world.windows.parksWindows = true
+            world.settings.update { $0.viewStyle = .list }
+            // (A Finder that was never set to anything: what "Restore to Defaults" gives back at the end.)
+            world.services.finderPreferences = { FinderPreferences(finder: [:], global: [:]) }
+            let controller = BrowserWindowController(services: world.services, location: a)
+            controller.toggleViewOptions(nil)
+            let options = try #require(ViewOptionsController.shared)
+            defer { options.hide() }
+            func popup(_ caption: String) throws -> NSPopUpButton { try #require(options.controls[caption] as? NSPopUpButton) }
+            func button(_ caption: String) throws -> NSButton { try #require(options.controls[caption] as? NSButton) }
+            func choose(_ caption: String, _ title: String) throws {
+                let control = try popup(caption)
+                control.selectItem(withTitle: title)
+                control.sendAction(control.action, to: control.target)
+            }
+            func press(_ caption: String) throws {
+                let control = try button(caption)
+                control.sendAction(control.action, to: control.target)
+            }
+            func inForce(_ place: Location, _ style: ViewStyle) -> BrowserSettings { world.settings.inForce(at: place, in: style) }
+            #expect(try !button("Restore to Defaults").isEnabled)
+            try choose("Text size:", "16")
+            #expect(inForce(a, .list).listTextSize == 16)
+            #expect(world.settings.current.listTextSize == 13 && world.settings.current.ownSettings.isEmpty)
+            #expect(controller.hasViewOfItsOwn)
+            #expect(try button("Restore to Defaults").isEnabled)
+            // The next folder is in the general size, and the window says so; back, the folder's own.
+            controller.open(b)
+            #expect(try popup("Text size:").titleOfSelectedItem == "13")
+            #expect(try !button("Restore to Defaults").isEnabled && !controller.hasViewOfItsOwn)
+            controller.goBack(nil)
+            #expect(try popup("Text size:").titleOfSelectedItem == "16")
+            // Its icons have their own options, apart from its list's.
+            controller.setViewStyle(.icon)
+            #expect(try popup("Text size:").titleOfSelectedItem == "12")
+            try choose("Label position:", "Right")
+            #expect(!inForce(a, .icon).iconLabelOnBottom && world.settings.current.iconLabelOnBottom)
+            #expect(inForce(a, .list).listTextSize == 16)
+            // The status bar's slider: the icons of this folder.
+            controller.statusBar.onIconSize?(96)
+            #expect(inForce(a, .icon).iconViewIconSize == 96 && world.settings.current.iconViewIconSize == 64)
+            #expect(inForce(b, .icon).iconViewIconSize == 64 && inForce(b, .icon).iconLabelOnBottom)
+            // Use as Defaults: every folder without icon options of its own is shown like this one.
+            try press("Use as Defaults")
+            #expect(world.settings.current.iconViewIconSize == 96 && !world.settings.current.iconLabelOnBottom)
+            #expect(world.settings.current.ownSettings.isSuperset(of: ["iconViewIconSize", "iconLabelOnBottom"]))
+            #expect(inForce(b, .icon).iconViewIconSize == 96 && !inForce(b, .icon).iconLabelOnBottom)
+            // (Its list's are not made the defaults by that.)
+            #expect(world.settings.current.listTextSize == 13)
+            // Restore to Defaults: the folder's icons have the general options again (which are its own
+            // of a moment ago); once more, where the folder has nothing of its own: the general options
+            // changed in Explorer are as at the start again.
+            #expect(controller.hasViewOfItsOwn)
+            try press("Restore to Defaults")
+            #expect(!world.settings.hasOptions(at: a, in: .icon) && world.settings.hasOptions(at: a, in: .list))
+            #expect(inForce(a, .icon).iconViewIconSize == 96)
+            #expect(try button("Restore to Defaults").isEnabled)
+            try press("Restore to Defaults")
+            #expect(world.settings.current.ownSettings.isEmpty)
+            #expect(world.settings.current.iconViewIconSize == 64 && world.settings.current.iconLabelOnBottom)
+            #expect(try !button("Restore to Defaults").isEnabled)
+            // Column view's options are every place's.
+            controller.setViewStyle(.column)
+            #expect(!controller.keepsOptionsOfItsOwn)
+            try choose("Text size:", "15")
+            #expect(world.settings.current.columnTextSize == 15 && world.settings.current.ownSettings == ["columnTextSize"])
+            // Use as Defaults in a folder's list: its columns, where it has its own, are the general ones.
+            controller.open(b)
+            controller.setViewStyle(.list)
+            let columns: [[String: Any]] = [["id": "name", "width": 310.0, "hidden": false], ["id": "kind", "width": 140.0, "hidden": false]]
+            controller.viewMemory.rememberColumns(columns, of: b)
+            #expect(world.services.store.object(forKey: ListViewController.layoutKey) == nil)
+            try press("Use as Defaults")
+            #expect((world.services.store.object(forKey: ListViewController.layoutKey) as? [[String: Any]])?.count == 2)
+            #expect(controller.viewMemory.columns(of: b)?.count == 2)
             controller.window?.close()
         }
 

@@ -184,25 +184,36 @@ extension UITests {
         }
 
         /// Finder's icon-size slider at the right end of the status bar: there while the window shows icons,
-        /// at the size the icons have; moving it sizes the icons, and the size is Explorer's own from then on.
+        /// at the size the icons of the folder shown have; moving it sizes them, and the folder has that
+        /// size for itself from then on.
         @Test func theStatusBarHasFindersIconSizeSliderInIconView() {
             let world = TestWorld()
             world.services.settings.update { $0.iconViewIconSize = 96 }
             let (controller, _) = makeWindow(world)
             let slider = controller.statusBar.sizeSlider
+            let settings = world.services.settings
             controller.setViewStyle(.list)
             #expect(slider.isHidden)
             controller.setViewStyle(.icon)
             #expect(!slider.isHidden)
             #expect(slider.doubleValue == 96)
             #expect(slider.minValue == 16 && slider.maxValue == 512)
-            // Moved: the setting follows, and is no longer taken from Finder's.
+            // Moved: the icons of this folder have that size, the folder's own; the general one stays.
+            let place = controller.location
             slider.doubleValue = 128.4
             _ = slider.target?.perform(slider.action, with: slider)
-            #expect(world.services.settings.current.iconViewIconSize == 128)
-            #expect(world.services.settings.current.ownSettings.contains("iconViewIconSize"))
-            // Changed elsewhere (View Options, Finder): the slider follows.
-            world.services.settings.update { $0.iconViewIconSize = 48 }
+            #expect(settings.inForce(at: place, in: .icon).iconViewIconSize == 128)
+            #expect(settings.current.iconViewIconSize == 96 && settings.current.ownSettings.isEmpty)
+            // Changed elsewhere for the folder (View Options): the slider follows.
+            settings.update(at: place, in: .icon) { $0.iconViewIconSize = 48 }
+            #expect(slider.doubleValue == 48)
+            // Another folder is at the general size, as the slider says, and follows a change of it
+            // (View Options' "Use as Defaults", Finder); back, the first folder has its own.
+            controller.open(folderPlace("/fixtures/elsewhere"))
+            #expect(slider.doubleValue == 96)
+            settings.update { $0.iconViewIconSize = 80 }
+            #expect(slider.doubleValue == 80)
+            controller.goBack(nil)
             #expect(slider.doubleValue == 48)
             controller.setViewStyle(.column)
             #expect(slider.isHidden)
