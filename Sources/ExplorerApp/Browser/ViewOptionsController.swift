@@ -7,7 +7,11 @@ import UniformTypeIdentifiers
 /// preview" and "Show preview column"; for list view "Text size:", "Use relative dates" and "Show icon
 /// preview"; for icon view "Icon size:", "Grid spacing:", "Text size:" and "Show icon preview".
 ///
-/// A change applies at once, in every window, and from then on that setting is Explorer's own: Finder's is
+/// A change applies at once. The options of a list, of icons and of a gallery are the place's own once one
+/// is changed there, as Finder keeps them with each folder: other places keep theirs, "Use as Defaults"
+/// makes this folder's the ones of every folder without its own, and "Restore to Defaults" gives the
+/// place the general ones back. Column view's options, and "Show preview column", are every place's: a
+/// change of one applies in every window, and from then on that setting is Explorer's own, Finder's being
 /// no longer followed for it (`BrowserSettings.ownSettings`). Finder's settings are never written. The
 /// window follows the front browser window and is titled with its place, as Finder's is.
 final class ViewOptionsController: NSObject {
@@ -107,7 +111,8 @@ final class ViewOptionsController: NSObject {
         controls = [:]
         // (What the controls of the last filling did goes with them: they are gone.)
         actions = [:]
-        let settings = services.settings.current
+        // What is in force for the place and the view shown: the place's own options over the general ones.
+        let settings = window.settingsInForce
         var rows: [NSView] = []
         // Finder's top of the window: the folder's own view, then what the items are grouped and sorted by.
         if window.showsFiles {
@@ -154,9 +159,10 @@ final class ViewOptionsController: NSObject {
                 for column in columns {
                     let box = NSButton(checkboxWithTitle: column.title, target: nil, action: nil)
                     box.state = column.isShown ? .on : .off
-                    wire(box, caption: "Column: " + column.title) { [weak window, weak box] in
+                    wire(box, caption: "Column: " + column.title) { [weak self, weak window, weak box] in
                         guard let window, let box else { return }
                         window.content.setListColumn(column.id, shown: box.state == .on)
+                        self?.showWhetherThereIsSomethingToRestore()
                     }
                     rows.append(box)
                 }
@@ -176,32 +182,37 @@ final class ViewOptionsController: NSObject {
             rows.append(checkbox("Show preview column", settings.galleryShowsPreview, key: "galleryShowsPreview", \.galleryShowsPreview))
             rows.append(checkbox("Show icon preview", settings.galleryShowsThumbnails, key: "galleryShowsThumbnails", \.galleryShowsThumbnails))
         }
-        // Finder's button at the foot: folders without an order and a grouping of their own are shown like
-        // this one from now on. (The other options here are every folder's already. Not in column view,
-        // which has one order for every folder, as Finder's has no such button there.)
+        // Finder's button at the foot: folders without an order, a grouping, options and columns of their
+        // own are shown like this one from now on. (Not in column view, whose order and options are every
+        // folder's already, as Finder's has no such button there.)
         if window.showsFiles, window.canUseViewAsDefaults {
             let defaults = NSButton(title: "Use as Defaults", target: nil, action: nil)
             defaults.controlSize = .small
             defaults.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-            wire(defaults, caption: "Use as Defaults") { [weak window] in
+            wire(defaults, caption: "Use as Defaults") { [weak self, weak window] in
                 window?.useViewAsDefaults()
+                if let self, let window { self.fill(for: window) }
             }
             rows.append(defaults)
         }
-        // Finder's other button at the foot (its Option form): the options changed here are Finder's
-        // again, and the place is shown in the default order and grouping again.
+        // Finder's other button at the foot (its Option form): the place is shown in the default order,
+        // grouping, options and columns again. Where the place has nothing of its own, the general options
+        // changed in Explorer are Finder's again.
         let restore = NSButton(title: "Restore to Defaults", target: nil, action: nil)
         restore.controlSize = .small
         restore.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        restore.isEnabled = !settings.ownSettings.isEmpty || (window.showsFiles && window.hasViewOfItsOwn)
+        restore.isEnabled = Self.hasSomethingToRestore(window, services: services)
         wire(restore, caption: "Restore to Defaults") { [weak self, weak window] in
             guard let self else { return }
-            let finder = self.services.finderPreferences()
-            self.services.settings.update { settings in
-                settings.ownSettings = []
-                if let finder { settings.follow(finder) }
+            if let window, window.showsFiles, window.hasViewOfItsOwn {
+                window.forgetViewOfItsOwn()
+            } else {
+                let finder = self.services.finderPreferences()
+                self.services.settings.update { settings in
+                    settings.ownSettings = []
+                    if let finder { settings.follow(finder) }
+                }
             }
-            window?.forgetViewOfItsOwn()
             if let window { self.fill(for: window) }
         }
         rows.append(restore)
@@ -224,14 +235,30 @@ final class ViewOptionsController: NSObject {
         panel.setContentSize(content.fittingSize)
     }
 
-    /// Changes one setting and makes it Explorer's own.
+    /// Changes one setting: the place's own where the place keeps the option for itself, else every
+    /// place's and Explorer's own.
     private func set<Value>(_ path: WritableKeyPath<BrowserSettings, Value>, to value: Value, key: String) {
-        services.settings.update { settings in
-            settings[keyPath: path] = value
-            settings.ownSettings.insert(key)
+        if let window {
+            window.changeViewOption(key) { $0[keyPath: path] = value }
+        } else {
+            services.settings.update { settings in
+                settings[keyPath: path] = value
+                settings.ownSettings.insert(key)
+            }
         }
-        // There is something to restore now (the button was made before this change, off).
-        (controls["Restore to Defaults"] as? NSButton)?.isEnabled = true
+        showWhetherThereIsSomethingToRestore()
+    }
+
+    /// True when "Restore to Defaults" would change something: the place has an order, a grouping, options
+    /// or columns of its own, or general options were changed in Explorer.
+    private static func hasSomethingToRestore(_ window: BrowserWindowController, services: AppServices) -> Bool {
+        !services.settings.current.ownSettings.isEmpty || (window.showsFiles && window.hasViewOfItsOwn)
+    }
+
+    /// There may be something to restore now (the button was made before the change).
+    private func showWhetherThereIsSomethingToRestore() {
+        guard let window else { return }
+        (controls["Restore to Defaults"] as? NSButton)?.isEnabled = Self.hasSomethingToRestore(window, services: services)
     }
 
     private var actions: [ObjectIdentifier: () -> Void] = [:]

@@ -30,6 +30,10 @@ public protocol BrowserContentView: AnyObject {
     var listColumnChoices: [(id: String, title: String, isShown: Bool)] { get }
     /// Shows or hides one of them, as the header's own menu does.
     func setListColumn(_ id: String, shown: Bool)
+    /// The settings in force for the place shown, where the view knows of more than Explorer's own record
+    /// of the place holds (icon view follows the options Finder keeps with a folder); nil otherwise. View
+    /// Options shows these, and a change there starts from them.
+    var optionsInForce: BrowserSettings? { get }
     /// Puts the icons by hand (where they are now, or onto the grid), or keeps them sorted again.
     func setIconPlacement(_ mode: IconPlacementMode)
     /// Finder's Clean Up and Clean Up Selection: icons put by hand go onto the grid.
@@ -79,6 +83,7 @@ extension BrowserContentView {
     public var iconPlacement: IconPlacementMode? { nil }
     public var listColumnChoices: [(id: String, title: String, isShown: Bool)] { [] }
     public func setListColumn(_ id: String, shown: Bool) {}
+    public var optionsInForce: BrowserSettings? { nil }
     public func setIconPlacement(_ mode: IconPlacementMode) {}
     public func cleanUpIcons(selectionOnly: Bool) {}
     public func cleanUpIcons(by key: SortKey) {}

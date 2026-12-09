@@ -258,13 +258,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         folderBar.onDrop = { [weak self] urls, folder, action in self?.carryOutDrop(urls, into: folder, action: action) }
         folderBar.onMenu = { [weak self] url, isFolder in self?.pathBarMenu(for: url, isFolder: isFolder) }
         folderBar.pathControl.controlClickIsAClick = true
-        // The status bar's slider sizes the icons of icon view, as Finder's does; the size is Explorer's own
-        // from then on, as one set in View Options is.
+        // The status bar's slider sizes the icons of icon view, as Finder's does: the place's own size from
+        // then on, as one set in View Options is.
         statusBar.onIconSize = { [weak self] size in
-            self?.services.settings.update { settings in
-                settings.iconViewIconSize = size
-                settings.ownSettings.insert("iconViewIconSize")
-            }
+            self?.changeViewOption("iconViewIconSize") { $0.iconViewIconSize = size }
         }
         showIconSizeInStatusBar()
         window.modifiersChanged = { [weak self] flags in self?.modifiersChanged(flags) }
@@ -380,6 +377,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private func placeChanged() {
         let location = state.location
         let name = PlaceTitle.name(of: location)
+        // (Another place may have an icon size of its own.)
+        showIconSizeInStatusBar()
         if let url = location.folderURL {
             addressBar.content = .path(url.path)
             window?.representedURL = url
@@ -650,9 +649,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// The status bar has its icon-size slider while the window shows icons.
+    /// The status bar has its icon-size slider while the window shows icons: at the size in force for the
+    /// place shown.
     private func showIconSizeInStatusBar() {
-        statusBar.showIconSize(state.viewStyle == .icon && showsFiles ? services.settings.current.iconViewIconSize : nil)
+        statusBar.showIconSize(state.viewStyle == .icon && showsFiles ? settingsInForce.iconViewIconSize : nil)
     }
 
     /// Shows or hides the path bar as the setting says; a window that keeps it hidden shows it for as long

@@ -9,6 +9,11 @@ import Foundation
 /// view too. A place nothing was chosen for is shown in the defaults (View Options: "Use as Defaults").
 /// Recents also has a view of its own (icons, list, columns or gallery), whatever view the window had.
 ///
+/// A place also has the options of its list, of its icons and of its gallery for itself once one of them
+/// is changed there (text size, icon size, the background and the rest of View Options), and its list's
+/// columns once they are changed there: Finder keeps the same with each folder. Until then the general
+/// ones apply, which "Use as Defaults" sets. Column view's options are every place's.
+///
 /// Explorer's own record, kept in its settings store. (Finder keeps a folder's in a hidden settings file
 /// beside the folder, which Explorer never writes.)
 struct ViewMemory {
@@ -64,6 +69,10 @@ struct ViewMemory {
     fileprivate static let groupField = "group"
     /// Where a record holds the view of a place that has one of its own.
     fileprivate static let viewField = "view"
+    /// Where a record holds the options the place has of its own, by kind of view.
+    fileprivate static let optionsField = "options"
+    /// Where a record holds the columns of the place's list: their order, widths and which are hidden.
+    fileprivate static let columnsField = "columns"
     let store: any KeyValueStoring
 
     /// True for a place that is shown in a view of its own, whatever view the window had: Recents, for
@@ -157,6 +166,46 @@ struct ViewMemory {
         entry(for: location, in: style) ?? defaultEntry(for: location, in: style)
     }
 
+    /// The options a place has of its own in a kind of view, by the names of the settings
+    /// (`BrowserSettings.placeOptionNames`); nil when it has none and the general ones apply, as they
+    /// always do in column view.
+    func options(of location: Location, in style: ViewStyle) -> [String: Any]? {
+        let kind = Kind(style)
+        guard kind != .columns else { return nil }
+        return (record(of: location)?[Self.optionsField] as? [String: Any])?[kind.rawValue] as? [String: Any]
+    }
+
+    /// Makes these the options of a place in a kind of view (not in column view).
+    func rememberOptions(_ options: [String: Any], of location: Location, in style: ViewStyle) {
+        let kind = Kind(style)
+        guard kind != .columns else { return }
+        change(location) { kept in
+            var all = kept[Self.optionsField] as? [String: Any] ?? [:]
+            all[kind.rawValue] = options
+            kept[Self.optionsField] = all
+        }
+    }
+
+    /// The columns of a place's list as they were changed there; nil when they never were and the general
+    /// arrangement applies.
+    func columns(of location: Location) -> [[String: Any]]? {
+        record(of: location)?[Self.columnsField] as? [[String: Any]]
+    }
+
+    /// Makes this the arrangement of the columns of a place's list.
+    func rememberColumns(_ columns: [[String: Any]], of location: Location) {
+        change(location) { $0[Self.columnsField] = columns }
+    }
+
+    /// True when a place has anything of its own in a kind of view: an order, a grouping, options, or
+    /// (a list) columns.
+    func hasAnythingOfItsOwn(for location: Location, in style: ViewStyle) -> Bool {
+        let kind = Kind(style)
+        guard kind != .columns else { return false }
+        return entry(for: location, in: style) != nil || options(of: location, in: style) != nil
+            || (kind == .list && columns(of: location) != nil)
+    }
+
     /// Remembers what was chosen for a place in a kind of view. In column view the order is every
     /// place's, and the grouping every folder's when the place is a folder.
     func remember(_ entry: Entry, for location: Location, in style: ViewStyle) {
@@ -200,14 +249,20 @@ struct ViewMemory {
         write(all, order)
     }
 
-    /// Forgets the order chosen for a place in a kind of view, and its grouping: it is shown in the
-    /// defaults again. (Column view's choices are not one place's and stay.)
+    /// Forgets the order chosen for a place in a kind of view, its grouping, and the options and columns
+    /// it has of its own in that view: it is shown in the defaults again. (Column view's choices are not
+    /// one place's and stay.)
     func forget(_ location: Location, in style: ViewStyle) {
         let kind = Kind(style)
         guard kind != .columns, record(of: location) != nil else { return }
         change(location) { kept in
             kept[kind.rawValue] = nil
             kept[Self.groupField] = nil
+            if var all = kept[Self.optionsField] as? [String: Any] {
+                all[kind.rawValue] = nil
+                kept[Self.optionsField] = all.isEmpty ? nil : all
+            }
+            if kind == .list { kept[Self.columnsField] = nil }
         }
     }
 
@@ -328,15 +383,28 @@ extension BrowserWindowController {
         state.location.folderURL != nil && state.viewStyle != .column
     }
 
-    /// View Options' "Use as Defaults": folders without an order of their own are shown like this one.
+    /// View Options' "Use as Defaults": folders without an order, options or columns of their own are
+    /// shown like this one from now on, in this kind of view.
     func useViewAsDefaults() {
         guard canUseViewAsDefaults else { return }
-        viewMemory.useAsDefaults(viewInUse, in: state.viewStyle)
+        let style = state.viewStyle
+        viewMemory.useAsDefaults(viewInUse, in: style)
+        let options = settingsInForce.placeOptions(for: style)
+        if style == .list, let columns = viewMemory.columns(of: state.location) {
+            services.store.set(columns, forKey: ListColumnSet(for: state.location).layoutKey)
+        }
+        services.settings.update { settings in
+            settings = settings.with(placeOptions: options)
+            settings.ownSettings.formUnion(options.keys)
+        }
+        // (Also when the general options were these already: the lists of other windows take the columns.)
+        services.settings.announce()
     }
 
-    /// True when the place shown has an order or a grouping of its own in this kind of view.
+    /// True when the place shown has an order, a grouping, options or columns of its own in this kind of
+    /// view.
     var hasViewOfItsOwn: Bool {
-        state.viewStyle != .column && viewMemory.entry(for: state.location, in: state.viewStyle) != nil
+        viewMemory.hasAnythingOfItsOwn(for: state.location, in: state.viewStyle)
     }
 
     /// View Options' "Restore to Defaults": the place is shown in the defaults again.
@@ -344,6 +412,33 @@ extension BrowserWindowController {
         guard hasViewOfItsOwn else { return }
         viewMemory.forget(state.location, in: state.viewStyle)
         applyViewMemory()
+        services.settings.announce()
+    }
+
+    /// True when the place shown keeps the options of the view shown for itself: a place that lists files,
+    /// in its list, its icons or its gallery. (Column view's options are every place's.)
+    var keepsOptionsOfItsOwn: Bool {
+        showsFiles && state.viewStyle != .column && ViewMemory.name(of: state.location) != nil
+    }
+
+    /// The settings in force for the place and the view shown: what View Options shows and changes.
+    var settingsInForce: BrowserSettings {
+        guard keepsOptionsOfItsOwn else { return services.settings.current }
+        return content.optionsInForce ?? services.settings.inForce(at: state.location, in: state.viewStyle)
+    }
+
+    /// Changes a setting of the view shown. An option a place keeps for itself is the place's own from
+    /// then on, with the view's other options as they are in force there; anything else is every place's,
+    /// and Explorer's own (`BrowserSettings.ownSettings`).
+    func changeViewOption(_ name: String, _ change: (inout BrowserSettings) -> Void) {
+        if keepsOptionsOfItsOwn, BrowserSettings.placeOptionNames(for: state.viewStyle).contains(name) {
+            services.settings.update(at: state.location, in: state.viewStyle, startingFrom: settingsInForce, change)
+        } else {
+            services.settings.update { settings in
+                change(&settings)
+                settings.ownSettings.insert(name)
+            }
+        }
     }
 
     /// The key View > Use Groups switches on: the one grouped by last in any window, else the tab's own.

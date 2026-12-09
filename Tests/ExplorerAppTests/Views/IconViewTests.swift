@@ -194,6 +194,51 @@ extension UITests {
             #expect(rig.content.labelOnBottom && !rig.content.showsItemInfo)
         }
 
+        /// The options a folder has of its own in Explorer's record come before the ones Finder keeps with
+        /// the folder, which come before the general ones: icon size, label position and item info, in
+        /// that folder only. A change there starts from what was in force (Finder's for the folder), and
+        /// taken away again, Finder's are back.
+        @Test func aFoldersOptionsChangedHereComeBeforeFindersAndAreItsAlone() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            let finders: IconViewOptions = {
+                var options = IconViewOptions()
+                options.iconSize = 32
+                options.showsItemInfo = true
+                return options
+            }()
+            world.services.folderViewSettings = { url in url.lastPathComponent == "Alpha" ? FolderViewSettings(iconView: finders) : nil }
+            let rig = try makeRig(world)
+            let alpha = Fixtures.place("/fixtures/root/Alpha")
+            await show(rig, "/fixtures/root/Alpha")
+            await rig.content.waitForFolderOptions()
+            #expect(rig.content.iconSize == 32 && rig.content.showsItemInfo && rig.content.labelOnBottom)
+            // What View Options shows for the folder is what is in force: Finder's for it.
+            let inForce = try #require(rig.content.optionsInForce)
+            #expect(inForce.iconViewIconSize == 32 && inForce.iconShowsItemInfo && inForce.iconLabelOnBottom)
+            // One option changed here: the folder's own, with the others as they were in force.
+            world.settings.update(at: alpha, in: .icon, startingFrom: inForce) { $0.iconLabelOnBottom = false }
+            #expect(!rig.content.labelOnBottom && rig.content.iconSize == 32 && rig.content.showsItemInfo)
+            world.settings.update(at: alpha, in: .icon, startingFrom: rig.content.optionsInForce) { $0.iconViewIconSize = 96 }
+            #expect(rig.content.iconSize == 96 && !rig.content.labelOnBottom && rig.content.showsItemInfo)
+            // The general options change: not this folder's.
+            world.settings.update { $0.iconViewIconSize = 48 }
+            #expect(rig.content.iconSize == 96)
+            // Another folder has the general ones, and back, the folder its own.
+            await show(rig, "/fixtures/root")
+            await rig.content.waitForFolderOptions()
+            #expect(rig.content.iconSize == 48 && rig.content.labelOnBottom && !rig.content.showsItemInfo)
+            #expect(rig.content.optionsInForce?.iconViewIconSize == 48)
+            await show(rig, "/fixtures/root/Alpha")
+            #expect(rig.content.iconSize == 96 && !rig.content.labelOnBottom)
+            await rig.content.waitForFolderOptions()
+            #expect(rig.content.iconSize == 96 && !rig.content.labelOnBottom && rig.content.showsItemInfo)
+            // Its own taken away ("Restore to Defaults"): Finder's for the folder again.
+            ViewMemory(store: world.services.store).forget(alpha, in: .icon)
+            world.settings.announce()
+            #expect(rig.content.iconSize == 32 && rig.content.labelOnBottom && rig.content.showsItemInfo)
+        }
+
         /// The words of the item info line, and what is read from a real folder and a real picture.
         @Test func itemInfoCountsAFoldersItemsAndMeasuresAPicture() throws {
             #expect(ItemInfo.words(forItems: 0) == "0 items")

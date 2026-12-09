@@ -129,10 +129,11 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
         cloudPlaceholder.isHidden = true
         previewRoom.addSubview(cloudPlaceholder)
         let height = stripView.heightAnchor.constraint(equalToConstant: Self.stripHeight(for: NSScroller.preferredScrollerStyle,
-                                                                                         thumbnail: services.settings.current.galleryThumbnailSize))
+                                                                                         thumbnail: thumbnailSize))
         height.isActive = true
         stripHeightConstraint = height
-        // View Options' Thumbnail size: the strip is as tall as its thumbnails need.
+        // View Options' Thumbnail size (the place's own, or the general one): the strip is as tall as its
+        // thumbnails need.
         services.settings.observe(self) { [weak self] _ in
             self?.fitStrip(to: NSScroller.preferredScrollerStyle)
         }
@@ -146,9 +147,14 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
         fitStrip(to: NSScroller.preferredScrollerStyle)
     }
 
+    /// The thumbnail size in force for the place shown.
+    private var thumbnailSize: CGFloat {
+        services.settings.inForce(at: strip.location, in: .gallery).galleryThumbnailSize
+    }
+
     /// The strip as tall as scroll bars of that style want it.
     func fitStrip(to style: NSScroller.Style) {
-        let wanted = Self.stripHeight(for: style, thumbnail: services.settings.current.galleryThumbnailSize)
+        let wanted = Self.stripHeight(for: style, thumbnail: thumbnailSize)
         if stripHeightConstraint?.constant != wanted { stripHeightConstraint?.constant = wanted }
     }
 
@@ -249,6 +255,8 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
         loadViewIfNeeded()
         hasChosenFirst = !urls.isEmpty
         strip.show(location, selecting: urls)
+        // (Another place may have a thumbnail size of its own.)
+        fitStrip(to: NSScroller.preferredScrollerStyle)
         showSelected()
     }
 
