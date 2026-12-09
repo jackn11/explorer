@@ -176,11 +176,24 @@ final class ViewOptionsController: NSObject {
             rows.append(checkbox("Show preview column", settings.galleryShowsPreview, key: "galleryShowsPreview", \.galleryShowsPreview))
             rows.append(checkbox("Show icon preview", settings.galleryShowsThumbnails, key: "galleryShowsThumbnails", \.galleryShowsThumbnails))
         }
-        // Finder's button at the foot (its Option form): the options changed here are Finder's again.
+        // Finder's button at the foot: folders without an order and a grouping of their own are shown like
+        // this one from now on. (The other options here are every folder's already. Not in column view,
+        // which has one order for every folder, as Finder's has no such button there.)
+        if window.showsFiles, window.canUseViewAsDefaults {
+            let defaults = NSButton(title: "Use as Defaults", target: nil, action: nil)
+            defaults.controlSize = .small
+            defaults.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+            wire(defaults, caption: "Use as Defaults") { [weak window] in
+                window?.useViewAsDefaults()
+            }
+            rows.append(defaults)
+        }
+        // Finder's other button at the foot (its Option form): the options changed here are Finder's
+        // again, and the place is shown in the default order and grouping again.
         let restore = NSButton(title: "Restore to Defaults", target: nil, action: nil)
         restore.controlSize = .small
         restore.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        restore.isEnabled = !settings.ownSettings.isEmpty
+        restore.isEnabled = !settings.ownSettings.isEmpty || (window.showsFiles && window.hasViewOfItsOwn)
         wire(restore, caption: "Restore to Defaults") { [weak self, weak window] in
             guard let self else { return }
             let finder = self.services.finderPreferences()
@@ -188,6 +201,7 @@ final class ViewOptionsController: NSObject {
                 settings.ownSettings = []
                 if let finder { settings.follow(finder) }
             }
+            window?.forgetViewOfItsOwn()
             if let window { self.fill(for: window) }
         }
         rows.append(restore)

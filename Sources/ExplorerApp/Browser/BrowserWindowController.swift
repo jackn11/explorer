@@ -78,6 +78,12 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// The rule of the folder shown that put the window in its view ("Always open in … view"), and the view
     /// the window had before (`applyFolderViewRule`).
     var folderViewInForce: FolderViewInForce?
+    /// True while a place's remembered order and grouping are being put on: those are not choices to
+    /// remember (`applyViewMemory`).
+    var appliesViewMemory = false
+    /// The place whose order and grouping were put on last: a folder that is renamed or moved takes its
+    /// record along.
+    var viewMemoryPlace: Location?
     /// The Convert Image under way; tests wait for it.
     var convertTask: Task<Void, Never>?
     /// True while Option is held in a window that keeps its path bar hidden: the bar shows for that long,
@@ -283,6 +289,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         tracksPaneWidths = true
         // A window opened on a folder that always opens in a view of its own shows it in that view.
         applyFolderViewRule()
+        // And in the order and the grouping remembered for the place.
+        applyViewMemoryAtStart()
+        viewMemoryPlace = state.location
     }
 
     /// A tab that starts at a place, shown the way the settings say new windows are.
@@ -312,7 +321,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         case .location(let move, let selecting):
             // A folder that always opens in a view of its own (View Options) is shown in it.
             if move == .explicit || move == .history { applyFolderViewRule() }
-            // Recents has an order of its own: going there or leaving changes the order with the place.
+            // Every place has an order and a grouping of its own, remembered as Finder remembers them:
+            // going to a place puts its own on.
+            if move == .explicit || move == .history { applyViewMemory() }
+            viewMemoryPlaceChanged(relocated: move == .relocated)
             if content.sort != state.sort { content.sort = state.sort }
             // AirDrop and Network have pages of their own: going there or leaving swaps the view.
             if Self.page(of: content) != Self.page(for: state.location) {
@@ -332,6 +344,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             placeChanged()
             if move == .explicit { onExplicitNavigation?(state.location) }
         case .viewStyle:
+            // A place's order and grouping are per kind of view: the new view's are put on first.
+            applyViewMemory()
             replaceContentView()
             showIconSizeInStatusBar()
             keepFolderViewRuleInStep()
@@ -340,11 +354,11 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             sidebar.showCurrent(sidebarPlace)
         case .sort:
             content.sort = state.sort
-            keepFolderViewRuleInStep()
+            rememberView()
             ViewOptionsController.shared?.refresh(for: self)
         case .group:
             content.group = state.group
-            keepFolderViewRuleInStep()
+            rememberView()
             manager?.sessionChanged()
             ViewOptionsController.shared?.refresh(for: self)
         case .hiddenFiles:

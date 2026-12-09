@@ -135,10 +135,14 @@ extension BrowserWindowController {
         return nil
     }
 
-    /// View > Use Groups (Control-Command-0): groups the items, by the key last used; again, and the
-    /// groups go.
+    /// View > Use Groups (Control-Command-0): groups the items, by the key grouped by last (in any window,
+    /// as Finder remembers it); again, and the groups go.
     @objc public func toggleGroups(_ sender: Any?) {
-        state.toggleGroups()
+        if state.group == .none, let key = groupKeyToSwitchOn {
+            state.setGroup(key)
+        } else {
+            state.toggleGroups()
+        }
     }
 
     /// View > Group By: groups by the sender's key ("None" takes the groups away).
