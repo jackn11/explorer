@@ -112,7 +112,8 @@ extension BrowserWindowController {
     /// Whether a kind of file view exists (all four do since 2026-11-26).
     static func isAvailable(_ style: ViewStyle) -> Bool { true }
 
-    /// Shows the place in another kind of view. The choice is also what new windows start with.
+    /// Shows the place in another kind of view. The choice is also what new windows start with, unless
+    /// the place has a view of its own (Recents), which keeps the choice for itself.
     public func setViewStyle(_ style: ViewStyle) {
         guard Self.isAvailable(style) else {
             // The toolbar's control has already moved to the button that was clicked: put it back.
@@ -120,7 +121,7 @@ extension BrowserWindowController {
             return
         }
         state.setViewStyle(style)
-        services.settings.update { $0.viewStyle = style }
+        if !ViewMemory.hasViewOfItsOwn(state.location) { services.settings.update { $0.viewStyle = style } }
     }
 
     /// The sort key of a Sort By item: its represented object (a `SortKey` or its raw value), else its

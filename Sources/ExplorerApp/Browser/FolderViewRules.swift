@@ -72,17 +72,56 @@ extension BrowserWindowController {
     var folderViewRules: FolderViewRules { FolderViewRules(store: services.store) }
 
     /// The window was sent to a place (a click in the sidebar, a typed path, Back, a folder opened; not the
-    /// file view browsing on by itself, as column view does). A folder that always opens in a view is
-    /// shown in it. Leaving such a folder for one without a rule, the window goes back to the view it had
-    /// before, unless the rule says that folders opened from it keep the view ("Browse in … view").
-    func applyFolderViewRule() {
+    /// file view browsing on by itself, as column view does), or starts at one. A folder that always opens
+    /// in a view is shown in it. Leaving such a folder for one without a rule, the window goes back to the
+    /// view it had before, unless the rule says that folders opened from it keep the view ("Browse in …
+    /// view"). A place with a view of its own (Recents) is shown in that one, in every window, and leaving
+    /// it the window has the view it had before again.
+    func applyFolderViewRule(atStart: Bool = false) {
+        if ViewMemory.hasViewOfItsOwn(state.location) {
+            showInViewOfItsOwn(atStart: atStart)
+            return
+        }
+        let before = viewBeforeViewOfItsOwn
+        viewBeforeViewOfItsOwn = nil
         if let folder = state.location.folderURL, let rule = folderViewRules.rule(for: folder) {
-            folderViewInForce = FolderViewInForce(rule: rule, before: folderViewInForce?.before ?? state.viewStyle)
+            folderViewInForce = FolderViewInForce(rule: rule, before: folderViewInForce?.before ?? before ?? state.viewStyle)
             if state.viewStyle != rule.viewStyle { state.setViewStyle(rule.viewStyle) }
         } else if let active = folderViewInForce {
             folderViewInForce = nil
             guard !active.rule.browses else { return }
             if state.viewStyle == active.rule.viewStyle, active.before != state.viewStyle { state.setViewStyle(active.before) }
+        } else if let before, before != state.viewStyle {
+            state.setViewStyle(before)
+        }
+    }
+
+    /// Shows a place that has a view of its own in it. The view the window had is kept for the place
+    /// shown next: a window that starts at such a place has the view new windows start with there. Until
+    /// a view is recorded for the place, the one it is first shown in is its own.
+    private func showInViewOfItsOwn(atStart: Bool) {
+        if viewBeforeViewOfItsOwn == nil {
+            var before = atStart ? services.settings.current.viewStyle : state.viewStyle
+            if let active = folderViewInForce, !active.rule.browses, state.viewStyle == active.rule.viewStyle { before = active.before }
+            viewBeforeViewOfItsOwn = before
+        }
+        folderViewInForce = nil
+        let memory = viewMemory
+        if let own = memory.viewStyle(of: state.location) {
+            if state.viewStyle != own { state.setViewStyle(own) }
+        } else {
+            memory.rememberViewStyle(state.viewStyle, of: state.location)
+        }
+    }
+
+    /// The view changed. In a place with a view of its own, the new one is the place's from now on, in
+    /// every window. Chosen anywhere else, it is the window's: the view kept from before such a place is
+    /// not gone back to.
+    func keepViewOfItsOwnInStep() {
+        if ViewMemory.hasViewOfItsOwn(state.location) {
+            viewMemory.rememberViewStyle(state.viewStyle, of: state.location)
+        } else {
+            viewBeforeViewOfItsOwn = nil
         }
     }
 

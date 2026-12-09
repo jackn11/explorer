@@ -7,6 +7,7 @@ import Foundation
 /// folders at once: it has one order for every place and one grouping for every folder. Recents and the
 /// other places that are searches have their own order and their own grouping, the grouping in column
 /// view too. A place nothing was chosen for is shown in the defaults (View Options: "Use as Defaults").
+/// Recents also has a view of its own (icons, list, columns or gallery), whatever view the window had.
 ///
 /// Explorer's own record, kept in its settings store. (Finder keeps a folder's in a hidden settings file
 /// beside the folder, which Explorer never writes.)
@@ -61,7 +62,27 @@ struct ViewMemory {
     static let limit = 2000
     /// Where a record holds a grouping (beside the order).
     fileprivate static let groupField = "group"
+    /// Where a record holds the view of a place that has one of its own.
+    fileprivate static let viewField = "view"
     let store: any KeyValueStoring
+
+    /// True for a place that is shown in a view of its own, whatever view the window had: Recents, for
+    /// which Finder too keeps one view apart from the folders'.
+    static func hasViewOfItsOwn(_ location: Location) -> Bool {
+        location == .recents
+    }
+
+    /// The view such a place is shown in, in every window; nil until one is recorded.
+    func viewStyle(of location: Location) -> ViewStyle? {
+        guard Self.hasViewOfItsOwn(location) else { return nil }
+        return (record(of: location)?[Self.viewField] as? String).flatMap(ViewStyle.init(rawValue:))
+    }
+
+    /// Records the view such a place is shown in from now on.
+    func rememberViewStyle(_ style: ViewStyle, of location: Location) {
+        guard Self.hasViewOfItsOwn(location), viewStyle(of: location) != style else { return }
+        change(location) { $0[Self.viewField] = style.rawValue }
+    }
 
     /// The name a place's record is kept under; nil for the places that list no files. A folder's is its
     /// path (which begins with a slash, so no other name can be one).
@@ -158,7 +179,8 @@ struct ViewMemory {
     }
 
     /// Changes a place's record and makes it the one changed last; a record left empty is taken away. No
-    /// more than the limit are kept.
+    /// more than the limit are kept: the folders and smart folders changed longest ago go first (the few
+    /// other places, Recents among them, keep theirs).
     private func change(_ location: Location, _ body: (inout [String: Any]) -> Void) {
         guard let name = Self.name(of: location) else { return }
         var all = store.dictionary(forKey: Self.key) ?? [:]
@@ -171,8 +193,8 @@ struct ViewMemory {
         } else {
             all[name] = kept
             order.append(name)
-            while order.count > Self.limit {
-                all[order.removeFirst()] = nil
+            while order.count > Self.limit, let oldest = order.firstIndex(where: { $0.contains("/") }) {
+                all[order.remove(at: oldest)] = nil
             }
         }
         write(all, order)

@@ -78,6 +78,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// The rule of the folder shown that put the window in its view ("Always open in … view"), and the view
     /// the window had before (`applyFolderViewRule`).
     var folderViewInForce: FolderViewInForce?
+    /// While the window shows a place in the place's own view (Recents): the view the window had before,
+    /// which it has again at the place shown next (`applyFolderViewRule`).
+    var viewBeforeViewOfItsOwn: ViewStyle?
     /// True while a place's remembered order and grouping are being put on: those are not choices to
     /// remember (`applyViewMemory`).
     var appliesViewMemory = false
@@ -287,8 +290,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         placeChanged()
         applyPaneWidths()
         tracksPaneWidths = true
-        // A window opened on a folder that always opens in a view of its own shows it in that view.
-        applyFolderViewRule()
+        // A window opened on a folder that always opens in a view of its own shows it in that view, and
+        // one opened on Recents in Recents' own.
+        applyFolderViewRule(atStart: true)
         // And in the order and the grouping remembered for the place.
         applyViewMemoryAtStart()
         viewMemoryPlace = state.location
@@ -349,6 +353,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             replaceContentView()
             showIconSizeInStatusBar()
             keepFolderViewRuleInStep()
+            keepViewOfItsOwnInStep()
             ViewOptionsController.shared?.refresh(for: self)
             fitPreviewPaneToViewStyle()
             sidebar.showCurrent(sidebarPlace)
