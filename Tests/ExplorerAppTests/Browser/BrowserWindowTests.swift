@@ -469,9 +469,12 @@ extension UITests {
             options.hide()
             controller.open(.shared)
             #expect(controller.showsCloudPlace)
-            // Elsewhere it stays in the menu while it is the key in use, so that it can be changed.
+            // Elsewhere (a folder has its own grouping) it is in the menu only while it is the key in use, so
+            // that it can be changed.
             controller.open(.folder(URL(fileURLWithPath: "/fixtures/a", isDirectory: true)))
-            #expect(!controller.showsCloudPlace && controller.groupKeys.contains(.sharedBy))
+            #expect(!controller.showsCloudPlace && !controller.groupKeys.contains(.sharedBy))
+            controller.state.setGroup(.sharedBy)
+            #expect(controller.groupKeys.contains(.sharedBy))
             controller.window?.close()
         }
 
@@ -718,15 +721,21 @@ extension UITests {
         @Test func recentsIsShownNewestOpenedFirstAndFoldersKeepTheirOwnOrder() {
             let world = TestWorld()
             let (controller, files) = makeWindow(world)
+            let folder = controller.location
             controller.state.chooseSort(by: .size)
             let folderSort = controller.state.sort
             #expect(files.sort == folderSort)
             controller.open(.recents)
-            // The order is set before the place is shown, so Recents is never listed in the folders' order.
+            // The order is set before the place is shown, so Recents is never listed in the folder's order.
             #expect(files.sort == SortRule(key: .dateLastOpened, ascending: false, foldersFirst: false))
+            // Another folder has its own order (nothing was chosen for it: by name), and the first folder
+            // is by size again.
             controller.open(place("/fixtures/favourite"))
+            #expect(files.sort.key == .name)
+            controller.open(folder)
             #expect(files.sort == folderSort)
             // Back to Recents through the history: its order again.
+            controller.goBack(nil)
             controller.goBack(nil)
             #expect(controller.location == .recents)
             #expect(files.sort.key == .dateLastOpened)
@@ -1431,10 +1440,10 @@ extension UITests {
             controller.window?.close()
         }
 
-        /// An order chosen by a click on a list's heading is the window's order: View > Sort By shows it,
-        /// and the next folder is sorted the same way (the window was not told, so the next folder came up
-        /// in the old order and the menu ticked the old key).
-        @Test func anOrderChosenOnAListsHeadingIsKeptForTheNextFolder() async throws {
+        /// An order chosen by a click on a list's heading is told to the window: View > Sort By shows it,
+        /// and it is the folder's order from then on, as Finder keeps one per folder (the window was once
+        /// not told, and the menu ticked the old key).
+        @Test func anOrderChosenOnAListsHeadingIsTheFoldersOrder() async throws {
             defer { HiddenWindows.closeAll() }
             let scratch = try Scratch()
             let world = realWorld(.list, scratch: scratch)
@@ -1450,8 +1459,13 @@ extension UITests {
             #expect(list.sort.key == .size)
             #expect(controller.state.sort.key == .size)
             #expect(controller.state.sort.ascending == SortKey.size.startsAscending)
-            // Into a folder: the same list view, still by size.
+            // Into a folder: the same list view, in that folder's own order (nothing was chosen for it: by
+            // name), with the heading and the menu saying so. Back, the first folder is by size again.
             controller.open(.folder(scratch.url.appendingPathComponent("archive")))
+            #expect(await HiddenWindows.waitUntil { controller.content.summary.state == .loaded })
+            #expect((controller.content as? ListViewController)?.sort.key == .name)
+            #expect(controller.state.sort.key == .name)
+            controller.goBack(nil)
             #expect(await HiddenWindows.waitUntil { controller.content.summary.state == .loaded })
             #expect((controller.content as? ListViewController)?.sort.key == .size)
             #expect(controller.state.sort.key == .size)

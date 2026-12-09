@@ -112,7 +112,8 @@ extension BrowserWindowController {
     /// Whether a kind of file view exists (all four do since 2026-11-26).
     static func isAvailable(_ style: ViewStyle) -> Bool { true }
 
-    /// Shows the place in another kind of view. The choice is also what new windows start with.
+    /// Shows the place in another kind of view. The choice is also what new windows start with, unless
+    /// the place has a view of its own (Recents), which keeps the choice for itself.
     public func setViewStyle(_ style: ViewStyle) {
         guard Self.isAvailable(style) else {
             // The toolbar's control has already moved to the button that was clicked: put it back.
@@ -120,7 +121,7 @@ extension BrowserWindowController {
             return
         }
         state.setViewStyle(style)
-        services.settings.update { $0.viewStyle = style }
+        if !ViewMemory.hasViewOfItsOwn(state.location) { services.settings.update { $0.viewStyle = style } }
     }
 
     /// The sort key of a Sort By item: its represented object (a `SortKey` or its raw value), else its
@@ -135,10 +136,14 @@ extension BrowserWindowController {
         return nil
     }
 
-    /// View > Use Groups (Control-Command-0): groups the items, by the key last used; again, and the
-    /// groups go.
+    /// View > Use Groups (Control-Command-0): groups the items, by the key grouped by last (in any window,
+    /// as Finder remembers it); again, and the groups go.
     @objc public func toggleGroups(_ sender: Any?) {
-        state.toggleGroups()
+        if state.group == .none, let key = groupKeyToSwitchOn {
+            state.setGroup(key)
+        } else {
+            state.toggleGroups()
+        }
     }
 
     /// View > Group By: groups by the sender's key ("None" takes the groups away).

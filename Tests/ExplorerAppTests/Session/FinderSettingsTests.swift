@@ -83,8 +83,9 @@ extension UITests {
             controller.toggleViewOptions(nil)
             #expect(!options.isShown)
             controller.toggleViewOptions(nil)
+            // (And Finder's "Use as Defaults", which column view does not have.)
             #expect(Set(options.controls.keys) == top.union(["Icon size:", "Grid spacing:", "Text size:", "Show icon preview", "Label position:",
-                                                             "Show item info", "Background:", "Background color"]))
+                                                             "Show item info", "Background:", "Background color", "Use as Defaults"]))
             // Label position, item info and the background are Explorer's own once chosen here.
             let label = try #require(options.controls["Label position:"] as? NSPopUpButton)
             #expect(label.itemTitles == ["Bottom", "Right"] && label.titleOfSelectedItem == "Bottom")
@@ -129,7 +130,7 @@ extension UITests {
             controller.setViewStyle(.gallery)
             controller.toggleViewOptions(nil)
             controller.toggleViewOptions(nil)
-            #expect(Set(options.controls.keys) == top.union(["Thumbnail size:", "Show preview column", "Show icon preview"]))
+            #expect(Set(options.controls.keys) == top.union(["Thumbnail size:", "Show preview column", "Show icon preview", "Use as Defaults"]))
             let thumbnails = try #require(options.controls["Thumbnail size:"] as? NSSlider)
             #expect(thumbnails.doubleValue == 48)
             thumbnails.doubleValue = 96
@@ -196,9 +197,8 @@ extension UITests {
             #expect(try box("Always open in").state == .off)
             #expect(try !box("Browse in").isEnabled)
             try set("Always open in", true)
-            // The rule holds the view, and the order and grouping the folder is shown in.
-            #expect(controller.folderViewRules.rule(for: folderA)
-                == FolderViewRules.Rule(viewStyle: .list, browses: true, sortKey: .name, ascending: true, group: GroupKey.none))
+            // The rule holds the view. (The folder's order and grouping are its own like every folder's.)
+            #expect(controller.folderViewRules.rule(for: folderA) == FolderViewRules.Rule(viewStyle: .list, browses: true))
             #expect(try box("Browse in").title == "Browse in list view")
             #expect(try box("Browse in").isEnabled && box("Browse in").state == .on)
 
@@ -220,11 +220,10 @@ extension UITests {
             // The folder's order and grouping are its own too: changed here, they are the folder's.
             controller.state.setSort(SortRule(key: .size))
             controller.state.setGroup(.kind)
-            let rule = controller.folderViewRules.rule(for: folderA)
-            #expect(rule?.sortKey == .size && rule?.ascending == false && rule?.group == .kind)
+            #expect(controller.viewMemory.entry(for: a, in: .list) == ViewMemory.Entry(sortKey: .size, ascending: false, group: .kind))
             controller.open(b)
             #expect(controller.viewStyle == .column)
-            // (Out of the folder the window has the order and grouping it came with.)
+            // (Out of the folder, in column view, the window has column view's order and grouping.)
             #expect(controller.state.sort.key == .name && controller.state.group == GroupKey.none)
             // Back and Forward count as going there too.
             controller.goBack(nil)

@@ -5,12 +5,12 @@ import ExplorerCore
 /// its settings store. (Finder keeps its own in each folder's hidden settings file, which Explorer reads
 /// for icon view's options but never writes.)
 ///
-/// A folder with the box ticked has a view of its own, and with it its own order and grouping, as a folder
-/// of Finder's has: it opens in them whatever the window had, and what is changed while it is shown is the
-/// folder's from then on.
+/// A folder with the box ticked has a view of its own: it opens in it whatever the window had. (Its order
+/// and grouping are its own like every folder's: `ViewMemory`.)
 struct FolderViewRules {
-    /// A folder's rule: the view it always opens in, whether the folders opened from it keep that view,
-    /// and the order and grouping it is shown in (nil in rules written before those were kept).
+    /// A folder's rule: the view it always opens in and whether the folders opened from it keep that view.
+    /// (A rule written before every folder had an order and a grouping of its own may hold the folder's:
+    /// they stay the folder's until others are chosen, `applyViewMemory`.)
     struct Rule: Equatable {
         var viewStyle: ViewStyle
         var browses: Bool
@@ -62,47 +62,75 @@ struct FolderViewRules {
     }
 }
 
-/// The rule that put a window in a folder's own view, and what the window had before.
+/// The rule that put a window in a folder's own view, and the view the window had before.
 struct FolderViewInForce {
     var rule: FolderViewRules.Rule
     var before: ViewStyle
-    var sortBefore: SortRule
-    var groupBefore: GroupKey
 }
 
 extension BrowserWindowController {
     var folderViewRules: FolderViewRules { FolderViewRules(store: services.store) }
 
     /// The window was sent to a place (a click in the sidebar, a typed path, Back, a folder opened; not the
-    /// file view browsing on by itself, as column view does). A folder that always opens in a view is
-    /// shown in it, in its own order and grouping. Leaving such a folder for one without a rule, the window
-    /// goes back to what it had before, unless the rule says that folders opened from it keep the view
-    /// ("Browse in … view").
-    func applyFolderViewRule() {
+    /// file view browsing on by itself, as column view does), or starts at one. A folder that always opens
+    /// in a view is shown in it. Leaving such a folder for one without a rule, the window goes back to the
+    /// view it had before, unless the rule says that folders opened from it keep the view ("Browse in …
+    /// view"). A place with a view of its own (Recents) is shown in that one, in every window, and leaving
+    /// it the window has the view it had before again.
+    func applyFolderViewRule(atStart: Bool = false) {
+        if ViewMemory.hasViewOfItsOwn(state.location) {
+            showInViewOfItsOwn(atStart: atStart)
+            return
+        }
+        let before = viewBeforeViewOfItsOwn
+        viewBeforeViewOfItsOwn = nil
         if let folder = state.location.folderURL, let rule = folderViewRules.rule(for: folder) {
-            folderViewInForce = FolderViewInForce(rule: rule, before: folderViewInForce?.before ?? state.viewStyle,
-                                                  sortBefore: folderViewInForce?.sortBefore ?? state.sort,
-                                                  groupBefore: folderViewInForce?.groupBefore ?? state.group)
+            folderViewInForce = FolderViewInForce(rule: rule, before: folderViewInForce?.before ?? before ?? state.viewStyle)
             if state.viewStyle != rule.viewStyle { state.setViewStyle(rule.viewStyle) }
-            if let key = rule.sortKey { state.setSort(SortRule(key: key, ascending: rule.ascending, foldersFirst: state.sort.foldersFirst)) }
-            if let group = rule.group { state.setGroup(group) }
         } else if let active = folderViewInForce {
             folderViewInForce = nil
             guard !active.rule.browses else { return }
             if state.viewStyle == active.rule.viewStyle, active.before != state.viewStyle { state.setViewStyle(active.before) }
-            if active.rule.sortKey != nil { state.setSort(active.sortBefore) }
-            if active.rule.group != nil { state.setGroup(active.groupBefore) }
+        } else if let before, before != state.viewStyle {
+            state.setViewStyle(before)
         }
     }
 
-    /// The view, the order or the grouping was changed in a folder that always opens in a view: the folder
-    /// opens that way from now on (the box in View Options is named after the view shown, as Finder's is).
+    /// Shows a place that has a view of its own in it. The view the window had is kept for the place
+    /// shown next: a window that starts at such a place has the view new windows start with there. Until
+    /// a view is recorded for the place, the one it is first shown in is its own.
+    private func showInViewOfItsOwn(atStart: Bool) {
+        if viewBeforeViewOfItsOwn == nil {
+            var before = atStart ? services.settings.current.viewStyle : state.viewStyle
+            if let active = folderViewInForce, !active.rule.browses, state.viewStyle == active.rule.viewStyle { before = active.before }
+            viewBeforeViewOfItsOwn = before
+        }
+        folderViewInForce = nil
+        let memory = viewMemory
+        if let own = memory.viewStyle(of: state.location) {
+            if state.viewStyle != own { state.setViewStyle(own) }
+        } else {
+            memory.rememberViewStyle(state.viewStyle, of: state.location)
+        }
+    }
+
+    /// The view changed. In a place with a view of its own, the new one is the place's from now on, in
+    /// every window. Chosen anywhere else, it is the window's: the view kept from before such a place is
+    /// not gone back to.
+    func keepViewOfItsOwnInStep() {
+        if ViewMemory.hasViewOfItsOwn(state.location) {
+            viewMemory.rememberViewStyle(state.viewStyle, of: state.location)
+        } else {
+            viewBeforeViewOfItsOwn = nil
+        }
+    }
+
+    /// The view was changed in a folder that always opens in a view: the folder opens in the new one from
+    /// now on (the box in View Options is named after the view shown, as Finder's is).
     func keepFolderViewRuleInStep() {
-        guard let folder = state.location.folderURL, var rule = folderViewRules.rule(for: folder) else { return }
-        let now = FolderViewRules.Rule(viewStyle: state.viewStyle, browses: rule.browses, sortKey: state.sort.key,
-                                       ascending: state.sort.ascending, group: state.group)
-        guard now != rule else { return }
-        rule = now
+        guard let folder = state.location.folderURL, var rule = folderViewRules.rule(for: folder),
+              rule.viewStyle != state.viewStyle else { return }
+        rule.viewStyle = state.viewStyle
         folderViewRules.set(rule, for: folder)
         if folderViewInForce != nil { folderViewInForce?.rule = rule }
     }
@@ -110,13 +138,9 @@ extension BrowserWindowController {
     /// View Options' two boxes for the folder shown.
     func setAlwaysOpensInThisView(_ on: Bool) {
         guard let folder = state.location.folderURL else { return }
-        let rule = on ? FolderViewRules.Rule(viewStyle: state.viewStyle, browses: true, sortKey: state.sort.key,
-                                             ascending: state.sort.ascending, group: state.group) : nil
+        let rule = on ? FolderViewRules.Rule(viewStyle: state.viewStyle, browses: true) : nil
         folderViewRules.set(rule, for: folder)
-        folderViewInForce = rule.map {
-            FolderViewInForce(rule: $0, before: folderViewInForce?.before ?? state.viewStyle,
-                              sortBefore: folderViewInForce?.sortBefore ?? state.sort, groupBefore: folderViewInForce?.groupBefore ?? state.group)
-        }
+        folderViewInForce = rule.map { FolderViewInForce(rule: $0, before: folderViewInForce?.before ?? state.viewStyle) }
     }
 
     func setBrowsesInThisView(_ on: Bool) {
