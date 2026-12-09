@@ -3,9 +3,10 @@ import Foundation
 
 /// The order and the grouping of each place, remembered the way Finder remembers them. A folder has its
 /// own, which come back whenever the folder is shown, in any window and after a restart: an order for its
-/// list, one for its icons and one for its gallery, and one grouping for the three. Column view has one
-/// order and grouping for every place. Recents and the other places that are searches have their own. A
-/// place nothing was chosen for is shown in the defaults (View Options: "Use as Defaults").
+/// list, one for its icons and one for its gallery, and one grouping for the three. Column view shows many
+/// folders at once: it has one order for every place and one grouping for every folder. Recents and the
+/// other places that are searches have their own order and their own grouping, the grouping in column
+/// view too. A place nothing was chosen for is shown in the defaults (View Options: "Use as Defaults").
 ///
 /// Explorer's own record, kept in its settings store. (Finder keeps a folder's in a hidden settings file
 /// beside the folder, which Explorer never writes.)
@@ -27,17 +28,14 @@ struct ViewMemory {
             guard let kept = kept as? [String: Any], let key = (kept["sort"] as? String).flatMap(SortKey.init(rawValue:)) else { return nil }
             sortKey = key
             ascending = kept["ascending"] as? Bool ?? key.startsAscending
-            group = (kept["group"] as? String).flatMap(GroupKey.init(rawValue:)) ?? .none
+            group = (kept[ViewMemory.groupField] as? String).flatMap(GroupKey.init(rawValue:)) ?? .none
         }
 
-        fileprivate var kept: [String: Any] {
-            ["sort": sortKey.rawValue, "ascending": ascending, "group": group.rawValue]
-        }
+        fileprivate var order: [String: Any] { ["sort": sortKey.rawValue, "ascending": ascending] }
     }
 
     /// Which order a view reads. List, icon and gallery view each have their own for a place, as Finder's
-    /// do (a folder sorted by date as a list is not thereby sorted by date as icons); a place's grouping
-    /// is the same in the three.
+    /// do (a folder sorted by date as a list is not thereby sorted by date as icons).
     enum Kind: String {
         case list, icons, gallery, columns
 
@@ -51,18 +49,18 @@ struct ViewMemory {
         }
     }
 
-    /// The places' own records, by place and kind of view.
+    /// The places' own records, by place: an order by kind of view, and a grouping.
     static let key = "ViewMemory"
     /// The places with a record, the one changed longest ago first.
     static let orderKey = "ViewMemoryOrder"
-    /// Column view's one record.
+    /// Column view's record: its order, and the grouping of folders in it.
     static let columnsKey = "ViewMemoryColumns"
     /// What folders without a record of their own are shown in, by kind of view.
     static let defaultsKey = "ViewMemoryDefaults"
     /// At most this many places are remembered; the ones changed longest ago go first.
     static let limit = 2000
-    /// Where a place's record holds its grouping (beside its orders, which are by kind of view).
-    private static let groupField = "group"
+    /// Where a record holds a grouping (beside the order).
+    fileprivate static let groupField = "group"
     let store: any KeyValueStoring
 
     /// The name a place's record is kept under; nil for the places that list no files. A folder's is its
@@ -80,23 +78,46 @@ struct ViewMemory {
         }
     }
 
-    /// What was chosen for a place in a kind of view; nil when nothing was. In column view that is the
-    /// one choice made for every place. Elsewhere the order is the kind of view's and the grouping the
-    /// place's: with only one of them chosen, the other is the default.
+    private func record(of location: Location) -> [String: Any]? {
+        Self.name(of: location).flatMap { store.dictionary(forKey: Self.key)?[$0] as? [String: Any] }
+    }
+
+    /// The order chosen for a place in a kind of view; nil when none was. In column view that is the one
+    /// order chosen for every place.
+    private func order(for location: Location, in kind: Kind) -> Entry? {
+        kind == .columns ? Entry(store.object(forKey: Self.columnsKey)) : Entry(record(of: location)?[kind.rawValue])
+    }
+
+    /// The grouping chosen for a place; nil when none was. A folder in column view has the one chosen
+    /// for every folder there; everything else has the place's own, whatever the view.
+    private func group(for location: Location, in kind: Kind) -> GroupKey? {
+        let kept = kind == .columns && location.folderURL != nil ? store.dictionary(forKey: Self.columnsKey) : record(of: location)
+        return (kept?[Self.groupField] as? String).flatMap(GroupKey.init(rawValue:))
+    }
+
+    /// True when an order was chosen for the place in this kind of view.
+    func hasOrder(for location: Location, in style: ViewStyle) -> Bool {
+        order(for: location, in: Kind(style)) != nil
+    }
+
+    /// True when a grouping was chosen for the place (in column view: for folders, or for this place
+    /// when it is not a folder).
+    func hasGroup(for location: Location, in style: ViewStyle) -> Bool {
+        group(for: location, in: Kind(style)) != nil
+    }
+
+    /// What was chosen for a place in a kind of view; nil when nothing was. With only an order or only a
+    /// grouping chosen, the other is the default.
     func entry(for location: Location, in style: ViewStyle) -> Entry? {
         let kind = Kind(style)
-        if kind == .columns { return Entry(store.object(forKey: Self.columnsKey)) }
-        guard let name = Self.name(of: location),
-              let kept = store.dictionary(forKey: Self.key)?[name] as? [String: Any] else { return nil }
-        let order = Entry(kept[kind.rawValue])
-        let group = (kept[Self.groupField] as? String).flatMap(GroupKey.init(rawValue:))
+        let order = order(for: location, in: kind), group = group(for: location, in: kind)
         guard order != nil || group != nil else { return nil }
         let rest = defaultEntry(for: location, in: style)
         return Entry(sortKey: order?.sortKey ?? rest.sortKey, ascending: order?.ascending ?? rest.ascending, group: group ?? rest.group)
     }
 
     /// What a place nothing was chosen for is shown in: Recents newest opened first, as Finder's; a folder
-    /// in the defaults; everything else by name.
+    /// in the defaults; everything else, and everything in column view, by name.
     func defaultEntry(for location: Location, in style: ViewStyle) -> Entry {
         let kind = Kind(style)
         guard kind != .columns else { return Entry(sortKey: .name) }
@@ -115,47 +136,57 @@ struct ViewMemory {
         entry(for: location, in: style) ?? defaultEntry(for: location, in: style)
     }
 
-    /// Remembers what was chosen for a place in a kind of view. In column view the choice is every
-    /// place's.
+    /// Remembers what was chosen for a place in a kind of view. In column view the order is every
+    /// place's, and the grouping every folder's when the place is a folder.
     func remember(_ entry: Entry, for location: Location, in style: ViewStyle) {
         let kind = Kind(style)
-        if kind == .columns {
-            store.set(entry.kept, forKey: Self.columnsKey)
+        guard kind == .columns else {
+            change(location) { kept in
+                kept[kind.rawValue] = entry.order
+                kept[Self.groupField] = entry.group.rawValue
+            }
             return
         }
+        var columns = entry.order
+        if location.folderURL != nil {
+            columns[Self.groupField] = entry.group.rawValue
+        } else {
+            columns[Self.groupField] = store.dictionary(forKey: Self.columnsKey)?[Self.groupField]
+            change(location) { $0[Self.groupField] = entry.group.rawValue }
+        }
+        store.set(columns, forKey: Self.columnsKey)
+    }
+
+    /// Changes a place's record and makes it the one changed last; a record left empty is taken away. No
+    /// more than the limit are kept.
+    private func change(_ location: Location, _ body: (inout [String: Any]) -> Void) {
         guard let name = Self.name(of: location) else { return }
         var all = store.dictionary(forKey: Self.key) ?? [:]
         var order = store.object(forKey: Self.orderKey) as? [String] ?? []
         var kept = all[name] as? [String: Any] ?? [:]
-        kept[kind.rawValue] = ["sort": entry.sortKey.rawValue, "ascending": entry.ascending] as [String: Any]
-        kept[Self.groupField] = entry.group.rawValue
-        all[name] = kept
+        body(&kept)
         order.removeAll { $0 == name }
-        order.append(name)
-        while order.count > Self.limit {
-            all[order.removeFirst()] = nil
+        if kept.isEmpty {
+            all[name] = nil
+        } else {
+            all[name] = kept
+            order.append(name)
+            while order.count > Self.limit {
+                all[order.removeFirst()] = nil
+            }
         }
-        store.set(all, forKey: Self.key)
-        store.set(order, forKey: Self.orderKey)
+        write(all, order)
     }
 
     /// Forgets the order chosen for a place in a kind of view, and its grouping: it is shown in the
-    /// defaults again. (Column view's one choice is not a place's and stays.)
+    /// defaults again. (Column view's choices are not one place's and stay.)
     func forget(_ location: Location, in style: ViewStyle) {
         let kind = Kind(style)
-        guard kind != .columns, let name = Self.name(of: location) else { return }
-        var all = store.dictionary(forKey: Self.key) ?? [:]
-        guard var kept = all[name] as? [String: Any] else { return }
-        kept[kind.rawValue] = nil
-        kept[Self.groupField] = nil
-        var order = store.object(forKey: Self.orderKey) as? [String] ?? []
-        if kept.isEmpty {
-            all[name] = nil
-            order.removeAll { $0 == name }
-        } else {
-            all[name] = kept
+        guard kind != .columns, record(of: location) != nil else { return }
+        change(location) { kept in
+            kept[kind.rawValue] = nil
+            kept[Self.groupField] = nil
         }
-        write(all, order)
     }
 
     /// A folder that was renamed or moved takes its record along.
@@ -178,7 +209,9 @@ struct ViewMemory {
         let kind = Kind(style)
         guard kind != .columns else { return }
         var defaults = store.dictionary(forKey: Self.defaultsKey) ?? [:]
-        defaults[kind.rawValue] = entry.kept
+        var kept = entry.order
+        kept[Self.groupField] = entry.group.rawValue
+        defaults[kind.rawValue] = kept
         store.set(defaults, forKey: Self.defaultsKey)
     }
 
@@ -230,17 +263,27 @@ extension BrowserWindowController {
     }
 
     /// A window starts. A new one is shown in what is remembered for its place. One that comes back from
-    /// the session file in an order nothing is recorded for (it was chosen before orders were remembered
-    /// by place) keeps that order, which is the place's from now on.
+    /// the session file in an order or a grouping nothing is recorded for (chosen before they were
+    /// remembered by place) keeps it, and it is the place's from now on.
     func applyViewMemoryAtStart() {
         guard ViewMemory.name(of: state.location) != nil else { return }
+        let memory = viewMemory
         let fresh = state.location == .recents && state.viewStyle != .column
             ? ViewMemory.Entry(sortKey: .dateLastOpened) : ViewMemory.Entry(sortKey: .name)
-        if viewInUse != fresh, viewMemory.entry(for: state.location, in: state.viewStyle) == nil {
-            rememberView()
-        } else {
-            applyViewMemory()
+        var kept = viewInEffect
+        if !memory.hasOrder(for: state.location, in: state.viewStyle),
+           state.sort.key != fresh.sortKey || state.sort.ascending != fresh.ascending {
+            kept.sortKey = state.sort.key
+            kept.ascending = state.sort.ascending
         }
+        if !memory.hasGroup(for: state.location, in: state.viewStyle), state.group != .none {
+            kept.group = state.group
+        }
+        if kept != viewInEffect {
+            memory.remember(kept, for: state.location, in: state.viewStyle)
+            if kept.group != .none { services.store.set(kept.group.rawValue, forKey: Self.lastGroupKey) }
+        }
+        applyViewMemory()
     }
 
     /// The order or the grouping changed: when that was a choice made here (not the place's remembered

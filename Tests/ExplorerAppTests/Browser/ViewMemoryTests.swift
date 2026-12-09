@@ -32,6 +32,28 @@ import Testing
         #expect(memory.entry(for: a, in: .list)?.sortKey == .dateModified)
     }
 
+    /// Column view shows many folders at once: a grouping chosen there is every folder's, and its order
+    /// every place's. Recents keeps the grouping chosen in it, in column view as in its list.
+    @Test func inColumnViewAGroupingIsEveryFoldersAndRecentsKeepsItsOwn() {
+        let memory = ViewMemory(store: MemoryStore())
+        memory.remember(ViewMemory.Entry(sortKey: .name, group: .dateModified), for: .recents, in: .column)
+        #expect(memory.entry(for: .recents, in: .column) == ViewMemory.Entry(sortKey: .name, ascending: true, group: .dateModified))
+        #expect(memory.entry(for: .recents, in: .list) == ViewMemory.Entry(sortKey: .dateLastOpened, ascending: false, group: .dateModified))
+        // No folder is grouped by that.
+        #expect(memory.entry(for: a, in: .column) == ViewMemory.Entry(sortKey: .name, ascending: true))
+        #expect(memory.hasOrder(for: a, in: .column) && !memory.hasGroup(for: a, in: .column))
+        #expect(memory.hasGroup(for: .recents, in: .column) && !memory.hasGroup(for: .tag("Red"), in: .column))
+        memory.remember(ViewMemory.Entry(sortKey: .size, group: .kind), for: a, in: .column)
+        #expect(memory.entry(for: b, in: .column) == ViewMemory.Entry(sortKey: .size, ascending: false, group: .kind))
+        #expect(memory.entry(for: .recents, in: .column) == ViewMemory.Entry(sortKey: .size, ascending: false, group: .dateModified))
+        // Column view's grouping of folders is not a folder's own (its list's, icons' and gallery's).
+        #expect(memory.entry(for: a, in: .list) == nil)
+        // A grouping taken away in Recents leaves the folders' in column view.
+        memory.remember(ViewMemory.Entry(sortKey: .size), for: .recents, in: .column)
+        #expect(memory.entry(for: .recents, in: .column)?.group == GroupKey.none)
+        #expect(memory.entry(for: b, in: .column)?.group == .kind)
+    }
+
     @Test func recentsStartsNewestOpenedFirstAndThePlacesThatListNothingHaveNoRecord() {
         let memory = ViewMemory(store: MemoryStore())
         #expect(memory.entryInEffect(for: .recents, in: .list) == ViewMemory.Entry(sortKey: .dateLastOpened, ascending: false))
@@ -183,6 +205,44 @@ extension UITests {
             let third = BrowserWindowController(services: world.services, location: .recents)
             #expect(third.state.sort == SortRule(key: .dateLastOpened, ascending: false))
             for window in [controller, second, third] { window.window?.close() }
+        }
+
+        /// In column view Recents keeps the grouping chosen in it for every window, and folders are not
+        /// grouped by it. A tab that comes back from the session file grouped, with nothing recorded for
+        /// its place, keeps its grouping, which is the place's from then on.
+        @Test func inColumnViewRecentsKeepsItsGroupingAndFoldersHaveTheirs() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            world.windows.parksWindows = true
+            world.settings.update { $0.viewStyle = .column }
+            let controller = BrowserWindowController(services: world.services, location: .recents)
+            #expect(controller.state.sort.key == .name)
+            controller.state.setGroup(.dateModified)
+            let second = BrowserWindowController(services: world.services, location: .recents)
+            #expect(second.viewStyle == .column && second.state.group == .dateModified && second.content.group == .dateModified)
+            second.open(a)
+            #expect(second.state.group == GroupKey.none && second.content.group == GroupKey.none)
+            second.goBack(nil)
+            #expect(second.location == .recents && second.state.group == .dateModified)
+            // Grouped in a folder there: every folder's in column view, and Recents keeps its own.
+            second.open(a)
+            second.state.setGroup(.kind)
+            second.open(b)
+            #expect(second.state.group == .kind)
+            second.open(.recents)
+            #expect(second.state.group == .dateModified)
+
+            let other = TestWorld()
+            other.windows.parksWindows = true
+            let state = BrowserState(history: NavigationHistory(.recents), viewStyle: .column)
+            state.setGroup(.size)
+            let restored = BrowserWindowController(services: other.services, state: state, places: .system())
+            #expect(restored.state.group == .size)
+            #expect(restored.viewMemory.entry(for: .recents, in: .column) == ViewMemory.Entry(sortKey: .name, ascending: true, group: .size))
+            // (A new window there is in the view new windows have, with Recents' grouping.)
+            let fresh = BrowserWindowController(services: other.services, location: .recents)
+            #expect(fresh.state.group == .size)
+            for window in [controller, second, restored, fresh] { window.window?.close() }
         }
 
         /// View Options' "Use as Defaults" makes this folder's order and grouping the one of every folder
