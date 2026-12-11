@@ -551,8 +551,9 @@ public protocol WindowPresenting {
     /// over it (Fix Alias…: "Select the item you want alias … to open."). Nil when cancelled.
     func chooseItem(message: String, in window: NSWindow?) async -> URL?
     /// An Open panel for one or more folders, as a sheet on `window` (the scope bar's "Other…": the places
-    /// a search looks in). Empty when cancelled.
-    func chooseFolders(message: String, in window: NSWindow?) async -> [URL]
+    /// a search looks in). It shows `folder` to begin with; with none, the folder the system opens such a
+    /// panel on. Empty when cancelled.
+    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL]
     /// The part of each screen that windows may use, the main screen first. Empty where there are no
     /// screens to speak of (tests): windows then keep the frames they are given.
     var screenFrames: [CGRect] { get }
@@ -569,6 +570,11 @@ public protocol WindowPresenting {
 }
 
 extension WindowPresenting {
+    /// The Open panel for folders, on the folder the system opens such a panel on.
+    public func chooseFolders(message: String, in window: NSWindow?) async -> [URL] {
+        await chooseFolders(message: message, startingIn: nil, in: window)
+    }
+
     public var screenFrames: [CGRect] { [] }
     public var windowStack: [StackedWindow] { [] }
     public func order(_ window: NSWindow, below other: Int) { window.order(.below, relativeTo: other) }
@@ -686,13 +692,8 @@ public struct ScreenWindowPresenter: WindowPresenting {
         return panel.url
     }
 
-    public func chooseFolders(message: String, in window: NSWindow?) async -> [URL] {
-        let panel = NSOpenPanel()
-        panel.message = message
-        panel.prompt = "Choose"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = true
+    public func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL] {
+        let panel = Self.folderPanel(message: message, startingIn: folder)
         let answer: NSApplication.ModalResponse
         if let window {
             answer = await panel.beginSheetModal(for: window)
@@ -700,6 +701,19 @@ public struct ScreenWindowPresenter: WindowPresenting {
             answer = panel.runModal()
         }
         return answer == .OK ? panel.urls : []
+    }
+
+    /// The Open panel `chooseFolders` shows, as it is before it is shown: for folders only, any number of
+    /// them, and on `folder` when one is given.
+    static func folderPanel(message: String, startingIn folder: URL?) -> NSOpenPanel {
+        let panel = NSOpenPanel()
+        panel.message = message
+        panel.prompt = "Choose"
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        if let folder { panel.directoryURL = folder }
+        return panel
     }
 
     public var screenFrames: [CGRect] { NSScreen.screens.map(\.visibleFrame) }

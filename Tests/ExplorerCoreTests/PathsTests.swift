@@ -66,6 +66,40 @@ private final class Fixture {
         #expect(Paths.shortened("/") { _ in false } == nil)
     }
 
+    @Test func theDeepestFolderThatHoldsEveryOneOfSeveral() {
+        #expect(Paths.sharedFolder([]) == nil)
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers/Bills"]) == "/Volumes/Garden/Papers/Bills")
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers/Bills", "/Volumes/Garden/Papers/Bills/"]) == "/Volumes/Garden/Papers/Bills")
+        // Side by side, and one deeper than the other: the folder both are in.
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers/Bills", "/Volumes/Garden/Papers/Taxes/2031"]) == "/Volumes/Garden/Papers")
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers/Bills", "/Volumes/Garden/Papers/Taxes/2031", "/Volumes/Garden/Photos"]) == "/Volumes/Garden")
+        // A folder and one inside it: the outer one.
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers", "/Volumes/Garden/Papers/Taxes"]) == "/Volumes/Garden/Papers")
+        // Names are compared whole: "Papers" is not the start of "Papers 2".
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers", "/Volumes/Garden/Papers 2"]) == "/Volumes/Garden")
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers", "/Volumes/Orchard/Papers"]) == "/Volumes")
+        #expect(Paths.sharedFolder(["/Volumes/Garden", "/Library"]) == "/")
+        #expect(Paths.sharedFolder(["/"]) == "/")
+        // "." and ".." are read away first.
+        #expect(Paths.sharedFolder(["/Volumes/Garden/Papers/../Photos", "/Volumes/Garden/./Photos/Trips"]) == "/Volumes/Garden/Photos")
+        // Not a path from the root: no answer.
+        #expect(Paths.sharedFolder(["/Volumes/Garden", "Papers"]) == nil)
+    }
+
+    @Test func theNearestFolderThatIsThere() throws {
+        let fixture = try Fixture()
+        let root = fixture.root
+        #expect(Paths.nearestFolder(root + "/A Folder/sub") == root + "/A Folder/sub")
+        #expect(Paths.nearestFolder(root + "/A Folder/sub/") == root + "/A Folder/sub")
+        // Not made yet: the folder above it, however far up that is.
+        #expect(Paths.nearestFolder(root + "/A Folder/new") == root + "/A Folder")
+        #expect(Paths.nearestFolder(root + "/A Folder/new/deeper/still") == root + "/A Folder")
+        // A file is no folder to look in: the folder it is in.
+        #expect(Paths.nearestFolder(root + "/b.txt") == root)
+        #expect(Paths.nearestFolder("/") == "/")
+        #expect(Paths.nearestFolder("A Folder/sub") == nil)
+    }
+
     @Test func displayDropsTheTrailingSlash() {
         #expect(Paths.display("/Users/x/") == "/Users/x")
         #expect(Paths.display("/") == "/")

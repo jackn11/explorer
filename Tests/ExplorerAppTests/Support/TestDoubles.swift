@@ -350,11 +350,14 @@ final class RecordingWindows: WindowPresenting {
     }
 
     /// The folders "chosen" in an Open panel for folders (the scope bar's "Other…"), in order (empty:
-    /// cancelled), and the messages the panel had.
+    /// cancelled), the messages the panel had, and the folder each was to show to begin with (nil: none was
+    /// asked for).
     var chosenFolders: [[URL]] = []
     private(set) var folderQuestions: [String] = []
-    func chooseFolders(message: String, in window: NSWindow?) async -> [URL] {
+    private(set) var folderStarts: [URL?] = []
+    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL] {
         folderQuestions.append(message)
+        folderStarts.append(folder)
         return chosenFolders.isEmpty ? [] : chosenFolders.removeFirst()
     }
 

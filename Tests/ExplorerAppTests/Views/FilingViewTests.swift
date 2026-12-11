@@ -1741,6 +1741,107 @@ extension UITests {
             #expect(!FileManager.default.fileExists(atPath: taxes.path))
         }
 
+        /// The path of the folder the last folder dialog was to show to begin with; nil when it was given none.
+        private func lastStart(_ world: TestWorld) -> String? {
+            world.windows.folderStarts.last.flatMap { $0 }?.standardized.path
+        }
+
+        /// File Elsewhere… chosen with the rows of the files with these names selected, and the dialog cancelled:
+        /// the folder the dialog was to show to begin with.
+        private func startOfFileElsewhere(_ world: TestWorld, _ page: FilingViewController, _ names: String...) async throws -> String? {
+            page.reviewTable.selectRowIndexes(IndexSet(try names.map { try row(of: page, file: $0) }), byExtendingSelection: false)
+            let asked = world.windows.folderStarts.count
+            try choose("File Elsewhere…", in: try #require(page.reviewTable.onMenu?() ?? nil))
+            await page.choosing?.value
+            #expect(world.windows.folderStarts.count == asked + 1)
+            return lastStart(world)
+        }
+
+        /// The folder dialog of File Elsewhere… and of a heading's Change Folder… opens on the place the row names:
+        /// the folder suggested, or the one chosen since; the nearest folder above it that is there, when it is one
+        /// the filing would make; for what stays where it is or goes to the Trash, the folder the item is in; and
+        /// for several suggestions, the deepest folder that holds all their places.
+        @Test func theFolderDialogOpensOnThePlaceSuggested() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let documents = scratch.url.appendingPathComponent("Documents")
+            let bills = documents.appendingPathComponent("Bills")
+            let trips = try scratch.makeFolder("Pictures/Trips")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            let receipt = scratch.makeFile("Downloads/receipt.pdf")
+            let photo = scratch.makeFile("Downloads/photo.jpg")
+            let scan = scratch.makeFile("Downloads/scan.pdf")
+            let copy = scratch.makeFile("Downloads/copy.pdf")
+            await records.proposals.add([
+                Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill"),
+                // A folder the filing would make, inside another it would make.
+                Proposal(by: "test model", item: receipt, action: .move, to: documents.appendingPathComponent("Taxes/2031"), reason: "a receipt"),
+                Proposal(by: "test model", item: photo, action: .move, to: trips, reason: "a trip"),
+                Proposal(by: "test model", item: scan, action: .leave, reason: "can't tell"),
+                Proposal(by: "test model", item: copy, action: .trash, reason: "a copy"),
+            ])
+            await show(page)
+            page.setShowsLeft(true)
+            // The folder suggested, which is there.
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf") == bills.standardized.path)
+            // A folder that is not there yet: the nearest one above it that is.
+            #expect(try await startOfFileElsewhere(world, page, "receipt.pdf") == documents.standardized.path)
+            // What stays where it is, and what goes to the Trash: the folder the item is in.
+            #expect(try await startOfFileElsewhere(world, page, "scan.pdf") == downloads.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "copy.pdf") == downloads.standardized.path)
+            // Several: the deepest folder that holds all their places.
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf", "receipt.pdf") == documents.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf", "photo.jpg") == scratch.url.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf", "scan.pdf") == scratch.url.standardized.path)
+            // A heading's Change Folder…: the heading's folder; for what stays where it is, the folder it is in.
+            try changeFolderButton(try heading(page) { $0 == .move(trips) }.buttons).performClick(nil)
+            await page.choosing?.value
+            #expect(lastStart(world) == trips.standardized.path)
+            try changeFolderButton(try heading(page) { $0 == .leave }.buttons).performClick(nil)
+            await page.choosing?.value
+            #expect(lastStart(world) == downloads.standardized.path)
+            // Every dialog was cancelled: nothing was given a place.
+            #expect(page.choices.isEmpty)
+            #expect(world.windows.folderQuestions.allSatisfy { $0 == "Choose where these go" })
+
+            // A folder chosen for an item is its place from then on; the Trash chosen for it names no folder, and
+            // the dialog opens on the suggested one again.
+            let invoiceID = try #require(page.proposals.first { $0.itemURL.lastPathComponent == "invoice.pdf" }?.id)
+            world.windows.chosenFolders = [[trips]]
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf") == bills.standardized.path)
+            #expect(page.choices[invoiceID] == .folder(trips))
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf") == trips.standardized.path)
+            page.choose([invoiceID], .trash)
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf") == bills.standardized.path)
+            await page.marking?.value
+        }
+
+        /// For a suggestion turned down before, the folder dialog opens on what its row names: the folder suggested
+        /// then, or the folder the item was put back from; and on the folder the item is in when that was the Trash.
+        @Test func theFolderDialogOfASuggestionTurnedDownBeforeOpensOnThePlaceItNames() async throws {
+            let (world, page, scratch, records) = try setUp()
+            let downloads = scratch.url.appendingPathComponent("Downloads")
+            let bills = scratch.url.appendingPathComponent("Documents/Bills")
+            let trips = try scratch.makeFolder("Pictures/Trips")
+            var unticked = Proposal(by: "test model", item: scratch.makeFile("Downloads/invoice.pdf"), action: .leave, reason: "a bill?")
+            unticked.declined = Proposal.Declined(action: .move, to: bills.standardized.path)
+            // Suggested for the bills, filed with the trips by the user's choice, and put back from there.
+            var putBack = Proposal(by: "explorer", item: scratch.makeFile("Downloads/photo.jpg"), action: .leave, reason: "a trip")
+            putBack.declined = Proposal.Declined(action: .move, to: bills.standardized.path, putBack: trips.standardized.path)
+            var fromTrash = Proposal(by: "explorer", item: scratch.makeFile("Downloads/copy.pdf"), action: .leave, reason: "a copy")
+            fromTrash.declined = Proposal.Declined(action: .trash, to: nil, putBack: "/Volumes/Garden/.Trashes/501")
+            var untickedTrash = Proposal(by: "test model", item: scratch.makeFile("Downloads/Setup.dmg"), action: .leave, reason: "used")
+            untickedTrash.declined = Proposal.Declined(action: .trash, to: nil)
+            await records.proposals.add([unticked, putBack, fromTrash, untickedTrash])
+            await show(page)
+            page.setShowsLeft(true)
+            #expect(try await startOfFileElsewhere(world, page, "invoice.pdf") == bills.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "photo.jpg") == trips.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "copy.pdf") == downloads.standardized.path)
+            #expect(try await startOfFileElsewhere(world, page, "Setup.dmg") == downloads.standardized.path)
+            #expect(page.choices.isEmpty)
+        }
+
         /// Move to Trash, from the right-click menu or from the window (Command-Delete), trashes the selected items at
         /// once, whatever was suggested for them, as one step Undo takes back; their suggestions are decided with it
         /// (the Trash the user chose written down as such), and the banner says what was done.

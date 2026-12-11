@@ -1812,15 +1812,37 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         page.formUnion(ids)
     }
 
+    /// Asks for a folder for these suggestions' items. The dialog opens on the place their rows name
+    /// (`place(of:)`), so that a folder near the suggested one is a step away: with several places, on the deepest
+    /// folder that holds them all; and where that folder is not there yet (one the filing would make), on the
+    /// nearest folder above it that is.
     private func chooseFolder(for ids: [String]) {
         guard !ids.isEmpty else { return }
+        // The places as the press saw them: the page may change while the disk is asked.
+        let places = ids.compactMap { proposal($0) }.map { place(of: $0).standardized.path }
         choosing = Task { [weak self] in
             guard let self else { return }
             defer { self.choosing = nil }
-            let chosen = await self.services.windows.chooseFolders(message: "Choose where these go", in: self.view.window)
+            let start = await Task.detached { Paths.sharedFolder(places).flatMap { Paths.nearestFolder($0) } }.value
+            let chosen = await self.services.windows.chooseFolders(
+                message: "Choose where these go", startingIn: start.map { URL(fileURLWithPath: $0, isDirectory: true) }, in: self.view.window)
             guard let folder = chosen.first else { return }
             self.choose(ids, .folder(folder))
         }
+    }
+
+    /// The folder a suggestion's row names for its item: the one the user chose for it; or else the one suggested,
+    /// now or, for a suggestion turned down before, then (for an item put back after it was filed, the folder it
+    /// was put back from). Where the row names none (the item stays where it is, or goes to the Trash), the folder
+    /// the item is in.
+    func place(of proposal: Proposal) -> URL {
+        if case .folder(let folder)? = choices[proposal.id] { return folder }
+        if let folder = proposal.toURL { return folder }
+        if let declined = proposal.declined {
+            if let from = declined.putBack, !Paths.isInTrash(from) { return URL(fileURLWithPath: from, isDirectory: true) }
+            if declined.action == .move, let folder = declined.toURL { return folder }
+        }
+        return proposal.itemURL.deletingLastPathComponent()
     }
 
     /// Gives these suggestions' items the place the user chose (a folder, or the Trash) instead of the one
