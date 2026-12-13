@@ -71,10 +71,10 @@ final class SemanticFoldersWindowController: NSObject, NSTableViewDataSource, NS
         if sender.selectedSegment == 0 { addFolders() } else { removeSelectedFolders() }
     }
 
-    /// Asks for folders in an Open panel and adds them.
+    /// Asks for folders in the folder dialog and adds them.
     func addFolders() {
         Task { @MainActor in
-            let picked = await services.windows.chooseFolders(message: "Choose the folders Semantic Search reads.", in: window)
+            let picked = await services.windows.chooseFolders(message: "Choose the folders Semantic Search reads.", in: window, services: services)
             guard !picked.isEmpty else { return }
             SemanticSearchFolders.choose(folders + picked, services: services)
             refresh()

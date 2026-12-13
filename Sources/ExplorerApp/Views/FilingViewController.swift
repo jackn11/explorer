@@ -1825,7 +1825,8 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
             defer { self.choosing = nil }
             let start = await Task.detached { Paths.sharedFolder(places).flatMap { Paths.nearestFolder($0) } }.value
             let chosen = await self.services.windows.chooseFolders(
-                message: "Choose where these go", startingIn: start.map { URL(fileURLWithPath: $0, isDirectory: true) }, in: self.view.window)
+                message: "Choose where these go", startingIn: start.map { URL(fileURLWithPath: $0, isDirectory: true) }, in: self.view.window,
+                services: self.services)
             guard let folder = chosen.first else { return }
             self.choose(ids, .folder(folder))
         }

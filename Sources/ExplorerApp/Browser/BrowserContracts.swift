@@ -41,6 +41,11 @@ public protocol BrowserContentView: AnyObject {
     /// Finder's Clean Up By: icons put by hand are set out once in the order of a key.
     func cleanUpIcons(by key: SortKey)
 
+    /// Which items can be selected, where not every item can (the folder dialog's files): the others are
+    /// drawn dimmed, and a click, the arrow keys, typing a name and Select All pass them by. Nil: every
+    /// item can be selected. Set before the view first shows a place.
+    var canSelectItem: ((FileItem) -> Bool)? { get set }
+
     /// The selected items, in the order the view shows them.
     var selectedItems: [FileItem] { get }
     /// Selects exactly these items (those that are listed) and scrolls the first one into view.
@@ -77,6 +82,12 @@ public protocol BrowserContentView: AnyObject {
 extension BrowserContentView {
     public var group: GroupKey {
         get { .none }
+        set {}
+    }
+
+    /// A view without items to select (a page of its own) lets everything be selected.
+    public var canSelectItem: ((FileItem) -> Bool)? {
+        get { nil }
         set {}
     }
 
@@ -133,6 +144,10 @@ public protocol BrowserContentDelegate: AnyObject {
     func content(_ content: any BrowserContentView, open items: [FileItem], modifiers: NSEvent.ModifierFlags)
     /// The menu for a right-click on these items; an empty list means the background of the view.
     func content(_ content: any BrowserContentView, menuFor items: [FileItem]) -> NSMenu?
+    /// The menu for a right-click on the background of one folder the view shows (a column of column
+    /// view): what it offers for the place (New Folder, Paste Item, Get Info) is for that folder, which
+    /// need not be the place shown.
+    func content(_ content: any BrowserContentView, menuForBackgroundOf folder: URL) -> NSMenu?
     /// The user typed "/" or "~" in the file view. The window starts a path in the address bar with that
     /// character (file views check for these two before type-select sees the key).
     func content(_ content: any BrowserContentView, beginPathEntryWith text: String)
@@ -171,6 +186,9 @@ public protocol BrowserContentDelegate: AnyObject {
 }
 
 extension BrowserContentDelegate {
+    public func content(_ content: any BrowserContentView, menuForBackgroundOf folder: URL) -> NSMenu? {
+        self.content(content, menuFor: [])
+    }
     public func content(_ content: any BrowserContentView, rename item: FileItem, to name: String) {}
     public func content(_ content: any BrowserContentView, drop urls: [URL], into folder: URL, action: DropAction) {}
     public func content(_ content: any BrowserContentView, open urls: [URL], withApplication app: URL) {}
@@ -205,6 +223,8 @@ public protocol SidebarComponent: AnyObject {
     func addFavorites(_ urls: [URL])
     /// Whether a server's volume is connected (the search bar then offers "Network", as Finder's).
     var hasServerVolumes: Bool { get }
+    /// True to leave AirDrop's row out, where nothing could be done with it (the folder dialog).
+    var leavesOutAirDrop: Bool { get set }
 }
 
 extension SidebarComponent {
@@ -213,6 +233,10 @@ extension SidebarComponent {
     public var canAddFavorites: Bool { false }
     public func addFavorites(_ urls: [URL]) {}
     public var hasServerVolumes: Bool { false }
+    public var leavesOutAirDrop: Bool {
+        get { false }
+        set {}
+    }
 }
 
 public protocol SidebarComponentDelegate: AnyObject {

@@ -162,25 +162,31 @@ public enum ItemLookup {
     /// The row to move to for Tab (forward) or Shift-Tab: the next or previous item by name, whatever the
     /// list is sorted by, going round at the ends. `current` is the row to start from, nil when nothing
     /// is selected (then the first or the last item by name). `sort` is how `items` is ordered: when that
-    /// is by name already, the answer is the row next door.
-    public static func adjacentByName(to current: Int?, forward: Bool, in items: [FileItem], sortedBy sort: SortRule) -> Int? {
-        guard !items.isEmpty else { return nil }
+    /// is by name already, the answer is the row next door. Items that `selectable` turns down (the folder
+    /// dialog's files) are passed by; nil when there is none it accepts.
+    public static func adjacentByName(to current: Int?, forward: Bool, in items: [FileItem], sortedBy sort: SortRule,
+                                      selectable: ((FileItem) -> Bool)? = nil) -> Int? {
+        func allowed(_ row: Int) -> Bool { selectable?(items[row]) ?? true }
+        guard items.indices.contains(where: allowed) else { return nil }
         if sort.key == .name, !sort.foldersFirst {
             // Rows are in name order, A to Z or Z to A.
             let towardsEnd = forward == sort.ascending
-            guard let current, items.indices.contains(current) else { return towardsEnd ? 0 : items.count - 1 }
-            return (current + (towardsEnd ? 1 : items.count - 1)) % items.count
+            let step = towardsEnd ? 1 : items.count - 1
+            var row = towardsEnd ? 0 : items.count - 1
+            if let current, items.indices.contains(current) { row = (current + step) % items.count }
+            while !allowed(row) { row = (row + step) % items.count }
+            return row
         }
         let byName = SortRule(key: .name, ascending: true, foldersFirst: false)
         func isBefore(_ a: Int, _ b: Int) -> Bool {
             ItemSorting.compare(items[a], items[b], by: byName) == .orderedAscending
         }
-        var first = 0
-        var last = 0
+        var first: Int?
+        var last: Int?
         var best: Int?
-        for row in items.indices {
-            if isBefore(row, first) { first = row }
-            if isBefore(last, row) { last = row }
+        for row in items.indices where allowed(row) {
+            if first.map({ isBefore(row, $0) }) ?? true { first = row }
+            if last.map({ isBefore($0, row) }) ?? true { last = row }
             guard let current, items.indices.contains(current), row != current else { continue }
             if forward {
                 // The first one after the current.

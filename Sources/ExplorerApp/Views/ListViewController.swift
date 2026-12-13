@@ -430,6 +430,12 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         }
     }
 
+    /// Which items can be selected, where not every item can (the folder dialog's files): the others are
+    /// drawn dimmed and passed by. Nil: every item.
+    public var canSelectItem: ((FileItem) -> Bool)? {
+        didSet { if isViewLoaded { outline.reloadData() } }
+    }
+
     /// The key in `services.store` under which the columns' order, widths and visibility are kept for
     /// folders (the places that are searches have a set of their own: `ListColumnSet`).
     static let layoutKey = ListColumnSet.folders.layoutKey
@@ -1105,7 +1111,19 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
     }
 
     public func outlineView(_ outlineView: NSOutlineView, shouldSelectItem item: Any) -> Bool {
-        !(item is ListGroupNode)
+        if item is ListGroupNode { return false }
+        guard let canSelectItem, let node = item as? ListNode else { return true }
+        return canSelectItem(node.item)
+    }
+
+    /// Every change of the selection the user makes (Shift-click, Select All) leaves out the rows nobody can
+    /// select; one that would select only such rows (a click on one) changes nothing.
+    public func outlineView(_ outlineView: NSOutlineView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        guard !groupNodes.isEmpty || canSelectItem != nil else { return proposed }
+        let allowed = proposed.filteredIndexSet { row in
+            outlineView.item(atRow: row).map { self.outlineView(outlineView, shouldSelectItem: $0) } ?? false
+        }
+        return allowed.isEmpty && !proposed.isEmpty ? outlineView.selectedRowIndexes : allowed
     }
 
     public func outlineView(_ outlineView: NSOutlineView, shouldCollapseItem item: Any) -> Bool {
@@ -1130,7 +1148,8 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
             let cell = (outlineView.makeView(withIdentifier: FileNameCellView.reuseIdentifier, owner: nil) as? FileNameCellView)
                 ?? FileNameCellView(frame: .zero)
             cell.show(node.item, metrics: metrics, showsFolderArrow: false, showsThumbnail: shownThumbnails,
-                      showsCloudMark: !location.isSearch, icons: services.icons, tagColors: services.tagColors)
+                      showsCloudMark: !location.isSearch, dimmed: !(canSelectItem?(node.item) ?? true),
+                      icons: services.icons, tagColors: services.tagColors)
             return cell
         }
         let cell = (outlineView.makeView(withIdentifier: ListTextCellView.reuseIdentifier, owner: nil) as? ListTextCellView)
@@ -1329,8 +1348,9 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
 
     /// Typing the start of a name selects it: AppKit's own type-select, told what each row is called.
     public func outlineView(_ outlineView: NSOutlineView, typeSelectStringFor tableColumn: NSTableColumn?, item: Any) -> String? {
-        guard tableColumn?.identifier == ListColumn.name.identifier else { return nil }
-        return (item as? ListNode)?.item.displayName
+        guard tableColumn?.identifier == ListColumn.name.identifier, let node = item as? ListNode,
+              canSelectItem?(node.item) ?? true else { return nil }
+        return node.item.displayName
     }
 
     /// A dragged row carries its file's URL.
@@ -1719,7 +1739,8 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
         let current = (forward ? selected.last : selected.first).flatMap { outline.item(atRow: $0) as? ListNode }
         let siblings = children(of: current?.parent)
         let index = current.flatMap { node in siblings.firstIndex { $0 === node } }
-        guard let next = ItemLookup.adjacentByName(to: index, forward: forward, in: siblings.map(\.item), sortedBy: sort) else { return }
+        guard let next = ItemLookup.adjacentByName(to: index, forward: forward, in: siblings.map(\.item), sortedBy: sort,
+                                                   selectable: canSelectItem) else { return }
         let row = outline.row(forItem: siblings[next])
         guard row >= 0 else { return }
         outline.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)

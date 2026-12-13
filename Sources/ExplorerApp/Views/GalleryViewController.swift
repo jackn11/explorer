@@ -222,7 +222,7 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
     /// The first item is selected once the folder is listed, when nothing else was asked for.
     private func chooseFirstIfNothingSelected() {
         guard !hasChosenFirst, strip.selectedItems.isEmpty, strip.summary.state == .loaded,
-              let first = strip.firstShownItem else { return }
+              let first = strip.firstShownItem, strip.canSelectItem?(first) ?? true else { return }
         hasChosenFirst = true
         strip.select([first.url])
         // (A selection made by code is not reported back by the strip.)
@@ -242,6 +242,11 @@ public final class GalleryViewController: NSViewController, BrowserContentView, 
     public var showsHidden: Bool {
         get { strip.showsHidden }
         set { strip.showsHidden = newValue }
+    }
+
+    public var canSelectItem: ((FileItem) -> Bool)? {
+        get { strip.canSelectItem }
+        set { strip.canSelectItem = newValue }
     }
 
     /// Finder's Use Groups: the strip's thumbnails stand group after group, each group's heading before it.

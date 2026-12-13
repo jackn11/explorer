@@ -195,11 +195,26 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         return changed
     }
 
+    /// True to leave AirDrop's row out (the folder dialog, where nothing could be done with it).
+    public var leavesOutAirDrop = false {
+        didSet { if leavesOutAirDrop != oldValue { contentChanged() } }
+    }
+
+    /// The snapshot without AirDrop's row.
+    static func withoutAirDrop(_ snapshot: SidebarSnapshot) -> SidebarSnapshot {
+        var changed = snapshot
+        changed.sections = snapshot.sections.map { section in
+            SidebarSection(kind: section.kind, title: section.title, items: section.items.filter { $0.kind != .airDrop })
+        }
+        return changed
+    }
+
     /// Brings the outline view in line with what is to be shown, changing as little as possible.
     private func render() {
-        let next = SidebarLayout(snapshot: Self.withFiling(Self.withSemanticSearch(content.snapshot, shown: services.semanticSearch != nil),
-                                                            shown: services.filing != nil),
-                                 allTags: content.allTags, showsAllTags: showsAllTags)
+        var snapshot = Self.withFiling(Self.withSemanticSearch(content.snapshot, shown: services.semanticSearch != nil),
+                                       shown: services.filing != nil)
+        if leavesOutAirDrop { snapshot = Self.withoutAirDrop(snapshot) }
+        let next = SidebarLayout(snapshot: snapshot, allTags: content.allTags, showsAllTags: showsAllTags)
         guard next != layout || !hasLoaded else { return }
         layout = next
         isApplying = true

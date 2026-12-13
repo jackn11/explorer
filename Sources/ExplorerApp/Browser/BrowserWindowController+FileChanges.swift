@@ -53,7 +53,7 @@ extension BrowserWindowController {
     /// File > New Folder (Shift-Command-N): an "untitled folder" in the folder shown, selected, with its
     /// name ready to be typed over.
     @objc public func newFolder(_ sender: Any?) {
-        guard case .folder(let folder) = content.location else { return }
+        guard let folder = commandFolder(sender) else { return }
         fileChange = Task { [weak self] in
             guard let self else { return }
             do throws(FileChangeError) {
@@ -201,8 +201,17 @@ extension BrowserWindowController {
     /// taken there is asked about, as in Finder; pasted where the original is, an item becomes "X copy".
     @objc public func paste(_ sender: Any?) {
         let items = filesOnPasteboard
-        guard !items.isEmpty, case .folder(let folder) = content.location else { return }
+        guard !items.isEmpty, let folder = commandFolder(sender) else { return }
         copyItems(items, into: folder)
+    }
+
+    /// The folder a command for the place is for: the one its menu item names (the background of a column
+    /// that is not the place shown: `ContextMenus.menu(for:in:backgroundOf:)`), else the folder shown. Nil
+    /// where the place shown is not a folder.
+    func commandFolder(_ sender: Any?) -> URL? {
+        if let folder = (sender as? NSMenuItem)?.representedObject as? URL { return folder }
+        if case .folder(let folder) = content.location { return folder }
+        return nil
     }
 
     /// Edit > Paste Exactly (Option-Shift-Command-V) and File > Duplicate Exactly (Option-Shift-Command-D).
@@ -223,7 +232,7 @@ extension BrowserWindowController {
     /// instead of copying them.
     @objc public func moveItemsHere(_ sender: Any?) {
         let items = filesOnPasteboard
-        guard !items.isEmpty, case .folder(let folder) = content.location else { return }
+        guard !items.isEmpty, let folder = commandFolder(sender) else { return }
         moveItems(items, into: folder)
     }
 
@@ -615,6 +624,8 @@ extension BrowserWindowController {
         do throws(FileChangeError) {
             let renamed = try await services.operations.rename(item.url, to: name)
             content.renameEnded(for: item.url, at: renamed)
+            // (The dialog answers with the folder's new name, also before its view has seen the change.)
+            folderDialog?.noteRename(from: item.url, to: renamed)
         } catch {
             content.renameEnded(for: item.url, at: nil)
             switch error {

@@ -25,8 +25,21 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     static let defaultWindowSize = NSSize(width: 814, height: 471)
     static let previewWidths: ClosedRange<CGFloat> = 200...600
 
+    /// What a controller is: a browser window (and tab), or the window of the folder dialog
+    /// (`FolderDialog`), which has the sidebar and the file view but no toolbar, bars or tabs.
+    public enum Form: Sendable {
+        case window
+        case folderDialog
+    }
+
     public let services: AppServices
     public let places: SystemPlaces
+    /// What this controller is.
+    public let form: Form
+    /// True in the folder dialog's window.
+    public var isFolderDialog: Bool { form == .folderDialog }
+    /// The dialog whose window this is, in the folder dialog.
+    weak var folderDialog: FolderDialog?
     /// What this tab shows and how.
     public let state: BrowserState
     public let addressBar: AddressBarController
@@ -60,9 +73,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private(set) var wantsFolders = false
     public let statusBar: StatusBarController
 
-    /// The menu for a right-click on these items (none: the background of the file view). Set by the menu
-    /// builder; nil shows no menu.
-    public var contextMenuProvider: (([FileItem]) -> NSMenu?)?
+    /// The menu for a right-click on these items (none: the background of the file view, of the folder given
+    /// when it is not the place shown: a column of column view). Set by the menu builder; nil shows no menu.
+    public var contextMenuProvider: (([FileItem], URL?) -> NSMenu?)?
     /// Builds the toolbar's Action menu each time it opens.
     public var actionMenuProvider: (() -> NSMenu?)?
     /// Hears every change of the search field's text as it is typed (for results while typing).
@@ -155,10 +168,14 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     ///   - state: what the tab starts out showing. A new tab makes one from the settings
     ///     (`init(services:location:)`); a restored session passes the saved one.
     ///   - places: the user's standard folders and the few disk reads the window needs.
-    public init(services: AppServices, state: BrowserState, places: SystemPlaces = .system()) {
+    ///   - dialogBars: for the folder dialog's window, the row above the file view and the row below it
+    ///     (`FolderDialog`); nil for a browser window.
+    public init(services: AppServices, state: BrowserState, places: SystemPlaces = .system(),
+                dialogBars: (top: NSView, foot: NSView)? = nil) {
         self.services = services
         self.places = places
         self.state = state
+        form = dialogBars == nil ? .window : .folderDialog
         // A view that is not built yet (Finder's own choice may be icons or gallery) is shown as a list.
         if !Self.isAvailable(state.viewStyle) { state.setViewStyle(.list) }
         let settings = services.settings.current
@@ -166,18 +183,24 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         content = Self.makeContent(for: state.location, style: state.viewStyle, services: services)
         sidebar = services.components.makeSidebar(services: services)
         preview = services.components.makePreview(services: services)
-        toolbarController = BrowserToolbarController(savesConfiguration: services.savesInterfaceState,
+        // (The dialog has no toolbar: its controller is made, but never put in the window.)
+        toolbarController = BrowserToolbarController(savesConfiguration: dialogBars == nil && services.savesInterfaceState,
                                                      hasSemanticSearch: services.semanticSearch != nil,
-                                                     pathAtBottom: settings.showsPathAtBottom)
+                                                     pathAtBottom: dialogBars != nil || settings.showsPathAtBottom)
         pathBar = PathBarController(places: places, icons: services.icons)
         folderBar = PathBarController(places: places, icons: services.icons)
         statusBar = StatusBarController(places: places)
         sidebarItem = NSSplitViewItem(sidebarWithViewController: sidebar.viewController)
-        contentItem = NSSplitViewItem(viewController: container)
+        if let dialogBars {
+            contentItem = NSSplitViewItem(viewController: DialogContentViewController(content: container, top: dialogBars.top, foot: dialogBars.foot))
+        } else {
+            contentItem = NSSplitViewItem(viewController: container)
+        }
         previewItem = NSSplitViewItem(inspectorWithViewController: preview.viewController)
 
-        let window = ExplorerWindow(contentRect: NSRect(origin: .zero, size: Self.defaultWindowSize),
-                                    styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView],
+        let window = ExplorerWindow(contentRect: NSRect(origin: .zero, size: dialogBars == nil ? Self.defaultWindowSize : FolderDialog.defaultSize),
+                                    styleMask: dialogBars == nil ? [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
+                                        : [.titled, .closable, .resizable, .fullSizeContentView],
                                     backing: .buffered, defer: true)
         super.init(window: window)
         window.keyCommand = { [weak self] event in self?.windowKey(event) ?? false }
@@ -195,28 +218,42 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         // Explorer keeps its own record of windows and tabs (Session/): AppKit's can be discarded at quit.
         window.isRestorable = false
         window.isReleasedWhenClosed = false
-        window.tabbingMode = .automatic
-        window.tabbingIdentifier = Self.tabbingIdentifier
-        // Wide enough for Back and Forward, the address bar at its least, the » button and Search beside a
-        // sidebar of the usual width (574 points, measured in pictures of the window at every width).
-        // As low as Finder lets a window be made (252 points, read from a Finder window in column view).
-        window.minSize = NSSize(width: Self.minimumWidth, height: Self.minimumHeight)
+        if dialogBars == nil {
+            window.tabbingMode = .automatic
+            window.tabbingIdentifier = Self.tabbingIdentifier
+            // Wide enough for Back and Forward, the address bar at its least, the » button and Search beside a
+            // sidebar of the usual width (574 points, measured in pictures of the window at every width).
+            // As low as Finder lets a window be made (252 points, read from a Finder window in column view).
+            window.minSize = NSSize(width: Self.minimumWidth, height: Self.minimumHeight)
+        } else {
+            // A dialog: never a tab, not in the Window menu, no title bar drawn and no window buttons (as a
+            // sheet it has no title bar at all). It can still be closed (Close Window), which cancels it.
+            window.tabbingMode = .disallowed
+            window.isExcludedFromWindowsMenu = true
+            window.titlebarAppearsTransparent = true
+            for kind: NSWindow.ButtonType in [.closeButton, .miniaturizeButton, .zoomButton] {
+                window.standardWindowButton(kind)?.isHidden = true
+            }
+            window.minSize = FolderDialog.minimumSize
+        }
         window.delegate = self
 
         sidebarItem.minimumThickness = Self.sidebarWidths.lowerBound
         sidebarItem.maximumThickness = Self.sidebarWidths.upperBound
         sidebarItem.canCollapse = true
-        sidebarItem.isCollapsed = !settings.showsSidebar
+        // (The dialog always starts with its sidebar.)
+        sidebarItem.isCollapsed = dialogBars == nil && !settings.showsSidebar
         contentItem.minimumThickness = 200
         // The file view runs on under the sidebar, which floats over it, and is told where the sidebar
         // covers it (its safe area): Finder's columns slide under the sidebar's glass when they scroll
         // (seen pixel by pixel, 2026-11-26). Each view keeps to the uncovered part but the column strip.
-        contentItem.automaticallyAdjustsSafeAreaInsets = true
+        // In the dialog the rows above and below the files start where the sidebar ends, and so do the files.
+        contentItem.automaticallyAdjustsSafeAreaInsets = dialogBars == nil
         // An inspector is 270 points and fixed by default; Finder's preview pane can be dragged.
         previewItem.minimumThickness = Self.previewWidths.lowerBound
         previewItem.maximumThickness = Self.previewWidths.upperBound
         previewItem.canCollapse = true
-        previewItem.isCollapsed = !Self.showsPreviewPane(in: state.viewStyle, settings: settings)
+        previewItem.isCollapsed = dialogBars != nil || !Self.showsPreviewPane(in: state.viewStyle, settings: settings)
         preview.setGalleryForm(state.viewStyle == .gallery)
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(contentItem)
@@ -226,12 +263,15 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
         // Finder's arrangement: the path bar above the status bar, both under the file view only. The
         // strip for the address bar stands in the path bar's place (only one of the two is ever shown).
-        contentItem.addBottomAlignedAccessoryViewController(pathBar)
-        contentItem.addBottomAlignedAccessoryViewController(addressAccessory)
-        contentItem.addBottomAlignedAccessoryViewController(statusBar)
-        pathBar.isHidden = !settings.showsPathBar || settings.showsPathAtBottom
-        addressAccessory.isHidden = !settings.showsPathAtBottom
-        statusBar.isHidden = !settings.showsStatusBar
+        // The dialog has none of them: its own rows say where it is.
+        if dialogBars == nil {
+            contentItem.addBottomAlignedAccessoryViewController(pathBar)
+            contentItem.addBottomAlignedAccessoryViewController(addressAccessory)
+            contentItem.addBottomAlignedAccessoryViewController(statusBar)
+        }
+        pathBar.isHidden = dialogBars != nil || !settings.showsPathBar || settings.showsPathAtBottom
+        addressAccessory.isHidden = dialogBars != nil || !settings.showsPathAtBottom
+        statusBar.isHidden = dialogBars != nil || !settings.showsStatusBar
 
         adopt(content)
         content.sort = state.sort
@@ -239,15 +279,16 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         content.group = state.group
         container.show(content.viewController)
 
-        toolbarController.owner = self
-        window.toolbar = toolbarController.toolbar
-        if services.savesInterfaceState {
-            window.center()
-            window.setFrameAutosaveName("ExplorerBrowserWindow")
+        if dialogBars == nil {
+            toolbarController.owner = self
+            window.toolbar = toolbarController.toolbar
+            if services.savesInterfaceState {
+                window.center()
+                window.setFrameAutosaveName("ExplorerBrowserWindow")
+            }
+            // The path stands in the toolbar, or along the foot of the window, as Explorer's setting says.
+            applyAddressPlacement()
         }
-
-        // The path stands in the toolbar, or along the foot of the window, as Explorer's setting says.
-        applyAddressPlacement()
         addressBar.delegate = self
         // Places typed by name, and the folders opened last for an empty field.
         addressBar.placeFolder = { [weak self] place in self?.folder(of: place) }
@@ -299,8 +340,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         applyPaneWidths()
         tracksPaneWidths = true
         // A window opened on a folder that always opens in a view of its own shows it in that view, and
-        // one opened on Recents in Recents' own.
-        applyFolderViewRule(atStart: true)
+        // one opened on Recents in Recents' own. (The dialog stays in the view it is in.)
+        if dialogBars == nil { applyFolderViewRule(atStart: true) }
         // And in the order and the grouping remembered for the place.
         applyViewMemoryAtStart()
         viewMemoryPlace = state.location
@@ -332,7 +373,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         switch change {
         case .location(let move, let selecting):
             // A folder that always opens in a view of its own (View Options) is shown in it.
-            if move == .explicit || move == .history { applyFolderViewRule() }
+            if move == .explicit || move == .history, !isFolderDialog { applyFolderViewRule() }
             // Every place has an order and a grouping of its own, remembered as Finder remembers them:
             // going to a place puts its own on.
             if move == .explicit || move == .history { applyViewMemory() }
@@ -364,8 +405,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             applyViewMemory()
             replaceContentView()
             showIconSizeInStatusBar()
-            keepFolderViewRuleInStep()
-            keepViewOfItsOwnInStep()
+            if !isFolderDialog {
+                keepFolderViewRuleInStep()
+                keepViewOfItsOwnInStep()
+            }
             ViewOptionsController.shared?.refresh(for: self)
             fitPreviewPaneToViewStyle()
             sidebar.showCurrent(sidebarPlace)
@@ -385,6 +428,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         }
         toolbarController.update()
         manager?.sessionChanged()
+        folderDialog?.refresh()
     }
 
     /// Brings everything that names the place in line with it: the address bar, the title, the tab, the
@@ -481,6 +525,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         if wantsFolders { showFolders(true) }
         statusBar.show(content.summary, in: state.location)
         if !previewItem.isCollapsed { preview.show(items) }
+        folderDialog?.refresh()
     }
 
     /// The place whose row the sidebar highlights: the place shown, and in column view the place the
@@ -535,6 +580,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private func adopt(_ view: any BrowserContentView) {
         view.delegate = self
         (view as? NetworkViewController)?.onConnect = { [weak self] address in self?.connect(to: address) }
+        // In the folder dialog only folders can be chosen: files are shown dimmed and cannot be selected.
+        if isFolderDialog { view.canSelectItem = FolderDialog.canChoose }
     }
 
     /// Puts another kind of file view in place of the current one: the same place, the same selection,
@@ -647,6 +694,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// Another kind of view: the pane opens or closes as that view's switch says, at that view's width, in
     /// that view's form.
     private func fitPreviewPaneToViewStyle() {
+        // (The dialog has no preview pane.)
+        guard !isFolderDialog else { return }
         let settings = services.settings.current
         let shown = Self.showsPreviewPane(in: state.viewStyle, settings: settings)
         preview.setGalleryForm(state.viewStyle == .gallery)
@@ -683,10 +732,12 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// setting. Folders-on-top follows Finder's setting the same way.
     private func settingsChanged(_ settings: BrowserSettings) {
         guard !isClosed else { return }
-        if settings.showsPathAtBottom != pathIsAtBottom { applyAddressPlacement() }
-        showPathBarAsWanted(animated: animates)
+        if !isFolderDialog {
+            if settings.showsPathAtBottom != pathIsAtBottom { applyAddressPlacement() }
+            showPathBarAsWanted(animated: animates)
+        }
         showIconSizeInStatusBar()
-        if statusBar.isHidden == settings.showsStatusBar {
+        if !isFolderDialog, statusBar.isHidden == settings.showsStatusBar {
             if animates { statusBar.animator().isHidden = !settings.showsStatusBar } else { statusBar.isHidden = !settings.showsStatusBar }
             if settings.showsStatusBar { statusBar.refreshAvailableSpace() }
         }
@@ -986,7 +1037,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         guard case .search = state.location else { return }
         searchPlacesChoice = Task { [weak self] in
             guard let self else { return }
-            let chosen = await self.services.windows.chooseFolders(message: "Choose the places to search.", in: self.window)
+            let chosen = await self.services.windows.chooseFolders(message: "Choose the places to search.", in: self.window,
+                                                                   services: self.services)
             guard !chosen.isEmpty else { return }
             self.searchIn(.places(chosen))
         }
@@ -1337,7 +1389,13 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     }
 
     public func content(_ content: any BrowserContentView, menuFor items: [FileItem]) -> NSMenu? {
-        contextMenuProvider?(items)
+        contextMenuProvider?(items, nil)
+    }
+
+    /// The background of a column that is not the place shown: the menu's New Folder, Paste Item and Get Info
+    /// are for that column's folder.
+    public func content(_ content: any BrowserContentView, menuForBackgroundOf folder: URL) -> NSMenu? {
+        contextMenuProvider?([], folder)
     }
 
     public func content(_ content: any BrowserContentView, beginPathEntryWith text: String) {
@@ -1438,6 +1496,13 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         window.firstResponder is NSText ? textUndoManager : services.operations.undoManager
     }
 
+    /// The folder dialog closed some other way than by its buttons (Close Window): it is cancelled.
+    public func windowShouldClose(_ sender: NSWindow) -> Bool {
+        guard let folderDialog, !folderDialog.isFinished else { return true }
+        folderDialog.cancel()
+        return false
+    }
+
     public func windowWillClose(_ notification: Notification) {
         guard !isClosed else { return }
         isClosed = true
@@ -1454,6 +1519,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     }
 
     public func windowDidBecomeMain(_ notification: Notification) {
+        // (The dialog's options are its own, and go with it: View Options stays with the windows.)
+        guard !isFolderDialog else { return }
         // View Options shows the options of the window in front.
         ViewOptionsController.shared?.follow(self)
         PreviewOptionsController.shared?.follow(self)
@@ -1484,7 +1551,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// (`BrowserToolbarController.fitToolbar`).
     func fitSearchField(windowWidth: CGFloat? = nil) {
         // (In full screen the toolbar stands in a window of its own, at the same places across the screen.)
-        guard let window else { return }
+        guard let window, !isFolderDialog else { return }
         let x: CGFloat
         if pathIsAtBottom {
             // The window's title stands where the address bar would: right after Back and Forward.

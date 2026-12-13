@@ -65,8 +65,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windows.initialSearchScope = initialSearchScope()
         // Every window gets its right-click menu and its Action menu (the same menu, for the selection).
         windows.configureWindow = { controller in
-            controller.contextMenuProvider = { [weak controller] items in
-                controller.map { ContextMenus.menu(for: items, in: $0) }
+            controller.contextMenuProvider = { [weak controller] items, folder in
+                controller.map { ContextMenus.menu(for: items, in: $0, backgroundOf: folder) }
             }
             controller.actionMenuProvider = { [weak controller] in
                 controller.map { ContextMenus.menu(for: $0.content.selectedItems, in: $0) }

@@ -44,6 +44,12 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         didSet { if showsHidden != oldValue { list?.showsHidden = showsHidden } }
     }
 
+    /// Which items can be selected, where not every item can (the folder dialog's files): the others are
+    /// drawn dimmed and passed by. Nil: every item.
+    public var canSelectItem: ((FileItem) -> Bool)? {
+        didSet { if isViewLoaded { collection.reloadData() } }
+    }
+
     /// What the icons are grouped by: Finder's View > Use Groups and Group By. Under headings the icons
     /// stand group by group, each group under its heading. In the gallery's strip the thumbnails stand
     /// group after group in their one row, each group's heading before its first thumbnail.
@@ -1140,7 +1146,8 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         item.labelOnBottom = style == .strip || labelOnBottom
         item.info = style == .grid && showsItemInfo ? itemInfo(for: file) : nil
         item.show(file, iconSize: iconSize, textSize: textSize, icons: services.icons, scale: scale,
-                  showsThumbnail: style == .strip ? stripShowsThumbnails : gridShowsThumbnails)
+                  showsThumbnail: style == .strip ? stripShowsThumbnails : gridShowsThumbnails,
+                  dimmed: !(canSelectItem?(file) ?? true))
     }
 
     /// The item info line for an item: what has been read, or nothing yet while it is being read (the
@@ -1176,6 +1183,13 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
     }
 
     // MARK: NSCollectionViewDelegate
+
+    /// Every change of the selection the user makes (a click, a drag around icons, Select All) leaves out
+    /// the items nobody can select.
+    public func collectionView(_ collectionView: NSCollectionView, shouldSelectItemsAt indexPaths: Set<IndexPath>) -> Set<IndexPath> {
+        guard let canSelectItem else { return indexPaths }
+        return indexPaths.filter { path in file(at: path).map(canSelectItem) ?? false }
+    }
 
     public func collectionView(_ collectionView: NSCollectionView, didSelectItemsAt indexPaths: Set<IndexPath>) {
         userChangedSelection()
@@ -1380,8 +1394,10 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
 
     /// Tab and Shift-Tab: the next or previous item by name, whatever the sort; it wraps around.
     public func selectAdjacentByName(forward: Bool) {
-        guard let items = list?.items, !items.isEmpty else { return }
-        let byName = items.indices.sorted { items[$0].displayName.localizedStandardCompare(items[$1].displayName) == .orderedAscending }
+        guard let items = list?.items else { return }
+        let byName = items.indices.filter { canSelectItem?(items[$0]) ?? true }
+            .sorted { items[$0].displayName.localizedStandardCompare(items[$1].displayName) == .orderedAscending }
+        guard !byName.isEmpty else { return }
         let current = selectedRows.min()
         let next: Int
         if let current, let place = byName.firstIndex(of: current) {
@@ -1403,7 +1419,8 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         guard let items = list?.items else { return }
         var best: Int?
         for (row, item) in items.enumerated()
-        where item.displayName.range(of: typedPrefix, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil {
+        where item.displayName.range(of: typedPrefix, options: [.caseInsensitive, .diacriticInsensitive, .anchored]) != nil
+            && canSelectItem?(item) ?? true {
             if let found = best, items[found].displayName.localizedStandardCompare(item.displayName) != .orderedDescending { continue }
             best = row
         }
@@ -1862,8 +1879,10 @@ final class IconItem: NSCollectionViewItem {
 
     /// Shows a file: its type's icon at once, its own icon and then a thumbnail of its contents as they
     /// arrive.
+    /// `dimmed`: the item cannot be selected here (a file in the folder dialog); it is drawn as a hidden file
+    /// is.
     func show(_ file: FileItem, iconSize: CGFloat, textSize: CGFloat, icons: any IconProviding, scale: CGFloat,
-              showsThumbnail: Bool = true) {
+              showsThumbnail: Bool = true, dimmed: Bool = false) {
         _ = view
         thumbnail?.cancel()
         let keepsEdit = nameEditor.isEditing && self.file?.url == file.url
@@ -1875,7 +1894,7 @@ final class IconItem: NSCollectionViewItem {
         nameField.font = .systemFont(ofSize: textSize)
         infoField.font = Self.infoFont(textSize: textSize)
         nameField.toolTip = file.displayName
-        view.alphaValue = file.isHidden ? 0.5 : 1
+        view.alphaValue = file.isHidden || dimmed ? 0.5 : 1
         view.setAccessibilityLabel(file.displayName)
         loader.load(file, pointSize: iconSize, scale: scale, from: icons) { [weak self] image in
             self?.iconView.image = image
