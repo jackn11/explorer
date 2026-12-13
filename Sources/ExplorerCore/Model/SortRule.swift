@@ -1,6 +1,7 @@
 import Foundation
 
-/// What a view can be sorted by: Finder's View > Sort By list.
+/// What a view can be sorted by: Finder's View > Sort By list, and the order of a search that ranks what it
+/// finds.
 public enum SortKey: String, Sendable, CaseIterable {
     case name
     case kind
@@ -10,12 +11,18 @@ public enum SortKey: String, Sendable, CaseIterable {
     case dateCreated
     case size
     case tags
+    /// The order a search that ranks its results gives them (`FileItem.rank`), the best first: only such
+    /// a search can be sorted by it. (Last, so that the places of the keys before it stay as they are.)
+    case relevance
+
+    /// The keys any place can be sorted by: Finder's list, without the order only a ranking search has.
+    public static let general: [SortKey] = allCases.filter { $0 != .relevance }
 
     /// The direction Finder starts with when this key is first chosen: newest and largest first,
-    /// everything else A to Z.
+    /// everything else A to Z, and the best match first.
     public var startsAscending: Bool {
         switch self {
-        case .name, .kind, .tags: return true
+        case .name, .kind, .tags, .relevance: return true
         case .dateLastOpened, .dateAdded, .dateModified, .dateCreated, .size: return false
         }
     }

@@ -33,8 +33,8 @@ public enum FinderColumn {
         }
     }
 
-    /// The identifier Finder stores for a sort key.
-    public static func identifier(for key: SortKey) -> String {
+    /// The identifier Finder stores for a sort key; nil for relevance, which Finder has no name for.
+    public static func identifier(for key: SortKey) -> String? {
         switch key {
         case .name: return "name"
         case .kind: return "kind"
@@ -44,6 +44,7 @@ public enum FinderColumn {
         case .dateCreated: return "dateCreated"
         case .size: return "size"
         case .tags: return "label"
+        case .relevance: return nil
         }
     }
 }

@@ -77,7 +77,8 @@ public nonisolated enum ListColumn: String, CaseIterable, Sendable {
         }
     }
 
-    public init(sortKey: SortKey) {
+    /// The column whose header shows a sort key; nil for relevance, which no column stands for.
+    public init?(sortKey: SortKey) {
         switch sortKey {
         case .name: self = .name
         case .dateModified: self = .dateModified
@@ -87,6 +88,7 @@ public nonisolated enum ListColumn: String, CaseIterable, Sendable {
         case .size: self = .size
         case .kind: self = .kind
         case .tags: self = .tags
+        case .relevance: return nil
         }
     }
 
@@ -1432,9 +1434,10 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
 
     private func showSortInHeader() {
         guard isViewLoaded else { return }
+        // (Sorted by relevance, no header shows the order.)
         let column = ListColumn(sortKey: sort.key)
         for tableColumn in outline.tableColumns {
-            (tableColumn.headerCell as? ListHeaderCell)?.sortedAscending = tableColumn.identifier == column.identifier ? sort.ascending : nil
+            (tableColumn.headerCell as? ListHeaderCell)?.sortedAscending = tableColumn.identifier == column?.identifier ? sort.ascending : nil
         }
         placeNameHeading()
         outline.headerView?.needsDisplay = true

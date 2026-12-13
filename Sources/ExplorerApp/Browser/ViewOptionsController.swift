@@ -121,7 +121,7 @@ final class ViewOptionsController: NSObject {
             rows.append(choiceRow("Group By:", groupKeys.map(\.title), groupKeys.firstIndex(of: window.state.group) ?? 0) { [weak window] index in
                 window?.state.setGroup(groupKeys[index])
             })
-            let sortKeys = SortKey.allCases
+            let sortKeys = SortKey.general
             // Icon view has Finder's None and Snap to Grid before the keys (icons put by hand).
             let placement = window.content.iconPlacement
             let byHand: [(title: String, mode: IconPlacementMode)] = placement == nil ? [] : [("None", .free), ("Snap to Grid", .grid)]

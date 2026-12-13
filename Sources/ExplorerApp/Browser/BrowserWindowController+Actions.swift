@@ -130,8 +130,8 @@ extension BrowserWindowController {
         let item = sender as? NSMenuItem
         if let key = item?.representedObject as? SortKey { return key }
         if let raw = item?.representedObject as? String { return SortKey(rawValue: raw) }
-        if let tag = (sender as? any NSValidatedUserInterfaceItem)?.tag, SortKey.allCases.indices.contains(tag) {
-            return SortKey.allCases[tag]
+        if let tag = (sender as? any NSValidatedUserInterfaceItem)?.tag, SortKey.general.indices.contains(tag) {
+            return SortKey.general[tag]
         }
         return nil
     }
