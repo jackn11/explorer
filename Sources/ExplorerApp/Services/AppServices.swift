@@ -704,13 +704,15 @@ public struct ScreenWindowPresenter: WindowPresenting {
     }
 
     /// The Open panel `chooseFolders` shows, as it is before it is shown: for folders only, any number of
-    /// them, and on `folder` when one is given.
+    /// them, and on `folder` when one is given. A new folder can be made in it: the panel then has its New
+    /// Folder button.
     static func folderPanel(message: String, startingIn folder: URL?) -> NSOpenPanel {
         let panel = NSOpenPanel()
         panel.message = message
         panel.prompt = "Choose"
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
+        panel.canCreateDirectories = true
         panel.allowsMultipleSelection = true
         if let folder { panel.directoryURL = folder }
         return panel

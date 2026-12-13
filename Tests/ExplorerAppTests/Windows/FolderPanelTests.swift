@@ -16,5 +16,14 @@ extension UITests {
             #expect(!panel.isVisible)
             try HiddenWindows.checkNothingVisible()
         }
+
+        /// A place to file things may be a folder that is not there yet: the panel offers New Folder (its
+        /// button).
+        @Test func aNewFolderCanBeMadeInThePanel() throws {
+            let panel = ScreenWindowPresenter.folderPanel(message: "Choose where these go", startingIn: nil)
+            #expect(panel.canCreateDirectories)
+            #expect(!panel.isVisible)
+            try HiddenWindows.checkNothingVisible()
+        }
     }
 }
