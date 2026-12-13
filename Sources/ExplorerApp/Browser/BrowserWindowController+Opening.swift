@@ -15,8 +15,10 @@ extension BrowserWindowController {
     }
 
     /// Finder's rule for a click with modifier keys: Option opens a new window and closes this one;
-    /// Command opens a new tab, or a new window when "Open folders in tabs" is off.
+    /// Command opens a new tab, or a new window when "Open folders in tabs" is off. The folder dialog shows
+    /// every folder in itself.
     func openTarget(for modifiers: NSEvent.ModifierFlags) -> OpenTarget {
+        if isFolderDialog { return .here }
         if modifiers.contains(.option) { return .newWindowClosingThis }
         if modifiers.contains(.command) { return services.settings.current.opensFoldersInTabs ? .newTab : .newWindow }
         return .here
@@ -82,6 +84,11 @@ extension BrowserWindowController {
     }
 
     private func finishOpening(folders: [URL], files: [URL], in target: OpenTarget) {
+        // The folder dialog opens no file and nothing elsewhere: a folder is shown in it, the first of several.
+        if isFolderDialog {
+            if let first = folders.first { open(.folder(first)) }
+            return
+        }
         // A smart folder opens here as a place, as Finder opens it in its own window.
         let searches = files.filter { $0.pathExtension.lowercased() == "savedsearch" }
         let files = files.filter { $0.pathExtension.lowercased() != "savedsearch" }

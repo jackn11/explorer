@@ -127,7 +127,8 @@ public final class FileNameCellView: NSTableCellView {
     public let progressIndicator = NSProgressIndicator()
     /// The cloud mark shown, if any.
     public private(set) var cloudMark: CloudMark?
-    /// True when the item is a hidden file and is therefore drawn dimmed.
+    /// True when the item is a hidden file, or one that cannot be selected here, and is therefore drawn
+    /// dimmed.
     public private(set) var isDimmed = false
 
     private let iconLoader = FileIconLoader()
@@ -203,8 +204,10 @@ public final class FileNameCellView: NSTableCellView {
     /// `showsThumbnail`: Finder's "Show icon preview" for the view the row is in.
     /// `showsCloudMark`: false in the places that are searches (Recents, Shared, a tag, a search), where
     /// Finder's rows carry no cloud mark (seen side by side in Recents, 2026-11-25).
+    /// `dimmed`: the item cannot be selected here (a file in the folder dialog); it is drawn as a hidden
+    /// file is.
     public func show(_ item: FileItem, metrics: FileRowMetrics, showsFolderArrow: Bool, showsThumbnail: Bool = false,
-                     showsCloudMark: Bool = true, icons: any IconProviding, tagColors: any TagColorProviding) {
+                     showsCloudMark: Bool = true, dimmed: Bool = false, icons: any IconProviding, tagColors: any TagColorProviding) {
         // A rename in progress is left alone while the cell keeps showing the same item (its size or dates
         // changed); a cell that is given another item has lost its edit.
         let keepsEdit = nameEditor.isEditing && self.item?.url == item.url
@@ -214,7 +217,7 @@ public final class FileNameCellView: NSTableCellView {
         objectValue = item.url as NSURL
 
         nameField.font = metrics.font
-        isDimmed = item.isHidden
+        isDimmed = item.isHidden || dimmed
         if !keepsEdit {
             nameField.stringValue = item.displayName
             nameField.textColor = isDimmed ? .secondaryLabelColor : .labelColor

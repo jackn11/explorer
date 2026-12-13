@@ -18,8 +18,11 @@ enum ContextMenus {
         return menu
     }
 
-    /// The menu for a right-click on `items`; with none, the menu of the view's background.
-    static func menu(for items: [FileItem], in window: BrowserWindowController) -> NSMenu {
+    /// The menu for a right-click on `items`; with none, the menu of the view's background: of `folder` when
+    /// one is given (a column of column view that is not the place shown), else of the place shown. In the
+    /// folder dialog nothing is opened in another tab or window, and no file is opened at all: a folder's
+    /// Open goes into it, in the dialog.
+    static func menu(for items: [FileItem], in window: BrowserWindowController, backgroundOf folder: URL? = nil) -> NSMenu {
         let menu = NSMenu()
         func add(_ title: String, _ action: Selector, key: String = "", modifiers: NSEvent.ModifierFlags = []) -> NSMenuItem {
             let item = NSMenuItem(title: title, action: action, keyEquivalent: key)
@@ -29,12 +32,14 @@ enum ContextMenus {
             return item
         }
         guard !items.isEmpty else {
-            _ = add("New Folder", #selector(BrowserWindowController.newFolder(_:)))
+            // The commands for the place say which folder they are for (`commandFolder`).
+            add("New Folder", #selector(BrowserWindowController.newFolder(_:))).representedObject = folder
             let paste = NSMenuItem(title: "Paste Item", action: #selector(BrowserWindowController.paste(_:)), keyEquivalent: "")
             paste.target = window
+            paste.representedObject = folder
             if window.validateUserInterfaceItem(paste) { menu.addItem(paste) }
             menu.addItem(.separator())
-            _ = add("Get Info", #selector(BrowserWindowController.getInfo(_:)))
+            add("Get Info", #selector(BrowserWindowController.getInfo(_:))).representedObject = folder
             menu.addItem(.separator())
             let sort = NSMenu(title: "Sort By")
             for key in window.sortKeysOffered {
@@ -69,7 +74,9 @@ enum ContextMenus {
             menu.addItem(.separator())
         }
         let onlyFolders = items.allSatisfy(\.isFolder)
-        if onlyFolders {
+        if window.isFolderDialog {
+            if onlyFolders { _ = add("Open", #selector(BrowserWindowController.openSelection(_:))) }
+        } else if onlyFolders {
             _ = add("Open in New Tab", #selector(BrowserWindowController.openSelectionInNewTab(_:)))
             let inWindow = add("Open in New Window", #selector(BrowserWindowController.openSelectionInNewWindow(_:)), modifiers: [.option])
             inWindow.isAlternate = true

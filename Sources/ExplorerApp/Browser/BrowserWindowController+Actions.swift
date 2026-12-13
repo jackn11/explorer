@@ -638,7 +638,8 @@ extension BrowserWindowController {
     /// Get Info: an Info window of Explorer's own (`InfoWindowController`) for each item selected or, with
     /// nothing selected, for the folder shown.
     @objc public func getInfo(_ sender: Any?) {
-        let urls = infoTargets
+        // From the background of a column: that column's folder.
+        let urls = ((sender as? NSMenuItem)?.representedObject as? URL).map { [$0] } ?? infoTargets
         guard !urls.isEmpty else { return }
         services.info.showInfo(for: urls, services: services)
     }
@@ -727,6 +728,8 @@ extension BrowserWindowController {
     func windowKey(_ event: NSEvent) -> Bool {
         // (A key pressed with the folders key is a shortcut: the strip does not switch for it.)
         foldersKeyWasPartOfAShortcut()
+        // The folder dialog's own keys: Return chooses, Escape cancels, Shift-Command-N makes a folder.
+        if let folderDialog, folderDialog.handleKey(event) { return true }
         guard Self.isCopyPathKey(keyCode: event.keyCode, modifiers: event.modifierFlags), !(window?.firstResponder is NSText) else {
             return false
         }
@@ -768,6 +771,20 @@ extension BrowserWindowController {
 
     // MARK: Validation
 
+    /// The commands the folder dialog does not offer: what opens things elsewhere (tabs, windows, apps),
+    /// what searches (the dialog has no search field), and the bars and panes it does not have.
+    static let offInFolderDialog: Set<Selector> = [
+        #selector(newTab(_:)), #selector(openSelectionInNewTab(_:)), #selector(openSelectionInNewWindow(_:)),
+        #selector(openSelectionAndCloseWindow(_:)), #selector(sendSelectionToOpenDialog(_:)),
+        #selector(goToEnclosingFolderInNewWindow(_:)), #selector(goToEnclosingFolderClosingWindow(_:)),
+        #selector(openSelectionWith(_:)), #selector(alwaysOpenSelectionWith(_:)), #selector(openSelectionWithOther(_:)),
+        #selector(alwaysOpenSelectionWithOther(_:)), #selector(goToAirDrop(_:)),
+        #selector(focusSearchField(_:)), #selector(searchByName(_:)), #selector(showSearchCriteria(_:)),
+        #selector(toggleSemanticSearch(_:)),
+        #selector(togglePathBar(_:)), #selector(toggleStatusBar(_:)), #selector(togglePreviewPane(_:)),
+        #selector(togglePreviewOptions(_:)), #selector(toggleViewOptions(_:)),
+    ]
+
     public func validateUserInterfaceItem(_ item: any NSValidatedUserInterfaceItem) -> Bool {
         // While a text field is being edited, keys that also mean something in text (Command-Up,
         // Command-Down) must reach the text: a disabled menu item lets its key through.
@@ -776,6 +793,7 @@ extension BrowserWindowController {
         // A sheet on the window (a question, the Tags field, a name being asked for) has the keyboard: no
         // command of the window answers a key that was meant for it.
         if window?.attachedSheet != nil { return false }
+        if isFolderDialog, let action = item.action, Self.offInFolderDialog.contains(action) { return false }
         let selected = content.selectedItems
         // In the Trash, Finder offers none of the commands that change what is there or add to it.
         let selectionInTrash = selected.contains { Paths.isInTrash($0.url.path) }
@@ -915,11 +933,11 @@ extension BrowserWindowController {
         case #selector(putBack(_:)):
             return !editingText && !selected.isEmpty && Self.isTrashFolder(content.location.folderURL)
         case #selector(paste(_:)), #selector(moveItemsHere(_:)), #selector(pasteExactly(_:)):
-            if case .folder = content.location { return !editingText && !placeInTrash && !filesOnPasteboard.isEmpty }
-            return false
+            guard let folder = commandFolder(item) else { return false }
+            return !editingText && !Paths.isInTrash(folder.path) && !filesOnPasteboard.isEmpty
         case #selector(newFolder(_:)):
-            if case .folder = content.location { return !editingText && !placeInTrash }
-            return false
+            guard let folder = commandFolder(item) else { return false }
+            return !editingText && !Paths.isInTrash(folder.path)
         case #selector(newFolderWithSelection(_:)):
             // Finder names what goes into the folder: one item by its name, several by their number.
             if selected.count == 1 {
@@ -937,7 +955,7 @@ extension BrowserWindowController {
         case #selector(removeAllTags(_:)), #selector(editTags(_:)):
             return !editingText && !selected.isEmpty
         case #selector(getInfo(_:)), #selector(getSummaryInfo(_:)):
-            return !selected.isEmpty || location.folderURL != nil
+            return !selected.isEmpty || location.folderURL != nil || menuItem?.representedObject is URL
         case #selector(toggleInspector(_:)):
             menuItem?.title = services.info.isInspecting ? "Hide Inspector" : "Show Inspector"
             return services.info.isInspecting || !selected.isEmpty || location.folderURL != nil

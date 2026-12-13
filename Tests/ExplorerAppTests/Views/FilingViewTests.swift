@@ -1741,6 +1741,71 @@ extension UITests {
             #expect(!FileManager.default.fileExists(atPath: taxes.path))
         }
 
+        /// File Elsewhere… asks in Explorer's own folder dialog, made as the app makes it: the dialog opens on the
+        /// folder suggested, in columns from the home folder down, and the folder chosen there is where the item
+        /// goes from then on. The dialog's window is parked outside every display.
+        @Test func fileElsewhereAsksInExplorersOwnFolderDialog() async throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            let records = FilingRecords.inMemory()
+            world.services.useFiling(records)
+            let scratch = try BrowserScratch()
+            let bills = try scratch.makeFolder("Documents/Bills")
+            let taxes = try scratch.makeFolder("Documents/Taxes")
+            let invoice = scratch.makeFile("Downloads/invoice.pdf")
+            // The dialog's parts are real ones (the column view, the disk's own listings), on the scratch folder
+            // as the home folder.
+            world.places.roots = [scratch.url]
+            let volumes = VolumeMonitor()
+            volumes.start()
+            world.services.sources = LiveSources(volumes: volumes, tagColors: world.tagColors)
+            world.services.components = LiveComponents(sidebarContent: FixtureSidebarContent(ReadmePictures.sidebar(), allTags: ReadmePictures.tags),
+                                                       volumes: volumes, home: scratch.url)
+            var places = SystemPlaces(home: scratch.url)
+            places.computerName = { "Test Mac" }
+            world.windows.folderDialogPlaces = places
+            let page = FilingViewController(services: world.services)
+            page.loadViewIfNeeded()
+            await records.proposals.add([Proposal(by: "test model", item: invoice, action: .move, to: bills, reason: "a bill")])
+            await show(page)
+            func path(_ url: URL?) -> String? { url?.standardizedFileURL.path }
+
+            page.reviewTable.selectRowIndexes([try row(of: page, file: "invoice.pdf")], byExtendingSelection: false)
+            try choose("File Elsewhere…", in: try #require(page.reviewTable.onMenu?() ?? nil))
+            #expect(await HiddenWindows.waitUntil(5) { world.windows.folderDialogs.count == 1 })
+            let dialog = try #require(world.windows.folderDialogs.first)
+            #expect(dialog.messageField.stringValue == "Choose where these go")
+            #expect(path(dialog.browser.location.folderURL) == path(bills))
+            // The columns: the home folder, Documents (Bills selected in it), Bills.
+            let strip = try #require(dialog.browser.content as? ColumnStripViewController)
+            #expect(await HiddenWindows.waitUntil(10) {
+                strip.panes.count == 3 && strip.panes.allSatisfy { pane in
+                    if case .loaded = pane.list.state { return true }
+                    return false
+                }
+            })
+            dialog.window?.contentView?.layoutSubtreeIfNeeded()
+            let documents = strip.panes[1]
+            #expect(documents.selectedItems.map(\.name) == ["Bills"])
+            // Taxes, beside Bills, clicked; then Choose.
+            let taxesRow = try #require((0..<documents.table.numberOfRows).first { documents.item(atRow: $0)?.name == "Taxes" })
+            HiddenWindows.click(documents.table, at: documents.table.center(ofRow: taxesRow))
+            #expect(dialog.chosenFolders.map { path($0) } == [path(taxes)])
+            dialog.chooseButton.performClick(nil)
+            await dialog.choosing?.value
+            await page.choosing?.value
+            #expect(dialog.isFinished)
+            #expect(dialog.window?.isVisible != true)
+            let id = try #require(page.proposals.first?.id)
+            guard case .folder(let chosen) = page.choices[id] else {
+                Issue.record("no folder was chosen for the invoice: \(String(describing: page.choices[id]))")
+                return
+            }
+            #expect(path(chosen) == path(taxes))
+            #expect(world.windows.problems.isEmpty)
+            try HiddenWindows.checkNothingVisible()
+        }
+
         /// The path of the folder the last folder dialog was to show to begin with; nil when it was given none.
         private func lastStart(_ world: TestWorld) -> String? {
             world.windows.folderStarts.last.flatMap { $0 }?.standardized.path

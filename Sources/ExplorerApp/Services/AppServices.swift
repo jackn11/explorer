@@ -555,10 +555,11 @@ public protocol WindowPresenting {
     /// An Open panel for one item of any kind (a file or a folder), as a sheet on `window`, with `message`
     /// over it (Fix Alias…: "Select the item you want alias … to open."). Nil when cancelled.
     func chooseItem(message: String, in window: NSWindow?) async -> URL?
-    /// An Open panel for one or more folders, as a sheet on `window` (the scope bar's "Other…": the places
-    /// a search looks in). It shows `folder` to begin with; with none, the folder the system opens such a
-    /// panel on. Empty when cancelled.
-    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL]
+    /// Explorer's own dialog for one or more folders (`FolderDialog`), as a sheet on `window`, with `message`
+    /// over it (the scope bar's "Other…": the places a search looks in). It shows `folder` to begin with;
+    /// with none, the folder such a dialog showed last, else the home folder. Its sidebar and file view are
+    /// made from `services` (those of the window that asks). Empty when cancelled.
+    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?, services: AppServices) async -> [URL]
     /// The part of each screen that windows may use, the main screen first. Empty where there are no
     /// screens to speak of (tests): windows then keep the frames they are given.
     var screenFrames: [CGRect] { get }
@@ -575,9 +576,9 @@ public protocol WindowPresenting {
 }
 
 extension WindowPresenting {
-    /// The Open panel for folders, on the folder the system opens such a panel on.
-    public func chooseFolders(message: String, in window: NSWindow?) async -> [URL] {
-        await chooseFolders(message: message, startingIn: nil, in: window)
+    /// The folder dialog, on the folder such a dialog showed last.
+    public func chooseFolders(message: String, in window: NSWindow?, services: AppServices) async -> [URL] {
+        await chooseFolders(message: message, startingIn: nil, in: window, services: services)
     }
 
     public var screenFrames: [CGRect] { [] }
@@ -697,30 +698,24 @@ public struct ScreenWindowPresenter: WindowPresenting {
         return panel.url
     }
 
-    public func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL] {
-        let panel = Self.folderPanel(message: message, startingIn: folder)
-        let answer: NSApplication.ModalResponse
-        if let window {
-            answer = await panel.beginSheetModal(for: window)
-        } else {
-            answer = panel.runModal()
-        }
-        return answer == .OK ? panel.urls : []
-    }
-
-    /// The Open panel `chooseFolders` shows, as it is before it is shown: for folders only, any number of
-    /// them, and on `folder` when one is given. A new folder can be made in it: the panel then has its New
-    /// Folder button.
-    static func folderPanel(message: String, startingIn folder: URL?) -> NSOpenPanel {
-        let panel = NSOpenPanel()
-        panel.message = message
-        panel.prompt = "Choose"
-        panel.canChooseFiles = false
-        panel.canChooseDirectories = true
-        panel.canCreateDirectories = true
-        panel.allowsMultipleSelection = true
-        if let folder { panel.directoryURL = folder }
-        return panel
+    /// The folder dialog as a sheet on `window` (with none, as a window of its own in the middle of the
+    /// screen), until it is answered.
+    public func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?, services: AppServices) async -> [URL] {
+        await FolderDialog.ask(message: message, startingIn: folder, services: services, places: .system(), present: { dialog in
+            guard let sheet = dialog.window else {
+                dialog.cancel()
+                return
+            }
+            if let window {
+                window.beginSheet(sheet)
+            } else {
+                sheet.center()
+                sheet.makeKeyAndOrderFront(nil)
+            }
+        }, dismiss: { [weak window] dialog in
+            guard let sheet = dialog.window else { return }
+            if let window, sheet.sheetParent === window { window.endSheet(sheet) } else { sheet.orderOut(nil) }
+        })
     }
 
     public var screenFrames: [CGRect] { NSScreen.screens.map(\.visibleFrame) }

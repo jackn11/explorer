@@ -304,6 +304,19 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
     /// (the usual state, in which nothing is paid for this).
     private(set) var rowMap: ColumnRowMap?
 
+    /// Which items can be selected, where not every item can (`BrowserContentView.canSelectItem`): the
+    /// others are drawn dimmed and passed by. Nil: every item.
+    var canSelectItem: ((FileItem) -> Bool)? {
+        didSet { table.reloadData() }
+    }
+
+    /// False for a row nobody can select: a heading, or an item the pane's rule passes by.
+    private func canSelect(row: Int) -> Bool {
+        if rowMap?.heading(atRow: row) != nil { return false }
+        guard let canSelectItem else { return true }
+        return item(atRow: row).map(canSelectItem) ?? false
+    }
+
     /// Works out the rows for the list as it is now. Returns whether any row is another than before.
     private func rebuildRowMap() -> Bool {
         let grouping = Grouping(key: group, tagOrder: tagColors.tagNames, applicationName: applicationName, volumePlace: volumePlace)
@@ -595,7 +608,7 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
         let cell = (tableView.makeView(withIdentifier: FileNameCellView.reuseIdentifier, owner: nil) as? FileNameCellView)
             ?? FileNameCellView(frame: .zero)
         cell.show(item, metrics: metrics, showsFolderArrow: true, showsThumbnail: settings.current.columnShowsThumbnails,
-                  showsCloudMark: showsCloudMarks, icons: icons, tagColors: tagColors)
+                  showsCloudMark: showsCloudMarks, dimmed: !(canSelectItem?(item) ?? true), icons: icons, tagColors: tagColors)
         return cell
     }
 
@@ -611,12 +624,21 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
     }
 
     func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
-        rowMap?.heading(atRow: row) == nil
+        canSelect(row: row)
+    }
+
+    /// Every change of the selection the user makes (Shift-click, Select All) leaves out the rows nobody can
+    /// select; one that would select only such rows (a click on one) changes nothing.
+    func tableView(_ tableView: NSTableView, selectionIndexesForProposedSelection proposed: IndexSet) -> IndexSet {
+        guard rowMap != nil || canSelectItem != nil else { return proposed }
+        let allowed = proposed.filteredIndexSet { canSelect(row: $0) }
+        return allowed.isEmpty && !proposed.isEmpty ? tableView.selectedRowIndexes : allowed
     }
 
     /// Typing the start of a name selects it: AppKit's own type-select, told what each row is called.
     func tableView(_ tableView: NSTableView, typeSelectStringFor tableColumn: NSTableColumn?, row: Int) -> String? {
-        item(atRow: row)?.displayName
+        guard canSelect(row: row) else { return nil }
+        return item(atRow: row)?.displayName
     }
 
     /// A dragged row carries its file's URL.
@@ -824,7 +846,8 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
     /// Tab and Shift-Tab: the next or previous item by name becomes the selection.
     func selectAdjacentByName(forward: Bool) {
         let current = (forward ? table.selectedRowIndexes.last : table.selectedRowIndexes.first).flatMap { itemIndex(atRow: $0) }
-        guard let index = ItemLookup.adjacentByName(to: current, forward: forward, in: list.items, sortedBy: list.sort),
+        guard let index = ItemLookup.adjacentByName(to: current, forward: forward, in: list.items, sortedBy: list.sort,
+                                                    selectable: canSelectItem),
               let row = row(ofItemAt: index) else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
         table.scrollRowToVisible(row)

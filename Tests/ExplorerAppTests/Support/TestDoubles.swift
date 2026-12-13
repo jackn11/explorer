@@ -349,16 +349,36 @@ final class RecordingWindows: WindowPresenting {
         return chosenItems.isEmpty ? nil : chosenItems.removeFirst()
     }
 
-    /// The folders "chosen" in an Open panel for folders (the scope bar's "Other…"), in order (empty:
-    /// cancelled), the messages the panel had, and the folder each was to show to begin with (nil: none was
-    /// asked for).
+    /// The folders "chosen" in the folder dialog (the scope bar's "Other…"), in order (empty: cancelled), the
+    /// messages the dialog had, and the folder each was to show to begin with (nil: none was asked for).
     var chosenFolders: [[URL]] = []
     private(set) var folderQuestions: [String] = []
     private(set) var folderStarts: [URL?] = []
-    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?) async -> [URL] {
+    /// When set, a folder question is answered in Explorer's own dialog, made and answered as the app does it
+    /// (`FolderDialog.ask`) on these places, its window parked outside every display and taken as the window
+    /// being worked in; the test works it through `folderDialogs`. Unset, `chosenFolders` answers.
+    var folderDialogPlaces: SystemPlaces?
+    /// The dialogs put up while `folderDialogPlaces` was set, in order.
+    private(set) var folderDialogs: [FolderDialog] = []
+    func chooseFolders(message: String, startingIn folder: URL?, in window: NSWindow?, services: AppServices) async -> [URL] {
         folderQuestions.append(message)
         folderStarts.append(folder)
-        return chosenFolders.isEmpty ? [] : chosenFolders.removeFirst()
+        guard let places = folderDialogPlaces else { return chosenFolders.isEmpty ? [] : chosenFolders.removeFirst() }
+        return await FolderDialog.ask(message: message, startingIn: folder, services: services, places: places, present: { dialog in
+            self.folderDialogs.append(dialog)
+            guard let window = dialog.window as? ExplorerWindow else {
+                self.problems.append("a folder dialog without its window")
+                dialog.cancel()
+                return
+            }
+            do {
+                try HiddenWindows.show(window, .offDisplay, size: FolderDialog.defaultSize)
+                window.drawAsFocusedWindow()
+            } catch {
+                self.problems.append("\(error)")
+                dialog.cancel()
+            }
+        }, dismiss: { dialog in dialog.window?.orderOut(nil) })
     }
 
     /// When true, the "Apply to All" (suppression) box of every question is ticked before it is answered.

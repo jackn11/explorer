@@ -49,6 +49,13 @@ public final class ColumnStripViewController: NSViewController, BrowserContentVi
         }
     }
 
+    /// Applies to every pane.
+    public var canSelectItem: ((FileItem) -> Bool)? {
+        didSet {
+            for pane in panes { pane.canSelectItem = canSelectItem }
+        }
+    }
+
     private let services: AppServices
     /// The panes, left to right.
     private(set) var panes: [ColumnPane] = []
@@ -334,6 +341,7 @@ public final class ColumnStripViewController: NSViewController, BrowserContentVi
     private func appendPane(_ location: Location) -> ColumnPane {
         let pane = ColumnPane(location: location, services: services, sort: sort, showsHidden: showsHidden, metrics: metrics)
         pane.group = group
+        pane.canSelectItem = canSelectItem
         pane.owner = self
         pane.width = max(ColumnPane.minimumWidth, services.settings.current.columnWidth)
         pane.view.autoresizingMask = [.height]
@@ -707,7 +715,10 @@ public final class ColumnStripViewController: NSViewController, BrowserContentVi
     }
 
     func pane(_ pane: ColumnPane, menuFor items: [FileItem]) -> NSMenu? {
-        delegate?.content(self, menuFor: items)
+        // The background of a column is its own folder's, whichever column it is: New Folder there makes
+        // the folder in that column.
+        if items.isEmpty, let folder = pane.folderURL { return delegate?.content(self, menuForBackgroundOf: folder) }
+        return delegate?.content(self, menuFor: items)
     }
 
     func paneBeginPathEntry(with text: String) {
