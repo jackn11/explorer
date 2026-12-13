@@ -606,7 +606,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         if let field = searchItem?.searchField {
             var text = ""
             var tokens: [SearchToken] = []
-            if case .search(let searched, _, let filter) = state.location {
+            if case .search(let searched, _, let filter, _) = state.location {
                 text = searched
                 tokens = filter?.searchTokens ?? []
             }

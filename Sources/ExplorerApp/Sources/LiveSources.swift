@@ -87,8 +87,8 @@ final class LiveSources: ItemSourceProviding {
         return SpotlightSource(request)
     }
 
-    /// The search behind a place that is a search; nil for a folder, the computer, and a search for
-    /// nothing.
+    /// The Spotlight search behind a place that is a search; nil for a folder, the computer, a search for
+    /// nothing and a search by meaning.
     static func request(for location: Location, recents: SpotlightRequest, shared: SpotlightRequest,
                         tagColors: any TagColorProviding) -> SpotlightRequest? {
         let request: SpotlightRequest
@@ -103,7 +103,10 @@ final class LiveSources: ItemSourceProviding {
             let color = SpotlightQueries.TagColor(rawValue: tagColors.labelNumber(forTag: name))
             request = SpotlightRequest(rawQuery: SpotlightQueries.tag(named: name, color: color),
                                        scopes: SpotlightQueries.tagScopes, appliesFinderFilter: true)
-        case .search(let text, let area, let filter):
+        case .search(_, _, _, .semantic):
+            // A search by meaning is no Spotlight search.
+            return nil
+        case .search(let text, let area, let filter, .spotlight):
             // (Nil for a search for nothing.)
             guard let search = searchRequest(text: text, area: area, filter: filter) else { return nil }
             request = search

@@ -1129,7 +1129,7 @@ extension UITests {
             // included": without the part of it that leaves out mail messages, contacts and chats.
             editor.show(.all([.kind(.pdf), .systemFiles(true)]))
             controller.applyCriteria()
-            guard case .search(let words, let area, let filter) = controller.location else {
+            guard case .search(let words, let area, let filter, _) = controller.location else {
                 Issue.record("not a search")
                 return
             }
@@ -1139,7 +1139,7 @@ extension UITests {
             #expect(unfiltered.queryString == unfiltered.rawQuery)
             editor.show(.all([.spotlightItems(true)]))
             controller.applyCriteria()
-            guard case .search(_, _, let nonFiles) = controller.location else { return }
+            guard case .search(_, _, let nonFiles, _) = controller.location else { return }
             let request = try #require(LiveSources.searchRequest(text: "report", area: .thisMac, filter: nonFiles))
             #expect(request.appliesFinderFilter && request.includesSpotlightItems)
             #expect(request.rawQuery == "(** = \"report*\"cdw)")

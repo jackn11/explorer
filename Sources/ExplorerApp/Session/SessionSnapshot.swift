@@ -129,7 +129,7 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case .tag(let name):
                 kind = "tag"
                 text = name
-            case .search(let words, let area, let filter):
+            case .search(let words, let area, let filter, _):
                 kind = "search"
                 text = words
                 switch area {
