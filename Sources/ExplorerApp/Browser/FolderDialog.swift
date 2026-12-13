@@ -71,6 +71,8 @@ public final class FolderDialog {
         browser = BrowserWindowController(services: dialogServices, state: state, places: places, dialogBars: (top, foot))
         browser.folderDialog = self
         browser.sidebar.leavesOutAirDrop = true
+        browser.sidebar.isInFolderDialog = true
+        browser.addressBar.offersPlace = { $0 != .airDrop }
         // The right-click menus are a window's (`ContextMenus`), for the dialog's own controller.
         browser.contextMenuProvider = { [weak browser] items, folder in
             browser.map { ContextMenus.menu(for: items, in: $0, backgroundOf: folder) }
@@ -90,7 +92,10 @@ public final class FolderDialog {
     /// there is nothing to look at one for.
     static func services(from services: AppServices) -> AppServices {
         var own = services
-        let store = OverlayStore(base: services.store)
+        // (What is said or listed once for the whole app is kept by the app's store: the answer about Finder's
+        // sidebar, and the servers of Connect to Server.)
+        let store = OverlayStore(base: services.store,
+                                 shared: [SidebarFavorites.consentKey, ConnectToServerForm.favoritesKey, ConnectToServerForm.recentsKey])
         own.store = store
         own.settings = SettingsStore(store: store, seed: services.settings.current)
         own.settings.update { $0.columnShowsPreview = false }
@@ -99,15 +104,47 @@ public final class FolderDialog {
         return own
     }
 
+    /// How long a dialog waits for the disk to say whether the folder shown last is still there. A disk that
+    /// is asleep, or a server that is gone, can take many seconds to say; the dialog does not wait for them.
+    static let startTimeout: Duration = .milliseconds(500)
+
     /// The folder a dialog starts on: the one asked for; else the folder such a dialog showed last, or the
-    /// nearest folder that still exists above it; else the home folder.
+    /// nearest folder that still exists above it; else, and when the disk does not say in time
+    /// (`startTimeout`), the home folder.
     public static func start(for asked: URL?, store: any KeyValueStoring, places: SystemPlaces) async -> URL {
         if let asked { return asked }
         if let path = store.string(forKey: lastFolderKey), path.hasPrefix("/"),
-           let found = await places.nearestExistingFolder(URL(fileURLWithPath: path, isDirectory: true)) {
+           let found = await nearestFolder(URL(fileURLWithPath: path, isDirectory: true), places: places, within: startTimeout) {
             return found
         }
         return places.home
+    }
+
+    /// The nearest folder that still exists at or above `url`; nil when there is none, and when the disk has
+    /// not said within `limit`: its answer is then no longer waited for.
+    private static func nearestFolder(_ url: URL, places: SystemPlaces, within limit: Duration) async -> URL? {
+        await withCheckedContinuation { (continuation: CheckedContinuation<URL?, Never>) in
+            let first = FirstAnswer(continuation)
+            Task {
+                let found = await places.nearestExistingFolder(url)
+                first.give(found)
+            }
+            Task {
+                try? await Task.sleep(for: limit)
+                first.give(nil)
+            }
+        }
+    }
+
+    /// Goes on once, with whichever answer comes first.
+    private final class FirstAnswer {
+        private var continuation: CheckedContinuation<URL?, Never>?
+        init(_ continuation: CheckedContinuation<URL?, Never>) { self.continuation = continuation }
+
+        func give(_ folder: URL?) {
+            continuation?.resume(returning: folder)
+            continuation = nil
+        }
     }
 
     /// Asks for folders: a dialog on `folder` (with none, where such a dialog was last, else the home folder),
@@ -128,8 +165,10 @@ public final class FolderDialog {
         }
     }
 
-    /// What can be chosen: folders (not packages, not aliases).
-    nonisolated static func canChoose(_ item: FileItem) -> Bool { item.isFolder }
+    /// What can be chosen: folders, and symbolic links that lead to a folder, which column view browses into
+    /// as it does in a window (not packages, not alias files). A link is answered as itself, under its own
+    /// path.
+    nonisolated static func canChoose(_ item: FileItem) -> Bool { item.isFolder || item.linksToFolder }
 
     // MARK: The rows
 
@@ -216,37 +255,72 @@ public final class FolderDialog {
     // MARK: Answers
 
     /// What Choose answers now: the selected folders, or with none selected the folder shown (none in a
-    /// place that is no folder, such as Recents, where a folder has to be selected).
+    /// place that is no folder, such as Recents, where a folder has to be selected). A folder renamed in the
+    /// dialog goes by its new name; `choose()` reads from the disk whether that rename still holds.
     public var chosenFolders: [URL] {
-        let selected = browser.content.selectedItems.filter(Self.canChoose).map(\.url)
-        let folders = selected.isEmpty ? (browser.location.folderURL.map { [$0] } ?? []) : selected
-        return folders.map { renames[$0.standardizedFileURL.path] ?? $0 }
+        listedFolders.map { renames[Self.renameKey($0)] ?? $0 }
     }
 
-    /// A folder was renamed in the dialog.
+    /// The same folders as the file view lists them: one that was renamed is still under its old name until
+    /// the view has seen the change.
+    private var listedFolders: [URL] {
+        let selected = browser.content.selectedItems.filter(Self.canChoose).map(\.url)
+        return selected.isEmpty ? (browser.location.folderURL.map { [$0] } ?? []) : selected
+    }
+
+    /// A folder's key in `renames`: its path as it is written. (Nothing is read from the disk for it, so a
+    /// path gives the same key whether or not something is there.)
+    static func renameKey(_ url: URL) -> String { url.standardized.path }
+
+    /// A folder was renamed in the dialog. (The new name is that folder's now: whatever was renamed away
+    /// from that name before is another folder.)
     func noteRename(from old: URL, to new: URL) {
-        renames[old.standardizedFileURL.path] = new
+        renames[Self.renameKey(new)] = nil
+        renames[Self.renameKey(old)] = new
         refresh()
     }
 
+    /// A listed folder under the name it has now. One renamed in the dialog goes by its new name for as long
+    /// as the view lists it under the old one: while nothing is at the old name, or what is there is the
+    /// renamed folder itself (only the case of its name changed, on a volume that ignores case). Anything
+    /// else at the old name is the folder the view lists (the rename was undone, or another folder was made
+    /// or renamed to that name), and the rename is forgotten.
+    private func current(_ folder: URL) async -> URL {
+        let key = Self.renameKey(folder)
+        guard let renamed = renames[key] else { return folder }
+        guard let listed = await browser.places.itemID(folder) else { return renamed }
+        if await browser.places.itemID(renamed) == listed { return renamed }
+        if renames[key] == renamed { renames[key] = nil }
+        return folder
+    }
+
     /// Choose (the button, Return): answers with the chosen folders. A name being typed is kept first, as
-    /// Return in the name would, and the dialog answers with the folder under its new name.
+    /// Return in the name would, and the dialog answers with the folder under its new name. A path being
+    /// typed is gone to first, as Return in the path would, and the dialog does not answer yet: Choose
+    /// pressed again answers with the place it then shows.
     public func choose() {
         guard !isFinished, choosing == nil else { return }
+        if browser.addressBar.goToTypedText() { return }
         choosing = Task { [weak self] in
             guard let self else { return }
             defer { self.choosing = nil }
             if self.isEditingText { self.browser.content.focus() }
-            await self.browser.fileChange?.value
+            // (Only a change to names is waited for: the name just kept, a rename or a new folder still under
+            // way. A copy started in the dialog goes on by itself.)
+            await self.browser.nameChange?.value
             // (A name that could not be given is being typed again, or a question is up: not yet.)
-            guard !self.isFinished, !self.isEditingText, self.window?.attachedSheet == nil else { return }
-            let folders = self.chosenFolders
-            guard !folders.isEmpty else { return }
+            guard self.canAnswer else { return }
+            var folders: [URL] = []
+            for folder in self.listedFolders { folders.append(await self.current(folder)) }
+            guard self.canAnswer, !folders.isEmpty else { return }
             self.finish(with: folders)
         }
     }
 
-    /// Cancel (the button, Escape, Command-Period): answers with no folder.
+    /// False once the dialog has answered, while text is being typed in it and while a question is up on it.
+    private var canAnswer: Bool { !isFinished && !isEditingText && window?.attachedSheet == nil }
+
+    /// Cancel (the button, Escape, Command-Period, Command-W or Close Window): answers with no folder.
     public func cancel() {
         guard !isFinished else { return }
         choosing?.cancel()
@@ -254,8 +328,11 @@ public final class FolderDialog {
     }
 
     /// New Folder (the button, Shift-Command-N): a folder in the folder shown, named in place, as in a window.
+    /// A path being typed is gone to first, as for Choose: the folder is made where the dialog is seen to be.
     public func newFolder() {
-        guard !isFinished, canMakeFolder else { return }
+        guard !isFinished else { return }
+        if browser.addressBar.goToTypedText() { return }
+        guard canMakeFolder else { return }
         browser.newFolder(nil)
     }
 
@@ -278,9 +355,10 @@ public final class FolderDialog {
 
     // MARK: Keys
 
-    /// The dialog's own keys, before the file view's: Return and Enter choose, Escape and Command-Period
-    /// cancel, Shift-Command-N makes a folder. While a name or the path is being typed the keys are the
-    /// text's. Returns whether the key was the dialog's.
+    /// The dialog's own keys, before the file view's: Return and Enter choose, Escape, Command-Period and
+    /// Command-W cancel (Close Window cancels too, where the menu takes that key first), Shift-Command-N
+    /// makes a folder. While a name or the path is being typed the keys are the text's. Returns whether the
+    /// key was the dialog's.
     func handleKey(_ event: NSEvent) -> Bool {
         guard event.type == .keyDown, !isEditingText else { return false }
         let held = event.modifierFlags.intersection([.command, .control, .option, .shift])
@@ -295,7 +373,7 @@ public final class FolderDialog {
             break
         }
         let key = event.charactersIgnoringModifiers?.lowercased()
-        if held == [.command], key == "." {
+        if held == [.command], key == "." || key == "w" {
             cancel()
             return true
         }
@@ -321,13 +399,13 @@ private final class FolderDialogActions: NSObject {
     }
 }
 
-/// A button of the dialog's foot. Its key (Return, Escape) is the text's while a name or the path is being
-/// typed: Return there keeps the name, Escape gives it up, and neither answers the dialog.
+/// A button of the dialog's foot. Its key (Return, Escape) gives it its look; the dialog takes those keys
+/// itself, before the views (`handleKey`), and leaves them to a name or a path that is being typed: Return
+/// there keeps the name, Escape gives it up, and neither answers the dialog. So the button never acts on a
+/// key by itself. (The Return that ends the typing of a name is offered to the window's default button once
+/// the typing has ended; by then nothing tells it from a Return pressed with no name being typed.)
 private final class FolderDialogButton: NSButton {
-    override func performKeyEquivalent(with event: NSEvent) -> Bool {
-        if window?.firstResponder is NSText { return false }
-        return super.performKeyEquivalent(with: event)
-    }
+    override func performKeyEquivalent(with event: NSEvent) -> Bool { false }
 }
 
 /// The right part of the dialog's window: the row above the files, the file view, and the row below them,
@@ -388,11 +466,14 @@ final class DialogContentViewController: NSViewController {
 /// what is changed in the dialog (its view, its widths, a list's columns) is never what windows start with.
 final class OverlayStore: KeyValueStoring {
     private let base: any KeyValueStoring
+    /// The keys that are not the dialog's own: what is written under them goes to the store that is read.
+    private let shared: Set<String>
     /// What was written or removed here, by key (a removed key holds nil).
     private(set) var written: [String: Any?] = [:]
 
-    init(base: any KeyValueStoring) {
+    init(base: any KeyValueStoring, shared: Set<String> = []) {
         self.base = base
+        self.shared = shared
     }
 
     func object(forKey key: String) -> Any? {
@@ -401,10 +482,10 @@ final class OverlayStore: KeyValueStoring {
     }
 
     func set(_ value: Any?, forKey key: String) {
-        written[key] = .some(value)
+        if shared.contains(key) { base.set(value, forKey: key) } else { written[key] = .some(value) }
     }
 
     func removeObject(forKey key: String) {
-        written[key] = .some(nil)
+        if shared.contains(key) { base.removeObject(forKey: key) } else { written[key] = .some(nil) }
     }
 }

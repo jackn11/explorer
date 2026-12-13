@@ -821,6 +821,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         collection.onDoubleClick = { [weak self] path, modifiers in self?.open(at: path, modifiers: modifiers) }
         collection.contextMenu = { [weak self] path in self?.menu(at: path) }
         collection.onForceClick = { [weak self] path, point in self?.forceClick(at: path, point: point) }
+        collection.onArrowStopped = { [weak self] arrow, before in self?.moveSelection(arrow, from: before) }
 
         scrollView.documentView = collection
         scrollView.hasVerticalScroller = style == .grid
@@ -1221,6 +1222,15 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
     public func collectionView(_ collectionView: NSCollectionView, validateDrop draggingInfo: any NSDraggingInfo,
                                proposedIndexPath proposedDropIndexPath: AutoreleasingUnsafeMutablePointer<NSIndexPath>,
                                dropOperation proposedDropOperation: UnsafeMutablePointer<NSCollectionView.DropOperation>) -> NSDragOperation {
+        // The folder dialog, and a drag from elsewhere: nothing is moved, and the dialog goes to what is
+        // dropped (no icon is highlighted, no gap is opened, and the pointer gets no badge).
+        if FileDrops.folderDialog(takingFromElsewhere: draggingInfo) != nil {
+            guard !FileDrops.urls(in: draggingInfo).isEmpty else { return [] }
+            proposedDropOperation.pointee = .before
+            let end = sections.last.map { IndexPath(item: $0.rows.count, section: sections.count - 1) } ?? IndexPath(item: shownCount, section: 0)
+            proposedDropIndexPath.pointee = end as NSIndexPath
+            return .generic
+        }
         let proposed = proposedDropIndexPath.pointee as IndexPath
         // On an application's icon: the files are opened with it.
         if let app = applicationTarget(at: proposed, operation: proposedDropOperation.pointee), drops.canOpen(draggingInfo, with: app) {
@@ -1248,6 +1258,9 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
 
     public func collectionView(_ collectionView: NSCollectionView, acceptDrop draggingInfo: any NSDraggingInfo,
                                indexPath: IndexPath, dropOperation: NSCollectionView.DropOperation) -> Bool {
+        if let dialog = FileDrops.folderDialog(takingFromElsewhere: draggingInfo) {
+            return dialog.showDropped(FileDrops.urls(in: draggingInfo))
+        }
         if let app = applicationTarget(at: indexPath, operation: dropOperation), drops.canOpen(draggingInfo, with: app) {
             delegate?.content(self, open: FileDrops.urls(in: draggingInfo), withApplication: app)
             return true
@@ -1287,9 +1300,17 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         delegate?.content(self, open: opened, modifiers: modifiers.intersection([.command, .option, .control, .shift]))
     }
 
+    /// False for an item nobody can select (`canSelectItem`): a click of any kind on one is a click on
+    /// empty space. (Selecting in code does not ask the delegate, so whoever selects for the user asks here.)
+    private func canSelect(_ path: IndexPath) -> Bool {
+        guard let canSelectItem else { return true }
+        return file(at: path).map(canSelectItem) ?? false
+    }
+
     /// Finder's force click: the item is selected alone when it was not; on its name the name is edited
     /// (not in the gallery's strip, which shows no names), elsewhere Quick Look shows it.
     func forceClick(at path: IndexPath, point: NSPoint) {
+        guard canSelect(path) else { return }
         let onName = (collection.item(at: path) as? IconItem).map { item in
             style == .grid && item.nameField.convert(item.nameField.bounds, to: collection).contains(point)
         } ?? false
@@ -1303,7 +1324,7 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
     /// Finder's rule for a right-click: on an item that is not selected, just that item is selected first;
     /// on a selected item the selection stays; on empty space the menu is the background's.
     private func menu(at path: IndexPath?) -> NSMenu? {
-        guard let path else { return delegate?.content(self, menuFor: []) }
+        guard let path, canSelect(path) else { return delegate?.content(self, menuFor: []) }
         if !collection.selectionIndexPaths.contains(path) {
             collection.selectionIndexPaths = [path]
             userChangedSelection()
@@ -1389,6 +1410,45 @@ public final class IconViewController: NSViewController, BrowserContentView, NSC
         reportSummaryIfChanged()
         if awaited.renames {
             Task { [weak self] in self?.beginRename(with: nil) }
+        }
+    }
+
+    /// An arrow key that selected nothing new. Where some items cannot be selected (`canSelectItem`), the
+    /// item on that side may be one of them, and a collection view stops there, where a table goes on past
+    /// such rows (the column and list views). So the selection goes on to the nearest item on that side that
+    /// can be selected: in the same row for Left and Right, in the same column for Up and Down. With none
+    /// there, it stays as it was before the key.
+    private func moveSelection(_ arrow: FileCollectionView.Arrow, from before: Set<IndexPath>) {
+        guard let canSelectItem, let items = list?.items else { return }
+        let forward = arrow == .right || arrow == .down
+        let rows = (0..<min(shownCount, items.count)).filter { canSelectItem(items[$0]) }
+        var target: Int?
+        if before.isEmpty {
+            // Nothing was selected: the first item, or for Left and Up the last, as in Finder.
+            target = forward ? rows.first : rows.last
+        } else if before.count == 1, let start = before.first, let from = collection.layoutAttributesForItem(at: start)?.frame {
+            let sideways = arrow == .left || arrow == .right
+            // (Down is where y grows in a flipped view.)
+            let sign: CGFloat = (forward ? 1 : -1) * (sideways || collection.isFlipped ? 1 : -1)
+            var nearest = CGFloat.infinity
+            for row in rows {
+                guard let path = shownPath(forRow: row), path != start,
+                      let frame = collection.layoutAttributesForItem(at: path)?.frame,
+                      abs(sideways ? frame.midY - from.midY : frame.midX - from.midX) < 1 else { continue }
+                let away = (sideways ? frame.midX - from.midX : frame.midY - from.midY) * sign
+                if away > 0, away < nearest {
+                    nearest = away
+                    target = row
+                }
+            }
+        }
+        if let target {
+            setSelection(IndexSet(integer: target), scrolling: true)
+            userChangedSelection()
+        } else if collection.selectionIndexPaths != before {
+            // (The collection view gave the selection up for an item nobody can select.)
+            collection.selectionIndexPaths = before
+            userChangedSelection()
         }
     }
 
@@ -1544,6 +1604,28 @@ final class FileCollectionView: NSCollectionView {
     /// A force click on an item, with the point in the collection view's coordinates.
     var onForceClick: ((IndexPath, NSPoint) -> Void)?
 
+    /// An arrow key.
+    enum Arrow {
+        case left, right, up, down
+
+        /// The arrow a key press is when the key is pressed alone: with Shift it adds to the selection, and
+        /// with the other modifiers it is another command.
+        init?(_ event: NSEvent) {
+            guard event.modifierFlags.intersection([.shift, .command, .option, .control]).isEmpty else { return nil }
+            switch event.keyCode {
+            case 123: self = .left
+            case 124: self = .right
+            case 125: self = .down
+            case 126: self = .up
+            default: return nil
+            }
+        }
+    }
+
+    /// Called when an arrow key pressed alone selected nothing new (there is no item on that side, or the
+    /// one there cannot be selected), with the selection as it was before the key.
+    var onArrowStopped: ((Arrow, Set<IndexPath>) -> Void)?
+
     /// A force click: on a name it renames, elsewhere on an item it previews, as in Finder.
     override func quickLook(with event: NSEvent) {
         let point = convert(event.locationInWindow, from: nil)
@@ -1561,7 +1643,11 @@ final class FileCollectionView: NSCollectionView {
             onType?(characters, event.timestamp)
             return
         }
+        let before = selectionIndexPaths
         super.keyDown(with: event)
+        if let onArrowStopped, let arrow = Arrow(event), selectionIndexPaths.subtracting(before).isEmpty {
+            onArrowStopped(arrow, before)
+        }
     }
 
     /// A click on an item in a window that is not the active one selects the item at once, as in Finder

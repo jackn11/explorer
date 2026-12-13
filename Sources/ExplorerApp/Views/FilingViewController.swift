@@ -1820,12 +1820,15 @@ public final class FilingViewController: NSViewController, BrowserContentView, N
         guard !ids.isEmpty else { return }
         // The places as the press saw them: the page may change while the disk is asked.
         let places = ids.compactMap { proposal($0) }.map { place(of: $0).standardized.path }
+        // (The window too: the dialog is a sheet on the window the press came from, even when the page has
+        // left it by the time the disk has answered.)
+        let window = view.window
         choosing = Task { [weak self] in
             guard let self else { return }
             defer { self.choosing = nil }
             let start = await Task.detached { Paths.sharedFolder(places).flatMap { Paths.nearestFolder($0) } }.value
             let chosen = await self.services.windows.chooseFolders(
-                message: "Choose where these go", startingIn: start.map { URL(fileURLWithPath: $0, isDirectory: true) }, in: self.view.window,
+                message: "Choose where these go", startingIn: start.map { URL(fileURLWithPath: $0, isDirectory: true) }, in: window,
                 services: self.services)
             guard let folder = chosen.first else { return }
             self.choose(ids, .folder(folder))

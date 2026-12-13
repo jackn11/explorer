@@ -76,6 +76,9 @@ public final class AddressBarController: NSObject, NSTextFieldDelegate {
     public var recentFolders: () -> [URL] = { [] }
     /// Where a place that is a folder is (Downloads, iCloud Drive…), for its suggestion; nil for the others.
     public var placeFolder: (NamedPlace) -> URL? = { _ in nil }
+    /// Whether a place is offered and opened by its name. The name of one that is not means nothing here,
+    /// as a path to nothing (the folder dialog cannot show AirDrop).
+    public var offersPlace: (NamedPlace) -> Bool = { _ in true }
 
     var field: AddressField { view.field }
 
@@ -308,7 +311,7 @@ public final class AddressBarController: NSObject, NSTextFieldDelegate {
         }
         let base = basePath
         // Places by name ("Downl" offers Downloads), after what the folder shown holds.
-        let places = NamedPlace.matching(text).map { place -> PathSuggestion in
+        let places = NamedPlace.matching(text).filter(offersPlace).map { place -> PathSuggestion in
             if let folder = placeFolder(place) {
                 return PathSuggestion(name: place.name, isFolder: true, path: folder.path, completion: folder.path + "/")
             }
@@ -358,6 +361,18 @@ public final class AddressBarController: NSObject, NSTextFieldDelegate {
 
     // MARK: Going there
 
+    /// Goes where the text being typed says, as Return in the bar does, and says whether there was anything
+    /// to go by: false while the bar is not being typed in, or still holds the path it started with and no
+    /// suggestion is picked. For a button pressed while a path is being typed: the press would otherwise
+    /// take the keyboard from the bar, and what was typed would be given up.
+    @discardableResult
+    public func goToTypedText() -> Bool {
+        guard isEditing, let editor = field.currentEditor() else { return false }
+        guard editor.string != (content.shownPath ?? "") || panel.highlightedRow != nil else { return false }
+        commit()
+        return true
+    }
+
     private func commit() {
         guard isEditing, let editor = field.currentEditor() else { return }
         let text: String
@@ -388,7 +403,7 @@ public final class AddressBarController: NSObject, NSTextFieldDelegate {
         if let destination {
             endEditing()
             delegate?.addressBar(self, didCommit: destination)
-        } else if let place {
+        } else if let place, offersPlace(place) {
             endEditing()
             delegate?.addressBar(self, didCommitPlace: place)
         } else {

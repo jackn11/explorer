@@ -85,12 +85,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuItemValidation {
         windows.onExplicitNavigation = { recent.note($0) }
         windows.recentFolders = { recent.folders }
         let recentMenu = RecentFoldersMenu(recent: recent, icons: services.icons) { [weak windows] url in
-            guard let windows else { return }
-            if let front = windows.frontController {
-                front.open(.folder(url))
-            } else {
-                windows.newWindow(at: .folder(url))
-            }
+            windows?.goToRecentFolder(url, keyWindow: NSApp.keyWindow)
         }
         if let bar = NSApp.mainMenu { recentMenu.attach(to: bar) }
         recentFolders = recent

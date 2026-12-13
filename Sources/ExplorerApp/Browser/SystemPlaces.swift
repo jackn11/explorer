@@ -16,6 +16,13 @@ public nonisolated struct SystemPlaces: Sendable {
         case missing
     }
 
+    /// Which item is at a URL: equal for two URLs exactly when they lead to one and the same item on disk
+    /// (its name written in other case leads to the same folder on a volume that ignores case).
+    public struct ItemID: Sendable, Hashable {
+        let volume: dev_t
+        let file: ino_t
+    }
+
     /// Where an alias or a symbolic link leads.
     public enum LinkTarget: Sendable, Equatable {
         case folder(URL)
@@ -43,6 +50,9 @@ public nonisolated struct SystemPlaces: Sendable {
     /// Free space on the volume a folder is on, in bytes, as Finder's status bar counts it.
     public var availableSpace: @Sendable (URL) async -> Int64?
     public var kind: @Sendable (URL) async -> ItemKind
+    /// The item at a URL now, read from the disk each time (a URL can remember what was read of it before).
+    /// Nil when nothing is there.
+    public var itemID: @Sendable (URL) async -> ItemID?
     /// Follows an alias or a symbolic link, with no dialog and without mounting anything.
     public var resolveLink: @Sendable (URL) async -> LinkTarget
     /// The folder itself when it exists, else the nearest folder above it that does.
@@ -62,6 +72,7 @@ public nonisolated struct SystemPlaces: Sendable {
         computerName = { await Self.offMain { Host.current().localizedName } }
         availableSpace = { url in await Self.offMain { Self.readAvailableSpace(url) } }
         kind = { url in await Self.offMain { Self.readKind(url) } }
+        itemID = { url in await Self.offMain { Self.readItemID(url) } }
         resolveLink = { url in await Self.offMain { Self.readLinkTarget(url) } }
         nearestExistingFolder = { url in await Self.offMain { Self.findNearestExistingFolder(url) } }
     }
@@ -107,6 +118,12 @@ public nonisolated struct SystemPlaces: Sendable {
     private static func readKind(_ url: URL) -> ItemKind {
         guard let values = try? url.resourceValues(forKeys: [.isDirectoryKey, .isPackageKey]) else { return .missing }
         return (values.isDirectory ?? false) && !(values.isPackage ?? false) ? .folder : .file
+    }
+
+    private static func readItemID(_ url: URL) -> ItemID? {
+        var info = stat()
+        let found = url.withUnsafeFileSystemRepresentation { path in path.map { lstat($0, &info) == 0 } ?? false }
+        return found ? ItemID(volume: info.st_dev, file: info.st_ino) : nil
     }
 
     private static func readLinkTarget(_ url: URL) -> LinkTarget {

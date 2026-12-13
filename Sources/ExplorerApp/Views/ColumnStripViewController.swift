@@ -804,8 +804,9 @@ public final class ColumnStripViewController: NSViewController, BrowserContentVi
             if index == panes.count - 1 { paneWasClicked(pane) }
             guard index + 1 < panes.count else { return }
             let next = panes[index + 1]
-            // An empty pane (or one still being read) has no row to put the selection on.
-            guard next.table.numberOfRows > 0 else { return }
+            // An empty pane (or one still being read) has no row to put the selection on; nor has a pane
+            // in which no row can be selected.
+            guard next.table.numberOfRows > 0, next.selectedCount > 0 || next.hasRowToSelect else { return }
             view.window?.makeFirstResponder(next.table)
             if next.selectedCount == 0 { next.selectFirstRowAsUser() }
         } else {

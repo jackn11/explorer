@@ -83,6 +83,22 @@ extension BrowserWindowController {
         }
     }
 
+    /// Files or folders dragged to the folder dialog from another window or another app: the dialog shows
+    /// the first of them, a folder as the folder shown and anything else in its folder, as the system's
+    /// panel does. Nothing is moved. Returns whether the drop was taken.
+    @discardableResult
+    func showDropped(_ urls: [URL]) -> Bool {
+        guard isFolderDialog, let first = urls.first else { return false }
+        Task { [weak self, places] in
+            switch await places.kind(first) {
+            case .folder: self?.open(.folder(first))
+            case .file: self?.open(.folder(first.deletingLastPathComponent()), selecting: [first])
+            case .missing: break
+            }
+        }
+        return true
+    }
+
     private func finishOpening(folders: [URL], files: [URL], in target: OpenTarget) {
         // The folder dialog opens no file and nothing elsewhere: a folder is shown in it, the first of several.
         if isFolderDialog {

@@ -14,6 +14,23 @@ final class FileDrops {
     /// The keys held now (tests hold their own).
     var modifiers: () -> NSEvent.ModifierFlags = { NSEvent.modifierFlags }
 
+    /// The folder dialog a drag is held over, whatever is dragged and wherever the drag began.
+    private static func folderDialog(over info: any NSDraggingInfo) -> BrowserWindowController? {
+        guard let browser = info.draggingDestinationWindow?.windowController as? BrowserWindowController, browser.isFolderDialog else { return nil }
+        return browser
+    }
+
+    /// The folder dialog a drag is held over, when the drag began somewhere else: in another window, or in
+    /// another app. A window that is asked for a folder changes nothing that is brought to it: what is
+    /// dropped on its files is shown in it, as the system's panel does, and no other part of it takes the
+    /// files. (What is dragged within the dialog is moved as in any window.)
+    static func folderDialog(takingFromElsewhere info: any NSDraggingInfo) -> BrowserWindowController? {
+        guard let browser = folderDialog(over: info) else { return nil }
+        let source = info.draggingSource
+        let origin = (source as? NSView)?.window ?? (source as? NSWindow)
+        return origin === browser.window ? nil : browser
+    }
+
     /// The file URLs a drag carries.
     static func urls(in info: any NSDraggingInfo) -> [URL] {
         let objects = info.draggingPasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) ?? []
@@ -51,6 +68,8 @@ final class FileDrops {
         // Nothing is put in the Trash by hand: Move to Trash is what puts things there (and remembers where
         // they came from).
         if Paths.isInTrash(folder.path) { return .none }
+        // The folder dialog takes nothing that is brought to it from elsewhere.
+        if Self.folderDialog(takingFromElsewhere: info) != nil { return .none }
         // Promised files can only be written into the folder: a copy, as far as the pointer's badge goes.
         if carriesPromises(info) {
             // (What is known of the folders is kept for one drag, as for dragged files: a folder that was
@@ -81,6 +100,7 @@ final class FileDrops {
     /// Whether the drag's files can go to the Trash: each can leave its folder, and none is in a Trash
     /// already.
     func canTrash(_ info: any NSDraggingInfo) -> Bool {
+        if Self.folderDialog(takingFromElsewhere: info) != nil { return false }
         if draggedFor != info.draggingSequenceNumber {
             draggedFor = info.draggingSequenceNumber
             dragged = DraggedItem.read(Self.urls(in: info))
@@ -92,8 +112,10 @@ final class FileDrops {
     }
 
     /// Whether the drag's files can be opened with the application at `app`, as when they are dropped on
-    /// its icon: there are files, and the application is not one of them.
+    /// its icon: there are files, and the application is not one of them. Never in the folder dialog, which
+    /// opens no file.
     func canOpen(_ info: any NSDraggingInfo, with app: URL) -> Bool {
+        if Self.folderDialog(over: info) != nil { return false }
         let urls = Self.urls(in: info)
         let key = Location.key(app)
         return !urls.isEmpty && !urls.contains { Location.key($0) == key }

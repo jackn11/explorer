@@ -200,6 +200,10 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         didSet { if leavesOutAirDrop != oldValue { contentChanged() } }
     }
 
+    /// True in the folder dialog, which opens no file and has no tabs: a favourite that is a file is shown in
+    /// its folder, and a row's menu opens its place in the dialog itself.
+    public var isInFolderDialog = false
+
     /// The snapshot without AirDrop's row.
     static func withoutAirDrop(_ snapshot: SidebarSnapshot) -> SidebarSnapshot {
         var changed = snapshot
@@ -344,7 +348,11 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         case .show(let location):
             delegate?.sidebar(self, didChoose: location, modifiers: modifiers)
         case .open(let url):
-            services.workspace.open([url], withApplicationAt: nil)
+            if isInFolderDialog {
+                delegate?.sidebar(self, reveal: url)
+            } else {
+                services.workspace.open([url], withApplicationAt: nil)
+            }
         case .toggleAllTags:
             showsAllTags.toggle()
             render()
@@ -368,7 +376,8 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             menu.addItem(entry)
         }
         if destinations.location(for: item) != nil {
-            add("Open in New Tab", #selector(menuOpenInNewTab(_:)))
+            // (The folder dialog shows every place in itself.)
+            add(isInFolderDialog ? "Open" : "Open in New Tab", #selector(menuOpenInNewTab(_:)))
         }
         // A real folder or file has a folder around it and an information window in Finder.
         if Self.fileURL(of: item, destinations: destinations) != nil {
@@ -573,6 +582,8 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
         }
         // A favourite is only ever dragged to a gap.
         if draggedFavorite(info) != nil { return [] }
+        // The folder dialog's rows take nothing that is brought to the dialog from elsewhere.
+        if FileDrops.folderDialog(takingFromElsewhere: info) != nil { return [] }
         switch dropPlace(item: item, childIndex: index) {
         case .folder(let folder):
             return FileDrops.operation(for: drops.action(for: info, into: folder))
@@ -651,6 +662,7 @@ public final class SidebarViewController: NSViewController, SidebarComponent, NS
             return true
         }
         if draggedFavorite(info) != nil { return false }
+        if FileDrops.folderDialog(takingFromElsewhere: info) != nil { return false }
         switch dropPlace(item: item, childIndex: index) {
         case .folder(let folder):
             let action = drops.action(for: info, into: folder)

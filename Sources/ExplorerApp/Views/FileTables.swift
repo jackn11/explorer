@@ -156,10 +156,11 @@ public enum FileTables {
     }
 
     /// Carries a force click out in a file table: the row is selected alone when it was not selected, then
-    /// its name is edited or Quick Look opens. Returns false on empty space (nothing is done).
+    /// its name is edited or Quick Look opens. Returns false on empty space and on a row nobody can select
+    /// (nothing is done).
     @discardableResult
     static func performForceClick(in table: any FileTable, at point: NSPoint, nameColumn: Int) -> Bool {
-        guard let hit = forceClick(in: table, at: point, nameColumn: nameColumn) else { return false }
+        guard let hit = forceClick(in: table, at: point, nameColumn: nameColumn), canSelect(hit.row, in: table) else { return false }
         if !table.selectedRowIndexes.contains(hit.row) || (hit.action == .rename && table.numberOfSelectedRows != 1) {
             table.selectRowIndexes(IndexSet(integer: hit.row), byExtendingSelection: false)
         }

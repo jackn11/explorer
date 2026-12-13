@@ -1395,6 +1395,13 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
 
     public func outlineView(_ outlineView: NSOutlineView, validateDrop info: any NSDraggingInfo, proposedItem item: Any?,
                             proposedChildIndex index: Int) -> NSDragOperation {
+        // The folder dialog, and a drag from elsewhere: nothing is moved, and the dialog goes to what is
+        // dropped (the whole list is highlighted, and the pointer gets no badge).
+        if FileDrops.folderDialog(takingFromElsewhere: info) != nil {
+            guard !FileDrops.urls(in: info).isEmpty else { return [] }
+            outlineView.setDropItem(nil, dropChildIndex: NSOutlineViewDropOnItemIndex)
+            return .generic
+        }
         // On an application: the files are opened with it.
         if let app = applicationTarget(proposedItem: item, childIndex: index), drops.canOpen(info, with: app.item.url) {
             outlineView.setDropItem(app, dropChildIndex: NSOutlineViewDropOnItemIndex)
@@ -1408,6 +1415,9 @@ public final class ListViewController: NSViewController, BrowserContentView, NSO
     }
 
     public func outlineView(_ outlineView: NSOutlineView, acceptDrop info: any NSDraggingInfo, item: Any?, childIndex index: Int) -> Bool {
+        if let dialog = FileDrops.folderDialog(takingFromElsewhere: info) {
+            return dialog.showDropped(FileDrops.urls(in: info))
+        }
         if let app = applicationTarget(proposedItem: item, childIndex: index), drops.canOpen(info, with: app.item.url) {
             delegate?.content(self, open: FileDrops.urls(in: info), withApplication: app.item.url)
             return true

@@ -225,6 +225,9 @@ public protocol SidebarComponent: AnyObject {
     var hasServerVolumes: Bool { get }
     /// True to leave AirDrop's row out, where nothing could be done with it (the folder dialog).
     var leavesOutAirDrop: Bool { get set }
+    /// True in the folder dialog, which opens no file and has no tabs: a favourite that is a file is shown in
+    /// its folder, and a row's menu opens its place in the dialog itself.
+    var isInFolderDialog: Bool { get set }
 }
 
 extension SidebarComponent {
@@ -234,6 +237,10 @@ extension SidebarComponent {
     public func addFavorites(_ urls: [URL]) {}
     public var hasServerVolumes: Bool { false }
     public var leavesOutAirDrop: Bool {
+        get { false }
+        set {}
+    }
+    public var isInFolderDialog: Bool {
         get { false }
         set {}
     }

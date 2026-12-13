@@ -63,6 +63,7 @@ extension BrowserWindowController {
                 await self.tell(RenameMessages.cannotMakeFolder(in: folder, because: error))
             }
         }
+        nameChange = fileChange
     }
 
     /// File > New Folder with Selection (Control-Command-N): the selected items go into a new folder next
@@ -79,6 +80,7 @@ extension BrowserWindowController {
                 await self.tell(RenameMessages.cannotMakeFolder(in: folder, because: error))
             }
         }
+        nameChange = fileChange
     }
 
     /// File > Duplicate (Command-D): a copy of each selected item next to it, named as Finder names them.
@@ -570,6 +572,7 @@ extension BrowserWindowController {
         fileChange = Task { [weak self] in
             await self?.rename(item, to: typed, in: content)
         }
+        nameChange = fileChange
     }
 
     /// Checks the name, asks what Finder asks, renames, and tells the view how it ended.

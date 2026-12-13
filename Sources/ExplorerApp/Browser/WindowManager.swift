@@ -57,6 +57,19 @@ public final class WindowManager {
         return group.selected ?? group.tabs.last
     }
 
+    /// Go > Recent Folders: opens the folder where the user is working. A folder dialog that has the
+    /// keyboard (`keyWindow` is its window) goes there itself, as it does for the Go menu's other commands;
+    /// else the tab in front of the window used last does; with no window, a new one opens.
+    public func goToRecentFolder(_ url: URL, keyWindow: NSWindow?) {
+        if let dialog = keyWindow?.windowController as? BrowserWindowController, dialog.isFolderDialog {
+            dialog.open(.folder(url))
+        } else if let front = frontController {
+            front.open(.folder(url))
+        } else {
+            newWindow(at: .folder(url))
+        }
+    }
+
     /// What a new window or tab shows when no place is given: Finder's "New Finder windows show", or the
     /// home folder until the first launch has been dealt with.
     public var defaultLocation: Location {
