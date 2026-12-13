@@ -110,6 +110,8 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
         public var filterIncludesSpotlightItems: Bool?
         /// The tokens in the search field (encoded), when there are any.
         public var filterTokens: Data?
+        /// How a search finds things, when not by Spotlight: "semantic" for a search by meaning.
+        public var searchKind: String?
 
         public init(_ location: Location) {
             switch location {
@@ -129,9 +131,10 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case .tag(let name):
                 kind = "tag"
                 text = name
-            case .search(let words, let area, let filter, _):
+            case .search(let words, let area, let filter, let searchKind):
                 kind = "search"
                 text = words
+                if searchKind != .spotlight { self.searchKind = searchKind.rawValue }
                 switch area {
                 case .thisMac: break
                 case .folder(let url): scope = Paths.display(url.standardizedFileURL.path)
@@ -158,7 +161,8 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case "shared": return .shared
             case "airdrop": return .airDrop
             case "network": return .network
-            case "semanticsearch": return .semanticSearch
+            // (Written by the versions in which searching by meaning was a page of its own.)
+            case "semanticsearch": return .search("", .thisMac, nil, .semantic)
             case "filing": return .filing
             case "savedsearch":
                 guard let path, path.hasPrefix("/") else { return nil }
@@ -175,15 +179,17 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
                     filter = SearchFilter(query: filterQuery, rows: filterRows ?? Data(), includesSystemFiles: system,
                                           includesSpotlightItems: spotlight, tokens: filterTokens ?? Data())
                 }
+                // (A kind this version does not know is searched by Spotlight.)
+                let how = searchKind.flatMap(SearchKind.init(rawValue:)) ?? .spotlight
                 if let scope, scope.hasPrefix("/") {
-                    return .search(text, .folder(URL(fileURLWithPath: scope, isDirectory: true)), filter)
+                    return .search(text, .folder(URL(fileURLWithPath: scope, isDirectory: true)), filter, how)
                 }
-                if scope == "network" { return .search(text, .network, filter) }
+                if scope == "network" { return .search(text, .network, filter, how) }
                 let chosen = (scopes ?? []).filter { $0.hasPrefix("/") }
                 if !chosen.isEmpty {
-                    return .search(text, .places(chosen.map { URL(fileURLWithPath: $0, isDirectory: true) }), filter)
+                    return .search(text, .places(chosen.map { URL(fileURLWithPath: $0, isDirectory: true) }), filter, how)
                 }
-                return .search(text, .thisMac, filter)
+                return .search(text, .thisMac, filter, how)
             default:
                 return nil
             }

@@ -152,6 +152,9 @@ public nonisolated enum PlaceTitle {
         // A smart folder by its file's name, as Finder titles it.
         case .savedSearch(let url): return url.deletingPathExtension().lastPathComponent
         case .tag(let name): return name
+        case .search(let words, _, _, .semantic) where words.isEmpty:
+            // The sidebar's row, before anything is typed.
+            return "Semantic Search"
         case .search(let words, _, nil, _) where words.isEmpty:
             // File > New Smart Folder, before anything is typed or added: Finder's title.
             return "New Smart Folder"

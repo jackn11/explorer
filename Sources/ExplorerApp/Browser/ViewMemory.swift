@@ -6,7 +6,9 @@ import Foundation
 /// list, one for its icons and one for its gallery, and one grouping for the three. Column view shows many
 /// folders at once: it has one order for every place and one grouping for every folder. Recents and the
 /// other places that are searches have their own order and their own grouping, the grouping in column
-/// view too. A place nothing was chosen for is shown in the defaults (View Options: "Use as Defaults").
+/// view too. Searches by meaning have theirs apart from Spotlight's, and an order of their own in column
+/// view as well: until another is chosen they list the best match first, in every view. A place nothing
+/// was chosen for is shown in the defaults (View Options: "Use as Defaults").
 /// Recents also has a view of its own (icons, list, columns or gallery), whatever view the window had.
 ///
 /// A place also has the options of its list, of its icons and of its gallery for itself once one of them
@@ -102,6 +104,7 @@ struct ViewMemory {
         case .recents: return "recents"
         case .shared: return "shared"
         case .tag: return "tags"
+        case .search(_, _, _, .semantic): return "searches by meaning"
         case .search: return "searches"
         case .computer: return "computer"
         case .airDrop, .network, .semanticSearch, .filing: return nil
@@ -112,10 +115,17 @@ struct ViewMemory {
         Self.name(of: location).flatMap { store.dictionary(forKey: Self.key)?[$0] as? [String: Any] }
     }
 
+    /// True for the places that keep an order of their own in column view too, where every other place
+    /// has the one order chosen for column view: searches by meaning, whose matches are ranked.
+    static func ordersItselfInColumns(_ location: Location) -> Bool {
+        location.searchKind == .semantic
+    }
+
     /// The order chosen for a place in a kind of view; nil when none was. In column view that is the one
-    /// order chosen for every place.
+    /// order chosen for every place (but for a search by meaning, which has its own there too).
     private func order(for location: Location, in kind: Kind) -> Entry? {
-        kind == .columns ? Entry(store.object(forKey: Self.columnsKey)) : Entry(record(of: location)?[kind.rawValue])
+        kind == .columns && !Self.ordersItselfInColumns(location)
+            ? Entry(store.object(forKey: Self.columnsKey)) : Entry(record(of: location)?[kind.rawValue])
     }
 
     /// The grouping chosen for a place; nil when none was. A folder in column view has the one chosen
@@ -146,10 +156,12 @@ struct ViewMemory {
         return Entry(sortKey: order?.sortKey ?? rest.sortKey, ascending: order?.ascending ?? rest.ascending, group: group ?? rest.group)
     }
 
-    /// What a place nothing was chosen for is shown in: Recents newest opened first, as Finder's; a folder
-    /// in the defaults; everything else, and everything in column view, by name.
+    /// What a place nothing was chosen for is shown in: a search by meaning the best match first, in
+    /// every view; Recents newest opened first, as Finder's; a folder in the defaults; everything else,
+    /// and everything in column view, by name.
     func defaultEntry(for location: Location, in style: ViewStyle) -> Entry {
         let kind = Kind(style)
+        if Self.ordersItselfInColumns(location) { return Entry(sortKey: .relevance) }
         guard kind != .columns else { return Entry(sortKey: .name) }
         switch location {
         case .recents:
@@ -210,7 +222,7 @@ struct ViewMemory {
     /// place's, and the grouping every folder's when the place is a folder.
     func remember(_ entry: Entry, for location: Location, in style: ViewStyle) {
         let kind = Kind(style)
-        guard kind == .columns else {
+        guard kind == .columns, !Self.ordersItselfInColumns(location) else {
             change(location) { kept in
                 kept[kind.rawValue] = entry.order
                 kept[Self.groupField] = entry.group.rawValue
