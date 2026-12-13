@@ -213,6 +213,8 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
     public var warnsBeforeRemovingFromICloudDrive = true
     /// The attributes kept in the pop-up of the search rows besides Finder's six (taken from "Other…").
     public var searchMenuAttributes: [SearchAttribute] = []
+    /// How a search typed in the search field finds things: the kind chosen last, in any window.
+    public var searchKind: SearchKind = .spotlight
     /// View > Show Preview Options: the lines of the preview's Information that are switched off, by kind
     /// of file (Finder's Kind, such as "PDF document") and by the line's caption.
     public var previewHiddenLines: [String: [String]] = [:]
@@ -277,7 +279,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
             "previewShowsMore": previewShowsMore, "previewHiddenLines": previewHiddenLines,
             "galleryShowsPreview": galleryShowsPreview, "galleryPreviewWidth": Double(galleryPreviewWidth),
             "galleryThumbnailSize": Double(galleryThumbnailSize), "galleryShowsThumbnails": galleryShowsThumbnails,
-            "ownSettings": ownSettings.sorted(),
+            "ownSettings": ownSettings.sorted(), "searchKind": searchKind.rawValue,
         ]
     }
 
@@ -343,6 +345,7 @@ public nonisolated struct BrowserSettings: Equatable, Sendable {
             searchMenuAttributes = menu
         }
         if let own = dictionary["ownSettings"] as? [String] { ownSettings = Set(own) }
+        if let raw = dictionary["searchKind"] as? String, let kind = SearchKind(rawValue: raw) { searchKind = kind }
     }
 }
 
