@@ -184,6 +184,11 @@ enum MainMenu {
             sort.addItem(entry)
         }
         sort.addItem(.separator())
+        // Explorer's own, in the menu only while a search by meaning is shown: its best match first.
+        let relevance = item(BrowserToolbarController.title(of: .relevance), #selector(BrowserWindowController.sortBy(_:)))
+        relevance.representedObject = SortKey.relevance.rawValue
+        relevance.isHidden = true
+        sort.addItem(relevance)
         for (title, key, shortcut) in sortKeys {
             let entry = item(title, #selector(BrowserWindowController.sortBy(_:)), shortcut, [.command, .control, .option])
             entry.representedObject = key.rawValue

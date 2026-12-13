@@ -126,6 +126,12 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private(set) var searchTokens: [SearchToken] = []
     /// The criteria rows' change waiting for typing in a row to pause.
     private var pendingCriteria: Task<Void, Never>?
+    /// While a search by meaning is shown: what its index holds, as last heard; who hears it; the search
+    /// whose matches were listed last, and whether even the best of them was far from what was asked.
+    private(set) var semanticStatus: SemanticIndexStatus?
+    private(set) var semanticListening: Task<Void, Never>?
+    private var semanticPlace: Location?
+    private(set) var bestMatchIsFar = false
     /// How long typing must pause before a search starts (results appear as you type, without a query
     /// for every key).
     var searchDelay: Duration = .milliseconds(300)
@@ -269,6 +275,11 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         scopeBar.onChooseOther = { [weak self] in self?.chooseSearchPlaces() }
         scopeBar.onCriteriaChange = { [weak self] criterion in self?.searchCriteriaChanged(criterion) }
         scopeBar.onSave = { [weak self] in self?.saveSearch() }
+        scopeBar.onChooseKind = { [weak self] kind in self?.searchWith(kind) }
+        scopeBar.onChooseFolders = { [weak self] in
+            guard let self else { return }
+            SemanticFoldersWindowController.show(services: self.services)
+        }
         // The attributes taken from "Other…" stay in the rows' pop-up, for every window and the next launch.
         scopeBar.criteria.menuAttributes = services.settings.current.searchMenuAttributes
         scopeBar.criteria.onMenuChange = { [weak self] menu in self?.services.settings.update { $0.searchMenuAttributes = menu } }
@@ -325,7 +336,11 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             // Every place has an order and a grouping of its own, remembered as Finder remembers them:
             // going to a place puts its own on.
             if move == .explicit || move == .history { applyViewMemory() }
+            // The same words found the other way (Spotlight's, or by meaning) are another kind of place,
+            // with an order of its own: a search by meaning lists the best match first.
+            let otherKind = move == .relocated && viewMemoryPlace?.searchKind != state.location.searchKind
             viewMemoryPlaceChanged(relocated: move == .relocated)
+            if otherKind { applyViewMemory() }
             if content.sort != state.sort { content.sort = state.sort }
             // AirDrop and Network have pages of their own: going there or leaving swaps the view.
             if Self.page(of: content) != Self.page(for: state.location) {
@@ -472,6 +487,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// columns start from (the nearest enclosing favourite or disk), as Finder does: browsing down from the
     /// disk in columns keeps the disk highlighted (seen side by side, 2026-11-25).
     private var sidebarPlace: Location {
+        // A search by meaning, whatever its words and wherever it looks, is the sidebar's Semantic Search.
+        if state.location.searchKind == .semantic { return .semanticSearchStart }
         guard state.viewStyle == .column, let url = state.location.folderURL else { return state.location }
         return .folder(services.places.root(for: url))
     }
@@ -484,7 +501,6 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         switch page(for: location) {
         case .airDrop: return AirDropViewController(services: services)
         case .network: return NetworkViewController(services: services)
-        case .semantic: return SemanticSearchViewController(services: services)
         case .filing: return FilingViewController(services: services)
         case .files: return services.components.makeContentView(style, services: services)
         }
@@ -492,14 +508,13 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// What kind of view a place is shown in: a file view, or a page of its own.
     private enum Page {
-        case files, airDrop, network, semantic, filing
+        case files, airDrop, network, filing
     }
 
     private static func page(for location: Location) -> Page {
         switch location {
         case .airDrop: return .airDrop
         case .network: return .network
-        case .semanticSearch: return .semantic
         case .filing: return .filing
         default: return .files
         }
@@ -511,7 +526,6 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     private static func page(of content: any BrowserContentView) -> Page {
         if content is AirDropViewController { return .airDrop }
         if content is NetworkViewController { return .network }
-        if content is SemanticSearchViewController { return .semantic }
         if content is FilingViewController { return .filing }
         return .files
     }
@@ -681,6 +695,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         // any window change it for all of them, as Finder's key does).
         if state.showsHidden != settings.showsHiddenFiles { state.setShowsHidden(settings.showsHiddenFiles) }
         scopeBar.criteria.followMenu(settings.searchMenuAttributes)
+        // (The kind of search chosen in another window is this one's too: its button says so.)
+        toolbarController.update()
     }
 
     /// Puts the address bar where Explorer's setting says: in the toolbar, where Finder shows the folder's
@@ -854,43 +870,100 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// Shows what Spotlight finds for `text`. A search that starts in a folder looks in that folder when
     /// Finder's setting says so, else on the whole Mac; other words for a search that is already shown
-    /// keep its scope and add nothing to the history. Empty text ends the search.
+    /// keep its scope and its kind and add nothing to the history. Empty text ends the search. The kind
+    /// of the search made last is the kind of the searches that follow, in every window: other words for
+    /// a search by meaning that is being shown (one that came back with the session, say) make the next
+    /// searches searches by meaning too.
     public func search(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if case .search(let shown, let area, let filter) = state.location {
-            // With criteria rows or tokens the search goes on without words; without, it ends.
-            let rows = currentFilter()
-            guard !words.isEmpty || scopeBar.criteria.hasRows || !searchTokens.isEmpty else {
+        if case .search(let shown, let area, let filter, let kind) = state.location {
+            // With criteria rows or tokens the search goes on without words; without, it ends. (Rows and
+            // tokens narrow Spotlight's searches only: a search by meaning has neither.)
+            let rows = kind == .semantic ? nil : currentFilter()
+            guard !words.isEmpty || (kind == .spotlight && (scopeBar.criteria.hasRows || !searchTokens.isEmpty)) else {
                 endSearch()
                 return
             }
             guard shown != words || rows != filter else { return }
             pendingCriteria?.cancel()
-            state.go(to: .search(words, area, rows), as: .relocated)
+            state.go(to: .search(words, area, rows, kind), as: .relocated)
+            // (After the search has changed: a change of the settings brings every window's search
+            // field in line with the place it shows.)
+            if services.semanticSearch != nil, services.settings.current.searchKind != kind {
+                services.settings.update { $0.searchKind = kind }
+            }
         } else {
-            guard !words.isEmpty || !searchTokens.isEmpty else { return }
+            let kind = searchKindInForce
+            guard !words.isEmpty || (kind == .spotlight && !searchTokens.isEmpty) else { return }
             searchOrigin = state.location.folderURL
-            var area = SearchArea.thisMac
-            if initialSearchScope() == .currentFolder, let folder = state.location.folderURL { area = .folder(folder) }
-            state.go(to: .search(words, area, SearchFilter.make(rows: nil, tokens: searchTokens)), as: .explicit)
+            let filter = kind == .semantic ? nil : SearchFilter.make(rows: nil, tokens: searchTokens)
+            state.go(to: .search(words, areaForNewSearch(), filter, kind), as: .explicit)
         }
+    }
+
+    /// Where a search that starts now looks: in the folder shown when Finder's setting says so, else on
+    /// the whole Mac.
+    private func areaForNewSearch() -> SearchArea {
+        if initialSearchScope() == .currentFolder, let folder = state.location.folderURL { return .folder(folder) }
+        return .thisMac
+    }
+
+    /// How a search typed in the search field finds things now: as the search being shown does, else the
+    /// way chosen last, in any window (Spotlight's where files cannot be searched by meaning).
+    var searchKindInForce: SearchKind {
+        if let kind = state.location.searchKind { return kind }
+        return services.semanticSearch == nil ? .spotlight : services.settings.current.searchKind
+    }
+
+    /// The scope bar's choice of how the search finds things: the search being shown finds the same words
+    /// the other way, in the same place and without a new step in the history, and searches typed from
+    /// now on are of that kind, in every window. Criteria rows and tokens narrow Spotlight's searches
+    /// only, so a search by meaning leaves them behind. Spotlight has nothing to look for without words:
+    /// a search by meaning with none ends.
+    public func searchWith(_ kind: SearchKind) {
+        guard kind == .spotlight || services.semanticSearch != nil else { return }
+        guard case .search(let words, var area, _, let shown) = state.location, shown != kind else {
+            services.settings.update { $0.searchKind = kind }
+            toolbarController.update()
+            return
+        }
+        // What the field holds now is what is looked for, words typed a moment ago included. (The search
+        // changes before the setting does: a change of the settings brings the toolbar's field in line
+        // with the place shown.)
+        let typed = (isTypingSearch ? toolbarController.searchWords : words).trimmingCharacters(in: .whitespacesAndNewlines)
+        pendingSearch?.cancel()
+        pendingSearch = nil
+        pendingCriteria?.cancel()
+        pendingCriteria = nil
+        if kind == .spotlight, typed.isEmpty {
+            endSearch()
+        } else {
+            // (The connected servers are not read by meaning.)
+            if kind == .semantic, area == .network { area = .thisMac }
+            searchTokens = []
+            state.go(to: .search(typed, area, nil, kind), as: .relocated)
+        }
+        services.settings.update { $0.searchKind = kind }
     }
 
     /// Edit > Search by Name… (Control-Shift-Command-F): a search here with a row "Name matches" ready to be
     /// typed into, so that only names are matched. In a search already, the row is added to it.
     @objc public func searchByName(_ sender: Any?) {
-        if case .search = state.location {} else {
+        if case .search(let words, let area, _, let kind) = state.location {
+            // Names are matched by Spotlight: a search by meaning becomes Spotlight's, with its words.
+            if kind == .semantic { state.go(to: .search(words, area, nil, .spotlight), as: .relocated) }
+        } else {
             searchOrigin = state.location.folderURL
-            var area = SearchArea.thisMac
-            if initialSearchScope() == .currentFolder, let folder = state.location.folderURL { area = .folder(folder) }
-            state.go(to: .search("", area), as: .explicit)
+            state.go(to: .search("", areaForNewSearch()), as: .explicit)
         }
         scopeBar.criteria.addNameRow()
     }
 
     /// What Finder would offer under the search field for the words typed there.
     func searchSuggestions(for text: String) -> [SearchSuggestion] {
-        SearchSuggestions.suggestions(for: text, tags: services.tagColors.tagNames)
+        // (They become tokens, which narrow Spotlight's searches only.)
+        guard searchKindInForce == .spotlight else { return [] }
+        return SearchSuggestions.suggestions(for: text, tags: services.tagColors.tagNames)
     }
 
     /// A suggestion was chosen: it becomes a token of the search field, after the tokens there are, and
@@ -901,9 +974,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// Runs the search being shown somewhere else: on the whole Mac, or in the folder it started in.
     public func searchIn(_ area: SearchArea) {
-        guard case .search(let words, let shown, _) = state.location, shown != area else { return }
+        guard case .search(let words, let shown, _, let kind) = state.location, shown != area else { return }
         pendingCriteria?.cancel()
-        state.go(to: .search(words, area, currentFilter()), as: .relocated)
+        // (Rows and tokens narrow Spotlight's searches only.)
+        state.go(to: .search(words, area, kind == .semantic ? nil : currentFilter(), kind), as: .relocated)
     }
 
     /// "Other…" in the scope bar: the user chooses the places to search (one or several folders), and the
@@ -942,10 +1016,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     func applyCriteria() {
         pendingCriteria?.cancel()
         pendingCriteria = nil
-        guard case .search(let words, let area, let shown) = state.location else { return }
+        guard case .search(let words, let area, let shown, let kind) = state.location, kind == .spotlight else { return }
         let rows = currentFilter()
         guard rows != shown else { return }
-        state.go(to: .search(words, area, rows), as: .relocated)
+        state.go(to: .search(words, area, rows, kind), as: .relocated)
     }
 
     /// Leaves a search for the place it started from, with what was selected there.
@@ -955,7 +1029,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         pendingCriteria?.cancel()
         pendingCriteria = nil
         searchTokens = []
-        guard case .search(_, let area, _) = state.location else { return }
+        guard case .search(_, let area, _, _) = state.location else { return }
         // A search is always entered from the place before it in the history.
         if state.goBack() { return }
         if case .folder(let url) = area {
@@ -965,17 +1039,32 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         }
     }
 
-    /// The toolbar's button right of the search field: the Semantic Search page, where the words the
-    /// search field holds at that moment are looked for at once (typed in the usual field, then the
-    /// button). With no words the page opens with the keyboard in its own field.
-    @objc public func showSemanticSearch(_ sender: Any?) {
+    /// The toolbar's button right of the search field switches searching by meaning on and off. On: the
+    /// words the search field holds at that moment are looked for by meaning (typed in the usual field,
+    /// then the button), and so is what is typed from now on; with no words, a search by meaning with
+    /// nothing in it is shown and the keyboard goes to the search field. Off: the same words are searched
+    /// by Spotlight again.
+    @objc public func toggleSemanticSearch(_ sender: Any?) {
         guard services.semanticSearch != nil else { return }
-        let words = toolbarController.searchWords
-        // The words go to the page: the ordinary search they would have started a moment later does not.
-        pendingSearch?.cancel()
-        pendingSearch = nil
-        open(.semanticSearch)
-        (content as? SemanticSearchViewController)?.take(query: words)
+        guard searchKindInForce == .spotlight else {
+            searchWith(.spotlight)
+            return
+        }
+        if case .search = state.location {
+            searchWith(.semantic)
+        } else {
+            let words = toolbarController.searchWords.trimmingCharacters(in: .whitespacesAndNewlines)
+            // The words go to this search: the one they would have started a moment later does not.
+            pendingSearch?.cancel()
+            pendingSearch = nil
+            searchTokens = []
+            searchOrigin = state.location.folderURL
+            state.go(to: .search(words, areaForNewSearch(), nil, .semantic), as: .explicit)
+            // (The search first, the setting after it: a change of the settings brings the toolbar's
+            // field in line with the place shown, which now holds the words.)
+            services.settings.update { $0.searchKind = .semantic }
+        }
+        if case .search(let words, _, _, .semantic) = state.location, words.isEmpty { focusSearchField(nil) }
     }
 
     /// The search field sent its action: Return there, the field emptied with its button or Escape, or the
@@ -1000,6 +1089,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         pendingSearch?.cancel()
         pendingSearch = nil
         onSearchTextChange?(text)
+        // (What answers a search by meaning is made ready while the question is typed.)
+        if searchKindInForce == .semantic { services.semanticSearch?.prepareToSearch() }
         let tokensChanged = tokens != searchTokens
         searchTokens = tokens
         if text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, tokens.isEmpty {
@@ -1024,7 +1115,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// The scope bar is in the window while a search is shown, with the place being searched selected.
     private func showScopeBarIfSearching() {
-        guard case .search(let words, let area, let filter) = state.location else {
+        guard case .search(let words, let area, let filter, let kind) = state.location else {
             if scopeBarIsInstalled {
                 removeTopAccessory(scopeBar)
                 scopeBarIsInstalled = false
@@ -1033,6 +1124,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             searchTokens = []
             // Leaving a search drops its rows, as in Finder.
             scopeBar.showCriteria(nil)
+            followSemanticIndex(false)
             return
         }
         // Back or Forward to a search, or a window restored: its tokens and its rows come back. (The ones
@@ -1050,14 +1142,87 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         if origin == nil, case .folder(let url) = area { origin = url }
         if origin == nil { origin = state.history.backList.first?.location.folderURL }
         searchOrigin = origin
-        scopeBar.show(area: area, startedIn: origin, hasServers: sidebar.hasServerVolumes)
-        // Finder reads words such as "date:today" as filters; the ones Explorer does not read yet are said.
-        let unknown = TypedKeywords.unknownKeywords(in: words)
-        scopeBar.note = unknown.isEmpty ? "" : "“\(unknown[0])” is searched as a plain word for now."
+        // (The connected servers are not read by meaning: not offered to a search of that kind.)
+        scopeBar.show(area: area, startedIn: origin, hasServers: kind == .spotlight && sidebar.hasServerVolumes)
+        scopeBar.show(kind: kind, offersKinds: services.semanticSearch != nil)
+        if kind == .semantic {
+            // What the index holds, or how far its reading is; the whole of it when the pointer rests there.
+            if semanticPlace != state.location {
+                semanticPlace = state.location
+                bestMatchIsFar = false
+            }
+            followSemanticIndex(true)
+            showSemanticNote()
+        } else {
+            followSemanticIndex(false)
+            // Finder reads words such as "date:today" as filters; the ones Explorer does not read yet are said.
+            let unknown = TypedKeywords.unknownKeywords(in: words)
+            scopeBar.note = unknown.isEmpty ? "" : "“\(unknown[0])” is searched as a plain word for now."
+            scopeBar.noteToolTip = nil
+        }
         if !scopeBarIsInstalled {
             addTopAccessory(scopeBar)
             scopeBarIsInstalled = true
         }
+    }
+
+    // MARK: What a search by meaning reads
+
+    /// Follows the index for as long as a search by meaning is shown: the scope bar says what it holds
+    /// and how far its reading is.
+    private func followSemanticIndex(_ follows: Bool) {
+        guard follows, let service = services.semanticSearch else {
+            guard semanticListening != nil else { return }
+            semanticListening?.cancel()
+            semanticListening = nil
+            NotificationCenter.default.removeObserver(self, name: SemanticSource.didList, object: nil)
+            semanticStatus = nil
+            semanticPlace = nil
+            bestMatchIsFar = false
+            return
+        }
+        guard semanticListening == nil else { return }
+        let changes = service.changes()
+        semanticListening = Task { [weak self] in
+            let status = await service.status()
+            guard !Task.isCancelled else { return }
+            self?.heardSemanticIndex(status)
+            for await status in changes {
+                guard let self else { return }
+                self.heardSemanticIndex(status)
+            }
+        }
+        // The search says when it has listed its matches, and whether even the best is far from what was
+        // asked.
+        NotificationCenter.default.addObserver(self, selector: #selector(semanticSearchListed(_:)), name: SemanticSource.didList, object: nil)
+    }
+
+    private func heardSemanticIndex(_ status: SemanticIndexStatus) {
+        guard !isClosed, state.location.searchKind == .semantic else { return }
+        semanticStatus = status
+        showSemanticNote()
+    }
+
+    /// A search by meaning has listed its matches: when it is the one shown here, the bar says whether
+    /// even the best of them is far from what was asked.
+    @objc private func semanticSearchListed(_ note: Notification) {
+        guard let place = note.userInfo?[SemanticSource.placeKey] as? Location, place == state.location else { return }
+        semanticPlace = place
+        bestMatchIsFar = note.userInfo?[SemanticSource.farKey] as? Bool ?? false
+        showSemanticNote()
+    }
+
+    /// The scope bar's words for a search by meaning: how many documents are read or how far the reading
+    /// is, and "No close matches" in their place when even the best match listed is far from what was
+    /// asked.
+    private func showSemanticNote() {
+        guard state.location.searchKind == .semantic, let service = services.semanticSearch, let status = semanticStatus else {
+            scopeBar.note = ""
+            scopeBar.noteToolTip = nil
+            return
+        }
+        scopeBar.note = bestMatchIsFar && status.modelAvailable ? SemanticSearchStatus.far : SemanticSearchStatus.short(status)
+        scopeBar.noteToolTip = SemanticSearchStatus.full(status, folders: service.folders)
     }
 
     // MARK: AddressBarDelegate
@@ -1189,11 +1354,32 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     public func sidebar(_ sidebar: any SidebarComponent, didChoose location: Location, modifiers: NSEvent.ModifierFlags) {
         switch openTarget(for: modifiers) {
         case .here:
-            open(location)
-            content.focus()
+            if location == .semanticSearchStart {
+                showSemanticSearch()
+            } else {
+                open(location)
+                content.focus()
+            }
         case let target:
             show([location], in: target)
         }
+    }
+
+    /// The sidebar's Semantic Search row: a search by meaning with nothing in it yet and the keyboard in
+    /// the search field, and searches typed from now on are by meaning. In such a search already, its
+    /// words stay and the keyboard goes to the field.
+    func showSemanticSearch() {
+        guard services.semanticSearch != nil else { return }
+        if state.location.searchKind != .semantic {
+            pendingSearch?.cancel()
+            pendingSearch = nil
+            searchTokens = []
+            searchOrigin = state.location.folderURL
+            state.go(to: .semanticSearchStart, as: .explicit)
+        }
+        services.settings.update { $0.searchKind = .semantic }
+        toolbarController.update()
+        focusSearchField(nil)
     }
 
     public func sidebar(_ sidebar: any SidebarComponent, reveal url: URL) {
@@ -1255,6 +1441,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     public func windowWillClose(_ notification: Notification) {
         guard !isClosed else { return }
         isClosed = true
+        followSemanticIndex(false)
         foldersSwitch?.cancel()
         foldersSwitch = nil
         watchFoldersKey(false)

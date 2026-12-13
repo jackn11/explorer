@@ -3,9 +3,10 @@ import ExplorerSystem
 import Testing
 @testable import ExplorerApp
 
-/// The folders Semantic Search reads: chosen in a window of their own, behind the page's "Folders…" button,
-/// and kept in the app's store; the usual places for documents until any are chosen. Nothing is read: the
-/// search is a stand-in, the folder chooser the test's recorder.
+/// The folders Semantic Search reads: chosen in a window of their own, behind the "Folders…" button of the
+/// bar under the toolbar while a search by meaning is shown, and kept in the app's store; the usual places
+/// for documents until any are chosen. Nothing is read: the search is a stand-in, the folder chooser the
+/// test's recorder.
 extension UITests {
     @Suite struct SemanticSearchFoldersTests {
         /// A search that only keeps its folders and notes every change of them.
@@ -24,7 +25,7 @@ extension UITests {
             }
             func status() async -> SemanticIndexStatus { SemanticIndexStatus() }
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { SemanticIndexStatus() }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] { [] }
         }
 
         private func folder(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }
@@ -58,16 +59,21 @@ extension UITests {
             #expect(chooser.folders.map(\.path) == ["/fixtures/home/Notes"])
         }
 
-        /// The page's "Folders…" button opens the folders by themselves. Explorer's settings are in its
-        /// Settings window, not behind this button.
+        /// The bar's "Folders…" button, there while a search by meaning is shown, opens the folders by
+        /// themselves. Explorer's settings are in its Settings window, not behind this button.
         @Test func theFoldersButtonOpensTheFoldersAndNothingElse() throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
             world.windows.parksWindows = true
             world.services.semanticSearch = FoldersOnly([folder("/fixtures/home/Documents")])
-            let page = SemanticSearchViewController(services: world.services)
-            _ = page.view
-            #expect(page.foldersButton.sendAction(page.foldersButton.action, to: page.foldersButton.target))
+            let (controller, _) = makeBrowser(world)
+            controller.search("minutes")
+            let button = controller.scopeBar.foldersButton
+            // (Spotlight's search has Save and "+" there instead.)
+            #expect(button.isHidden)
+            controller.searchWith(.semantic)
+            #expect(!button.isHidden && button.title == "Folders…")
+            #expect(button.sendAction(button.action, to: button.target))
             #expect(world.windows.problems.isEmpty)
             #expect(world.windows.shown.count == 1)
             let shown = try #require(world.windows.shown.first)
@@ -79,9 +85,10 @@ extension UITests {
             let column = try #require(shown.contentView?.subviews.first as? NSStackView)
             #expect(column.arrangedSubviews == [chooser.scroll, chooser.buttons])
             // Pressed again, the same window is shown: there is one.
-            #expect(page.foldersButton.sendAction(page.foldersButton.action, to: page.foldersButton.target))
+            #expect(button.sendAction(button.action, to: button.target))
             #expect(world.windows.shown.count == 2 && world.windows.shown.last === shown)
             try HiddenWindows.checkNothingVisible()
+            controller.window?.close()
         }
 
         /// A look at the folders window (scripts/uitest.sh). Behind the wallpaper, never on screen.

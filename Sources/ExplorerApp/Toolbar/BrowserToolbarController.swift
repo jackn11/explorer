@@ -22,8 +22,8 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
     public static let editTags = NSToolbarItem.Identifier("ExplorerEditTags")
     public static let action = NSToolbarItem.Identifier("ExplorerAction")
     public static let search = NSToolbarItem.Identifier("ExplorerSearch")
-    /// Explorer's own: the button right of the search field that goes to the Semantic Search page with the
-    /// words the field holds.
+    /// Explorer's own: the button right of the search field that switches searching by meaning on and off
+    /// (lit while the search field searches by meaning).
     public static let semanticSearch = NSToolbarItem.Identifier("ExplorerSemanticSearch")
     // The items of Finder's Customize Toolbar sheet that are not in the default toolbar.
     public static let path = NSToolbarItem.Identifier("ExplorerPath")
@@ -211,6 +211,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
     public private(set) var editTagsItem: NSToolbarItem?
     public private(set) var actionItem: NSMenuToolbarItem?
     public private(set) var searchItem: NSSearchToolbarItem?
+    public private(set) var semanticItem: NSToolbarItemGroup?
     public private(set) var addressItem: NSToolbarItem?
 
     /// The menus under Back and Forward (press and hold), filled when they open.
@@ -275,7 +276,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         case Self.editTags: return makeEditTags(inserted: flag)
         case Self.action: return makeAction(inserted: flag)
         case Self.search: return makeSearch(inserted: flag)
-        case Self.semanticSearch: return hasSemanticSearch ? makeSemanticSearch() : nil
+        case Self.semanticSearch: return hasSemanticSearch ? makeSemanticSearch(inserted: flag) : nil
         case Self.path: return makePath(inserted: flag)
         default: return Self.buttons[itemIdentifier].map { makeButton(itemIdentifier, $0) }
         }
@@ -557,17 +558,29 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
     /// The words the search field holds now.
     var searchWords: String { searchItem.map { searchContent(of: $0.searchField).words } ?? "" }
 
-    /// The button right of the search field: the Semantic Search page, with the search field's words.
-    private func makeSemanticSearch() -> NSToolbarItem {
-        let item = NSToolbarItem(itemIdentifier: Self.semanticSearch)
-        item.label = "Semantic Search"
-        item.paletteLabel = "Semantic Search"
-        item.toolTip = "Semantic Search: find documents by what they say"
-        item.image = Self.symbol("sparkle.magnifyingglass", "Semantic Search")
-        item.isBordered = true
-        item.target = owner
-        item.action = #selector(BrowserWindowController.showSemanticSearch(_:))
-        return item
+    /// The button right of the search field: searching by meaning, on or off. A button that stays lit is
+    /// a group of one that can be selected (a plain toolbar button has no lit state).
+    private func makeSemanticSearch(inserted: Bool) -> NSToolbarItem {
+        let group = NSToolbarItemGroup(itemIdentifier: Self.semanticSearch, images: [Self.symbol("sparkle.magnifyingglass", "Semantic Search")],
+                                       selectionMode: .selectAny, labels: nil, target: owner,
+                                       action: #selector(BrowserWindowController.toggleSemanticSearch(_:)))
+        group.label = "Semantic Search"
+        group.paletteLabel = "Semantic Search"
+        group.toolTip = "Semantic Search: find files by what they say or show"
+        // Always the one button: a group folded by the toolbar would be a menu of one line.
+        group.controlRepresentation = .expanded
+        // In the » menu of a narrow window the button is a line with its name, ticked while it is lit
+        // (made without a label, the line would be blank).
+        if let subitem = group.subitems.first {
+            let line = NSMenuItem(title: "Semantic Search", action: #selector(BrowserWindowController.toggleSemanticSearch(_:)), keyEquivalent: "")
+            line.target = owner
+            subitem.menuFormRepresentation = line
+        }
+        if inserted {
+            semanticItem = group
+            update()
+        }
+        return group
     }
 
     /// Finder's names for the sort keys (View > Sort By).
@@ -581,6 +594,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         case .dateCreated: return "Date Created"
         case .size: return "Size"
         case .tags: return "Tags"
+        case .relevance: return "Relevance"
         }
     }
 
@@ -603,10 +617,16 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         }
         shareItem?.isEnabled = !owner.content.selectedItems.isEmpty
         editTagsItem?.isEnabled = !owner.content.selectedItems.isEmpty
+        // Lit while what is typed in the search field is looked for by meaning. (A click switches the
+        // button by itself first; what it shows is always what the window says.)
+        if let semanticItem {
+            let lit = owner.searchKindInForce == .semantic
+            if semanticItem.isSelected(at: 0) != lit { semanticItem.setSelected(lit, at: 0) }
+        }
         if let field = searchItem?.searchField {
             var text = ""
             var tokens: [SearchToken] = []
-            if case .search(let searched, _, let filter) = state.location {
+            if case .search(let searched, _, let filter, _) = state.location {
                 text = searched
                 tokens = filter?.searchTokens ?? []
             }
@@ -661,7 +681,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
             menu.addItem(entry)
         }
         if sorting {
-            for key in SortKey.allCases {
+            for key in owner.sortKeysOffered {
                 add(Self.title(of: key), #selector(BrowserWindowController.sortBy(_:)), key.rawValue, ticked: key == owner.state.sort.key)
             }
         } else {

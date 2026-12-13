@@ -410,9 +410,11 @@ import Testing
         #expect(arrangement("label") == .sorted(.tags))
         // Something Explorer cannot arrange by: left as placed.
         #expect(arrangement("comments") == .freePlacement)
-        for key in SortKey.allCases {
-            #expect(FinderColumn.sortKey(for: FinderColumn.identifier(for: key)) == key)
+        for key in SortKey.general {
+            #expect(FinderColumn.identifier(for: key).flatMap(FinderColumn.sortKey(for:)) == key)
         }
+        // Finder has no name for the order of a ranking search.
+        #expect(FinderColumn.identifier(for: .relevance) == nil)
     }
 
     @Test func galleryView() {

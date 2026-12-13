@@ -56,6 +56,17 @@ turns the words typed into a vector the same way and lists the files whose passa
 named by what was typed first. Films and recordings are transcribed by Apple's on-device speech model
 (`AppleMediaTranscriber`) in the background, and their transcripts are read like documents. The service
 (`LiveSemanticSearch`) watches the folders and keeps the index up to date, reading only what changed.
+
+What is typed in the search field is looked for one of two ways (`SearchKind`): by Spotlight, or by meaning.
+The bar under the toolbar chooses between them while a search is shown, the toolbar's button beside the
+search field switches as well, and the choice is kept for the searches that follow
+(`BrowserSettings.searchKind`). A search by meaning is a place like any typed search (`Location.search` of
+the kind `.semantic`), so it is shown in the window's own views. Its items come from `SemanticSource`: the
+index's closest files in the scope searched, each carrying its place among them (`FileItem.rank`), which
+the views sort by until another order is chosen (`SortKey.relevance`, remembered apart from Spotlight's
+searches in `ViewMemory`). The source looks again when the index holds something new, and says when it has
+listed its matches (`SemanticSource.didList`), which is how the bar knows that even the best one is far
+from what was asked.
 Every reader has a limit to what it takes of one file. Rich text and Word files go to AppKit's readers, each
 named by what the file's first bytes are and none over 64 MB (`DocumentText.richText`); a web page under any
 name, a page Safari saved among them, is read as text, with nothing in it run, drawn or fetched.
@@ -68,8 +79,8 @@ on the processor) reads with it until the newer one has been fetched behind ever
 (`SemanticModelFetching.betters`), and then takes its index up with that: the two give the same vectors.
 
 Reading is work nobody waits at the screen for, and is done that way (`SemanticIndex.Pace`): on a queue of
-utility priority; with every worker only while a build someone asked for is on its way (the page asks for one
-each time it is shown), with one when the index brings itself up to date; with one that rests as long as it
+utility priority; with every worker only while a build someone asked for is on its way (a search asks for
+one when it finds the index empty), with one when the index brings itself up to date; with one that rests as long as it
 worked while the Mac saves power or runs hot; and not at all when it has to cool down. What a build has read
 is kept on the disk while it runs (after a minute, then at growing intervals), and what it did not get to
 stays in the index as it was. Nothing is read while Explorer holds more memory than a quarter of the Mac's

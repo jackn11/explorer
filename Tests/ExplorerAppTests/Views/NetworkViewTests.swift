@@ -150,5 +150,25 @@ extension UITests {
             #expect(page.messageLabel.isHidden && page.settingsButton.isHidden)
             page.close()
         }
+
+        /// The page ends where the path strip along the window's foot begins: it takes the place of a
+        /// folder's view, and gets none of the system's fade under the strip, so nothing of its list may
+        /// pass under it.
+        @Test func thePageEndsWhereThePathStripBegins() throws {
+            defer { HiddenWindows.closeAll() }
+            let world = TestWorld()
+            let controller = makeBrowser(world, at: "/fixtures/a").0
+            let window = try #require(controller.window as? ExplorerWindow)
+            try HiddenWindows.show(window, .offDisplay, size: NSSize(width: 814, height: 471))
+            controller.open(.network)
+            let page = try #require(controller.content as? NetworkViewController)
+            window.contentView?.layoutSubtreeIfNeeded()
+            let strip = controller.addressAccessory.view
+            let stripTop = strip.convert(strip.bounds, to: nil).maxY
+            let list = page.scrollView.convert(page.scrollView.bounds, to: nil)
+            #expect(stripTop >= 27.5 && list.minY >= stripTop - 0.5, "the list starts at \(list.minY), the strip's top is at \(stripTop)")
+            try HiddenWindows.checkNothingVisible()
+            controller.window?.close()
+        }
     }
 }

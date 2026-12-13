@@ -57,13 +57,17 @@ public struct FileItem: Sendable, Equatable, Identifiable {
     /// 2026-11-26); everything else treats the link as itself. Not set by the reader, which never follows a
     /// link: a folder's listing sets it afterwards (`LinkTargetSource` in the app).
     public var linksToFolder = false
+    /// Its place among the results of a search that ranks them, 0 the best (a search by meaning lists the
+    /// files that come closest to what was asked first); nil everywhere else. Sorting by relevance goes by
+    /// it.
+    public var rank: Int?
 
     public init(url: URL, name: String, displayName: String, isDirectory: Bool = false, isPackage: Bool = false,
                 isApplication: Bool = false, isSymbolicLink: Bool = false, isAliasFile: Bool = false, isHidden: Bool = false,
                 isLocked: Bool = false, isVolume: Bool = false, size: Int64? = nil, allocatedSize: Int64? = nil,
                 created: Date? = nil, modified: Date? = nil, added: Date? = nil, lastOpened: Date? = nil,
                 contentType: UTType? = nil, kind: String? = nil, tags: [String] = [], labelNumber: Int = 0,
-                cloud: CloudState? = nil, identity: FileIdentity? = nil) {
+                cloud: CloudState? = nil, identity: FileIdentity? = nil, rank: Int? = nil) {
         self.url = url
         self.name = name
         self.displayName = displayName
@@ -87,6 +91,7 @@ public struct FileItem: Sendable, Equatable, Identifiable {
         self.labelNumber = labelNumber
         self.cloud = cloud
         self.identity = identity
+        self.rank = rank
     }
 }
 

@@ -32,4 +32,21 @@ import Testing
         #expect(Set([Location.savedSearch(URL(fileURLWithPath: "/a/b.savedSearch")), .savedSearch(URL(fileURLWithPath: "/a/x/../b.savedSearch"))]).count == 1)
         #expect(Location.computer != .recents)
     }
+
+    /// The same words in the same scope are two places when one is found by Spotlight and the other by
+    /// meaning; a search made without saying is Spotlight's.
+    @Test func aSearchsKindCountsAndIsSpotlightsUnlessSaid() {
+        let folder = URL(fileURLWithPath: "/fixtures/a", isDirectory: true)
+        let spotlight = Location.search("x", .folder(folder))
+        let meaning = Location.search("x", .folder(folder), nil, .semantic)
+        #expect(spotlight == .search("x", .folder(folder), nil, .spotlight))
+        #expect(spotlight.hashValue == Location.search("x", .folder(folder), nil, .spotlight).hashValue)
+        #expect(spotlight != meaning)
+        #expect(Set([spotlight, meaning, .search("x", .folder(URL(fileURLWithPath: "/fixtures/a/")), nil, .semantic)]).count == 2)
+        #expect(spotlight.searchKind == .spotlight)
+        #expect(meaning.searchKind == .semantic)
+        #expect(meaning.isSearch && spotlight.isSearch)
+        #expect(Location.recents.searchKind == nil)
+        #expect(Location.folder(folder).searchKind == nil)
+    }
 }

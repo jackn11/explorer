@@ -14,8 +14,9 @@ public enum Location: Sendable, Hashable {
     /// Everything carrying a tag, by the tag's name.
     case tag(String)
     /// What was typed into the search field, searched in a scope, narrowed by the criteria rows under the
-    /// search field when there are any. The text may be empty when there are rows.
-    case search(String, SearchArea, SearchFilter? = nil)
+    /// search field when there are any, and found the way the search's kind says: by Spotlight, or by
+    /// meaning. The text may be empty when there are rows.
+    case search(String, SearchArea, SearchFilter? = nil, SearchKind = .spotlight)
     /// AirDrop: not a list of files but a page from which files are sent to people nearby.
     case airDrop
     /// Network: the computers on the local network that share files; opening one connects to it. A page of
@@ -24,8 +25,6 @@ public enum Location: Sendable, Hashable {
     /// A smart folder: the search a `.savedSearch` file holds, run as the file says (its query, its
     /// scopes, its options).
     case savedSearch(URL)
-    /// Semantic Search (an experiment, 2026-11-26): a page where documents are looked for by meaning.
-    case semanticSearch
     /// Filing: a page of Explorer's own with what was proposed about where items belong, to review and file,
     /// and the record of every change to where items are (`ChangeLog`).
     case filing
@@ -36,13 +35,19 @@ public enum Location: Sendable, Hashable {
         return nil
     }
 
-    /// True for the places whose items are what a Spotlight search finds: Recents, Shared, a tag, a typed
-    /// search.
+    /// True for the places whose items are what a search finds, from folders all over the disk: Recents,
+    /// Shared, a tag, a smart folder and a typed search of either kind.
     public var isSearch: Bool {
         switch self {
         case .recents, .shared, .tag, .search, .savedSearch: return true
-        case .folder, .computer, .airDrop, .network, .semanticSearch, .filing: return false
+        case .folder, .computer, .airDrop, .network, .filing: return false
         }
+    }
+
+    /// How a typed search finds its items; nil for a place that is no typed search.
+    public var searchKind: SearchKind? {
+        if case .search(_, _, _, let kind) = self { return kind }
+        return nil
     }
 
     /// Two folder places are the same when their paths are, however the URLs were written
@@ -52,11 +57,11 @@ public enum Location: Sendable, Hashable {
         switch (left, right) {
         case (.folder(let a), .folder(let b)): return Self.key(a) == Self.key(b)
         case (.computer, .computer), (.recents, .recents), (.shared, .shared), (.airDrop, .airDrop), (.network, .network),
-             (.semanticSearch, .semanticSearch), (.filing, .filing): return true
+             (.filing, .filing): return true
         case (.tag(let a), .tag(let b)): return a == b
         case (.savedSearch(let a), .savedSearch(let b)): return Self.key(a) == Self.key(b)
-        case (.search(let a, let scopeA, let filterA), .search(let b, let scopeB, let filterB)):
-            return a == b && scopeA == scopeB && filterA == filterB
+        case (.search(let a, let scopeA, let filterA, let kindA), .search(let b, let scopeB, let filterB, let kindB)):
+            return a == b && scopeA == scopeB && filterA == filterB && kindA == kindB
         default: return false
         }
     }
@@ -72,14 +77,14 @@ public enum Location: Sendable, Hashable {
         case .tag(let name):
             hasher.combine(4)
             hasher.combine(name)
-        case .search(let text, let scope, let filter):
+        case .search(let text, let scope, let filter, let kind):
             hasher.combine(5)
             hasher.combine(text)
             hasher.combine(scope)
             hasher.combine(filter)
+            hasher.combine(kind)
         case .airDrop: hasher.combine(6)
         case .network: hasher.combine(8)
-        case .semanticSearch: hasher.combine(9)
         case .filing: hasher.combine(10)
         case .savedSearch(let url):
             hasher.combine(7)
@@ -150,6 +155,15 @@ public enum SearchArea: Sendable, Hashable {
             hasher.combine(urls.map(Location.key))
         }
     }
+}
+
+/// How a typed search finds things.
+public enum SearchKind: String, Sendable, Hashable, CaseIterable {
+    /// By Spotlight: names and contents, as Finder's search.
+    case spotlight
+    /// By meaning: the files whose passages or pictures come closest to what was asked, best first, from
+    /// the folders the semantic index reads.
+    case semantic
 }
 
 /// The four ways a window can show a location, with Finder's own four-character codes

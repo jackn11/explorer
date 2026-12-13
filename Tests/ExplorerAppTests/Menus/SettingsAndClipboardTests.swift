@@ -91,7 +91,7 @@ extension UITests {
             }
             func status() async -> SemanticIndexStatus { SemanticIndexStatus() }
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { SemanticIndexStatus() }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] { [] }
         }
 
         /// Pictures by what they show: the switch says what the search does now (it decides by itself

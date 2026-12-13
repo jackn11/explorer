@@ -130,8 +130,8 @@ extension BrowserWindowController {
         let item = sender as? NSMenuItem
         if let key = item?.representedObject as? SortKey { return key }
         if let raw = item?.representedObject as? String { return SortKey(rawValue: raw) }
-        if let tag = (sender as? any NSValidatedUserInterfaceItem)?.tag, SortKey.allCases.indices.contains(tag) {
-            return SortKey.allCases[tag]
+        if let tag = (sender as? any NSValidatedUserInterfaceItem)?.tag, SortKey.general.indices.contains(tag) {
+            return SortKey.general[tag]
         }
         return nil
     }
@@ -172,6 +172,12 @@ extension BrowserWindowController {
     /// use, so that it can be seen and changed).
     var groupKeys: [GroupKey] {
         GroupKey.offered(inCloud: showsCloudPlace || state.group == .sharedBy, acrossVolumes: showsSeveralDisks || state.group == .volume)
+    }
+
+    /// The orders Sort By offers here: Finder's, and before them Relevance where the matches of a search
+    /// by meaning are listed (nothing else is ranked).
+    var sortKeysOffered: [SortKey] {
+        state.location.searchKind == .semantic ? [.relevance] + SortKey.general : SortKey.general
     }
 
     /// Sorts by the sender's key; choosing the key already in use flips the direction. Icons that were put
@@ -813,9 +819,20 @@ extension BrowserWindowController {
             return content.iconPlacement?.isByHand == true
         case #selector(cleanUpBy(_:)):
             return content.iconPlacement?.isByHand == true
+        case #selector(toggleSemanticSearch(_:)):
+            // (Its line in the » menu of a narrow window is ticked while the button is lit.)
+            menuItem?.state = searchKindInForce == .semantic ? .on : .off
+            return services.semanticSearch != nil
         case #selector(sortBy(_:)):
+            let key = sortKey(of: item)
+            // Relevance is an order only where matches are ranked: elsewhere it is out of the menu.
+            if key == .relevance {
+                let ranked = sortKeysOffered.contains(.relevance)
+                menuItem?.isHidden = !ranked
+                guard ranked else { return false }
+            }
             // (With icons put by hand no key is in force.)
-            menuItem?.state = sortKey(of: item) == state.sort.key && content.iconPlacement?.isByHand != true ? .on : .off
+            menuItem?.state = key == state.sort.key && content.iconPlacement?.isByHand != true ? .on : .off
             return true
         case #selector(toggleHiddenFiles(_:)):
             menuItem?.state = state.showsHidden ? .on : .off

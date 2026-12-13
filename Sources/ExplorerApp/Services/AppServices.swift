@@ -89,9 +89,10 @@ public struct AppServices {
     /// Explorer follow Finder's again). The app reads Finder's preferences; tests have none unless one
     /// gives its own.
     public var finderPreferences: () -> FinderPreferences? = { nil }
-    /// Search by meaning (an experiment, 2026-11-26): the sidebar's Semantic Search row and its page are
-    /// there only where this is set. The app indexes a few of the user's folders with Apple's own model
-    /// (`LiveSemanticSearch`); tests have none unless one gives a stand-in, so nothing of the user's is read.
+    /// Search by meaning: the sidebar's Semantic Search row, the toolbar's button and the choice between
+    /// Spotlight and Semantic in a search's bar are there only where this is set. The app indexes the
+    /// folders chosen for it (`LiveSemanticSearch`); tests have none unless one gives a stand-in, so
+    /// nothing of the user's is read.
     public var semanticSearch: (any SemanticSearching)?
     /// The record of every change to where items are, and the proposals of where items belong (the Filing
     /// page); nil where there is none (most tests).
@@ -151,9 +152,10 @@ public struct AppServices {
         let tagColors = FinderTagColors(content: sidebar)
         // Counts only, for the log: what Finder's lists gave at this launch.
         LaunchFacts.recordSidebar(sidebar, volumes: { [weak volumes] in volumes?.volumes.count ?? 0 }, keeper: tagColors)
+        let sources = LiveSources(volumes: volumes, tagColors: tagColors, settings: settings)
         var services = AppServices(feedback: SystemFeedback(), pasteboard: .general, workspace: SystemWorkspace(),
                                    info: InfoWindows(), windows: ScreenWindowPresenter(), store: UserDefaults.standard, savesInterfaceState: true,
-                                   settings: settings, sources: LiveSources(volumes: volumes, tagColors: tagColors, settings: settings),
+                                   settings: settings, sources: sources,
                                    icons: SystemIcons(), places: SidebarPlaces(content: sidebar),
                                    tagColors: tagColors, quickLookPanel: SystemQuickLookPanel(),
                                    components: LiveComponents(sidebarContent: sidebar, volumes: volumes),
@@ -196,7 +198,7 @@ public struct AppServices {
         // The folders the search by meaning reads: the ones chosen in Settings, or the usual places for
         // documents.
         let support = SessionStore.defaultFile.deletingLastPathComponent()
-        services.semanticSearch = LiveSemanticSearch(
+        let semantic = LiveSemanticSearch(
             folders: SemanticSearchFolders.current(in: UserDefaults.standard),
             store: support.appendingPathComponent("SemanticIndex", isDirectory: true),
             // An open model trained for search, converted for Core ML, kept here: fetched once, the first
@@ -208,6 +210,9 @@ public struct AppServices {
             // that was chosen in Settings, or by itself when the disk has room to spare.
             pictures: SemanticSearchPictures.chosen(in: UserDefaults.standard),
             pictureDownload: SemanticModelDownload.pictures)
+        services.semanticSearch = semantic
+        // A typed search by meaning, shown as a place, asks the same index.
+        sources.semanticSearch = { semantic }
         return services
     }
 

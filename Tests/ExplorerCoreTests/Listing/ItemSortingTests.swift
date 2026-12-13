@@ -6,10 +6,10 @@ import Testing
 func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/made-up", directory: Bool = false,
                 package: Bool = false, hidden: Bool = false, kind: String? = nil, size: Int64? = nil,
                 modified: Date? = nil, created: Date? = nil, added: Date? = nil, opened: Date? = nil,
-                tags: [String] = []) -> FileItem {
+                tags: [String] = [], rank: Int? = nil) -> FileItem {
     FileItem(url: URL(fileURLWithPath: folder + "/" + name, isDirectory: directory), name: name, displayName: display ?? name,
              isDirectory: directory, isPackage: package, isHidden: hidden, size: directory ? nil : size,
-             created: created, modified: modified, added: added, lastOpened: opened, kind: kind, tags: tags)
+             created: created, modified: modified, added: added, lastOpened: opened, kind: kind, tags: tags, rank: rank)
 }
 
 @Suite struct ItemSortingTests {
@@ -54,9 +54,9 @@ func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/ma
     }
 
     @Test func everyKeyInBothDirections() {
-        let a = madeUpItem("a", kind: "Alias", size: 300, modified: day(3), created: day(1), added: day(2), opened: day(9), tags: ["Red"])
-        let b = madeUpItem("b", kind: "Folder", size: 20, modified: day(1), created: day(2), added: day(3), opened: day(7), tags: ["Blue", "Zed"])
-        let c = madeUpItem("c", kind: "PDF document", size: 1, modified: day(2), created: day(3), added: day(1), opened: day(8), tags: ["Green"])
+        let a = madeUpItem("a", kind: "Alias", size: 300, modified: day(3), created: day(1), added: day(2), opened: day(9), tags: ["Red"], rank: 2)
+        let b = madeUpItem("b", kind: "Folder", size: 20, modified: day(1), created: day(2), added: day(3), opened: day(7), tags: ["Blue", "Zed"], rank: 0)
+        let c = madeUpItem("c", kind: "PDF document", size: 1, modified: day(2), created: day(3), added: day(1), opened: day(8), tags: ["Green"], rank: 1)
         let items = [b, c, a]
         let expected: [(SortKey, [String])] = [
             (.name, ["a", "b", "c"]),
@@ -67,6 +67,7 @@ func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/ma
             (.dateAdded, ["c", "a", "b"]),
             (.dateLastOpened, ["b", "c", "a"]),
             (.tags, ["b", "c", "a"]),               // Blue, Green, Red: the first tag counts
+            (.relevance, ["b", "c", "a"]),          // 0, 1, 2: the best match first
         ]
         #expect(Set(expected.map(\.0)) == Set(SortKey.allCases))
         for (key, ascending) in expected {
@@ -83,8 +84,8 @@ func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/ma
     }
 
     @Test func itemsWithoutAValueGoLastInBothDirections() {
-        let withValue1 = madeUpItem("m", kind: "A", size: 5, modified: day(1), created: day(1), added: day(1), opened: day(1), tags: ["A"])
-        let withValue2 = madeUpItem("n", kind: "B", size: 9, modified: day(2), created: day(2), added: day(2), opened: day(2), tags: ["B"])
+        let withValue1 = madeUpItem("m", kind: "A", size: 5, modified: day(1), created: day(1), added: day(1), opened: day(1), tags: ["A"], rank: 4)
+        let withValue2 = madeUpItem("n", kind: "B", size: 9, modified: day(2), created: day(2), added: day(2), opened: day(2), tags: ["B"], rank: 7)
         let without1 = madeUpItem("z")
         let without2 = madeUpItem("a")
         let folder = madeUpItem("k", directory: true, kind: "A", modified: day(1), created: day(1), added: day(1), opened: day(1), tags: ["A"])
@@ -100,7 +101,7 @@ func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/ma
     }
 
     @Test func theNameBreaksTiesAlwaysAToZ() {
-        let items = ["c", "a", "b"].map { madeUpItem($0, kind: "Same", size: 7, modified: day(1), created: day(1), added: day(1), opened: day(1), tags: ["Same"]) }
+        let items = ["c", "a", "b"].map { madeUpItem($0, kind: "Same", size: 7, modified: day(1), created: day(1), added: day(1), opened: day(1), tags: ["Same"], rank: 3) }
         for key in SortKey.allCases where key != .name {
             #expect(names(items, SortRule(key: key, ascending: true)) == ["a", "b", "c"], "\(key) ascending")
             #expect(names(items, SortRule(key: key, ascending: false)) == ["a", "b", "c"], "\(key) descending")
@@ -125,6 +126,22 @@ func madeUpItem(_ name: String, display: String? = nil, in folder: String = "/ma
                         == names(items, SortRule(key: key, ascending: ascending, foldersFirst: false)), "\(key)")
             }
         }
+    }
+
+    /// A ranking search's order: the best match (rank 0) first, the items without a rank after every item
+    /// with one in both directions, equal ranks by name A to Z; folders are not put first. The key comes
+    /// last in Sort By's list, out of the keys every place offers.
+    @Test func relevanceGoesByRankTheBestFirst() {
+        let items = [madeUpItem("Quarterly notes", rank: 3), madeUpItem("unranked z"), madeUpItem("Budget", rank: 0),
+                     madeUpItem("archive", directory: true, rank: 3), madeUpItem("unranked a"), madeUpItem("Invoice 10", rank: 1),
+                     madeUpItem("Invoice 9", rank: 1)]
+        #expect(names(items, SortRule(key: .relevance)) == ["Budget", "Invoice 9", "Invoice 10", "archive", "Quarterly notes", "unranked a", "unranked z"])
+        #expect(names(items, SortRule(key: .relevance, ascending: false)) == ["archive", "Quarterly notes", "Invoice 9", "Invoice 10", "Budget", "unranked a", "unranked z"])
+        #expect(names(items, SortRule(key: .relevance, foldersFirst: true)) == names(items, SortRule(key: .relevance)))
+        #expect(SortRule(key: .relevance).ascending)
+        #expect(SortKey.allCases.last == .relevance)
+        #expect(SortKey.general == Array(SortKey.allCases.dropLast()))
+        #expect(!SortKey.general.contains(.relevance))
     }
 
     @Test func theOrderIsTotalAndRepeatable() {

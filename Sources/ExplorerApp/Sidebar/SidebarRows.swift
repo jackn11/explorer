@@ -14,6 +14,12 @@ nonisolated enum SidebarRowAction: Equatable, Sendable {
     case unavailable
 }
 
+nonisolated extension Location {
+    /// The place behind the sidebar's Semantic Search row: a search by meaning with nothing typed yet. The
+    /// row stays the highlighted one for as long as the window shows a search by meaning.
+    static let semanticSearchStart = Location.search("", .thisMac, nil, .semantic)
+}
+
 /// The places behind sidebar rows that have no path in Finder's lists, and what each row does.
 nonisolated struct SidebarDestinations: Sendable {
     /// The user's home folder.
@@ -40,7 +46,7 @@ nonisolated struct SidebarDestinations: Sendable {
     func action(for item: SidebarItem) -> SidebarRowAction {
         switch item.kind {
         case .recents: return .show(.recents)
-        case .semanticSearch: return .show(.semanticSearch)
+        case .semanticSearch: return .show(.semanticSearchStart)
         case .filing: return .show(.filing)
         case .shared: return .show(.shared)
         case .computer: return .show(.computer)
