@@ -17,7 +17,7 @@ extension UITests {
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus {
                 SemanticIndexStatus()
             }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] { [] }
         }
 
         private func frame(_ view: NSView) -> NSRect { view.convert(view.bounds, to: nil) }

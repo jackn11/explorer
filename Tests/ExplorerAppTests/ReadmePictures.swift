@@ -35,7 +35,7 @@ extension UITests {
                 return status
             }
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { await status() }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] {
                 let documents = ReadmePictures.root.appendingPathComponent("Documents")
                 let downloads = ReadmePictures.root.appendingPathComponent("Downloads")
                 return [

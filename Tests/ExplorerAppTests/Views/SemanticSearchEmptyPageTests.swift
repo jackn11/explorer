@@ -25,7 +25,7 @@ extension UITests {
                 await status()
             }
 
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] {
                 guard query.contains("choir") else { return [] }
                 return [SemanticMatch(url: URL(fileURLWithPath: "/fixtures/Choir/Concert seating.docx"), score: 0.71, snippet: "The altos sit behind the piano"),
                         SemanticMatch(url: URL(fileURLWithPath: "/fixtures/Choir/Tea rota.txt"), score: 0.33, snippet: "Bring cups on Thursday")]

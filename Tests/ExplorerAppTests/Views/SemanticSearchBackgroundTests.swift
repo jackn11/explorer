@@ -28,7 +28,7 @@ extension UITests {
 
             func status() async -> SemanticIndexStatus { lock.withLock { held } }
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { await status() }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] {
                 lock.withLock {
                     queries.append(query)
                     return found

@@ -45,7 +45,7 @@ extension UITests {
                 await status()
             }
 
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] {
                 lock.withLock { asked.append(query) }
                 return []
             }
