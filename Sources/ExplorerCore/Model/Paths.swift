@@ -121,6 +121,36 @@ public enum Paths {
         (try? URL(fileURLWithPath: path).resourceValues(forKeys: [.isPackageKey]))?.isPackage ?? false
     }
 
+    /// The deepest folder that holds every one of these folders: the folder itself when they are all the same
+    /// one, their parent when they lie side by side, "/" when they share nothing nearer. Nil when there are
+    /// none, or when one of them is not an absolute path. Pure: the paths are compared name by name, as written.
+    public static func sharedFolder(_ folders: [String]) -> String? {
+        var shared: [String]?
+        for folder in folders {
+            guard folder.hasPrefix("/") else { return nil }
+            let names = URL(fileURLWithPath: folder).standardized.pathComponents.filter { $0 != "/" }
+            guard let soFar = shared else {
+                shared = names
+                continue
+            }
+            shared = zip(soFar, names).prefix { $0.0 == $0.1 }.map { $0.0 }
+        }
+        return shared.map { "/" + $0.joined(separator: "/") }
+    }
+
+    /// The folder at this path when it is there, or else the nearest folder above it that is: where to begin
+    /// looking for a folder that may not have been made yet. Nil for a path that is not absolute. Touches the
+    /// disk: call it off the main thread.
+    public static func nearestFolder(_ path: String) -> String? {
+        guard path.hasPrefix("/") else { return nil }
+        var path = URL(fileURLWithPath: path).standardized.path
+        while !isDirectory(path) {
+            guard path != "/" else { return nil }
+            path = (path as NSString).deletingLastPathComponent
+        }
+        return path
+    }
+
     /// Where Return should take the window, or nil when nothing exists at what was typed. A folder is
     /// opened; a file, or an app or other package typed without a trailing "/", is selected in its folder.
     /// Touches the disk: call it off the main thread.
