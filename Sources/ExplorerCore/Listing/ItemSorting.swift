@@ -11,6 +11,8 @@ import Foundation
 /// - `foldersFirst` puts folders above files, in both directions, and only when sorting by name (Finder's
 ///   setting reads "Keep folders on top: In windows when sorting by name"). A package is a file here.
 /// - Tags sort by the item's first tag name.
+/// - Relevance sorts by the item's place among a ranking search's results (`FileItem.rank`), the best
+///   first when ascending; an item without one comes after every item with one, as for any other key.
 ///
 /// The order is total: two different items never compare as equal (the name on disk and then the path
 /// decide when everything shown is equal), so a list sorted this way has exactly one arrangement and an
@@ -40,6 +42,8 @@ public enum ItemSorting {
             byKey = values(a.size, b.size, ascending: order.ascending, natural)
         case .tags:
             byKey = values(a.tags.first, b.tags.first, ascending: order.ascending) { $0.localizedStandardCompare($1) }
+        case .relevance:
+            byKey = values(a.rank, b.rank, ascending: order.ascending, natural)
         }
         if byKey != .orderedSame { return byKey }
 

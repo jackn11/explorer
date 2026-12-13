@@ -581,6 +581,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         case .dateCreated: return "Date Created"
         case .size: return "Size"
         case .tags: return "Tags"
+        case .relevance: return "Relevance"
         }
     }
 
@@ -661,7 +662,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
             menu.addItem(entry)
         }
         if sorting {
-            for key in SortKey.allCases {
+            for key in SortKey.general {
                 add(Self.title(of: key), #selector(BrowserWindowController.sortBy(_:)), key.rawValue, ticked: key == owner.state.sort.key)
             }
         } else {

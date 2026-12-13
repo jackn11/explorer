@@ -133,7 +133,7 @@ extension FileItem {
                             isApplication: isApplication, isSymbolicLink: isSymbolicLink, isAliasFile: isAliasFile, isHidden: isHidden,
                             isLocked: isLocked, isVolume: isVolume, size: size, allocatedSize: allocatedSize, created: created,
                             modified: modified, added: added, lastOpened: lastOpened, contentType: contentType, kind: kind,
-                            tags: tags, labelNumber: labelNumber, cloud: cloud, identity: identity)
+                            tags: tags, labelNumber: labelNumber, cloud: cloud, identity: identity, rank: rank)
         copy.linksToFolder = linksToFolder
         return copy
     }
