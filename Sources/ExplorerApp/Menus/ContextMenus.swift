@@ -37,7 +37,8 @@ enum ContextMenus {
             _ = add("Get Info", #selector(BrowserWindowController.getInfo(_:)))
             menu.addItem(.separator())
             let sort = NSMenu(title: "Sort By")
-            for (title, key, _) in MainMenu.sortKeys {
+            for key in window.sortKeysOffered {
+                let title = BrowserToolbarController.title(of: key)
                 let entry = NSMenuItem(title: title, action: #selector(BrowserWindowController.sortBy(_:)), keyEquivalent: "")
                 entry.representedObject = key.rawValue
                 entry.target = window

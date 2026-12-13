@@ -174,6 +174,12 @@ extension BrowserWindowController {
         GroupKey.offered(inCloud: showsCloudPlace || state.group == .sharedBy, acrossVolumes: showsSeveralDisks || state.group == .volume)
     }
 
+    /// The orders Sort By offers here: Finder's, and before them Relevance where the matches of a search
+    /// by meaning are listed (nothing else is ranked).
+    var sortKeysOffered: [SortKey] {
+        state.location.searchKind == .semantic ? [.relevance] + SortKey.general : SortKey.general
+    }
+
     /// Sorts by the sender's key; choosing the key already in use flips the direction. Icons that were put
     /// by hand are kept sorted again (by that key, in the direction it has).
     @objc public func sortBy(_ sender: Any?) {
@@ -814,8 +820,15 @@ extension BrowserWindowController {
         case #selector(cleanUpBy(_:)):
             return content.iconPlacement?.isByHand == true
         case #selector(sortBy(_:)):
+            let key = sortKey(of: item)
+            // Relevance is an order only where matches are ranked: elsewhere it is out of the menu.
+            if key == .relevance {
+                let ranked = sortKeysOffered.contains(.relevance)
+                menuItem?.isHidden = !ranked
+                guard ranked else { return false }
+            }
             // (With icons put by hand no key is in force.)
-            menuItem?.state = sortKey(of: item) == state.sort.key && content.iconPlacement?.isByHand != true ? .on : .off
+            menuItem?.state = key == state.sort.key && content.iconPlacement?.isByHand != true ? .on : .off
             return true
         case #selector(toggleHiddenFiles(_:)):
             menuItem?.state = state.showsHidden ? .on : .off

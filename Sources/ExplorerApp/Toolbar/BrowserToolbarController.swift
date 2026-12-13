@@ -674,7 +674,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
             menu.addItem(entry)
         }
         if sorting {
-            for key in SortKey.general {
+            for key in owner.sortKeysOffered {
                 add(Self.title(of: key), #selector(BrowserWindowController.sortBy(_:)), key.rawValue, ticked: key == owner.state.sort.key)
             }
         } else {
