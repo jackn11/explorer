@@ -48,6 +48,5 @@ import Testing
         #expect(meaning.isSearch && spotlight.isSearch)
         #expect(Location.recents.searchKind == nil)
         #expect(Location.folder(folder).searchKind == nil)
-        #expect(Location.semanticSearch.searchKind == nil)
     }
 }

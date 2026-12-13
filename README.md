@@ -82,8 +82,13 @@ Explorer asks for what a feature needs, when it first needs it:
 
 ### Semantic Search
 
-Semantic Search is in the sidebar. It reads your Documents, Desktop and Downloads folders, or the folders
-you choose with the **Folders…** button on its page, the files you opened or changed most recently first.
+Type in the search field as always and choose **Semantic** in the bar under the toolbar, or click the
+button right of the search field: the files found are listed in the same views as any search, the best
+match first. **Spotlight**, in the same bar, searches as Finder does. The choice is kept for the searches
+that follow, and Semantic Search in the sidebar starts one.
+
+It reads your Documents, Desktop and Downloads folders, or the folders you choose with the **Folders…**
+button in that bar, the files you opened or changed most recently first.
 It reads in the background, on the Neural Engine, so it takes little of the processor, and more gently
 still in Low Power Mode. It takes up to 20,000 files; where the folders hold more, documents, pictures and
 videos are chosen before source code and data files.

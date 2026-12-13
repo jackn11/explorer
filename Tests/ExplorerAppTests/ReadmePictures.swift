@@ -5,7 +5,7 @@ import Testing
 @testable import ExplorerApp
 
 extension UITests {
-    /// Pictures of Explorer's real window in each view and on the Semantic Search page, over a folder of
+    /// Pictures of Explorer's real window in each view and of a search by meaning, over a folder of
     /// made-up files with a made-up sidebar, so that nothing of whoever runs it is shown. The README shows two
     /// of them, the column view and Semantic Search, and one of the Filing page, which `FilingPictures` takes
     /// in the same run: `scripts/readme-pictures.sh` puts those three in `docs/images`.
@@ -74,12 +74,13 @@ extension UITests {
             let volumes = VolumeMonitor()
             volumes.start()
             let tagColors = FinderTagColors(content: sidebar)
-            world.services.sources = LiveSources(volumes: volumes, tagColors: tagColors)
+            let demo = DemoSearch()
+            world.services.sources = LiveSources(volumes: volumes, tagColors: tagColors, semanticSearch: { demo })
             world.services.icons = SystemIcons()
             world.services.places = SidebarPlaces(content: sidebar, home: Self.root)
             world.services.tagColors = tagColors
             world.services.components = LiveComponents(sidebarContent: sidebar, volumes: volumes, home: Self.root)
-            world.services.semanticSearch = DemoSearch()
+            world.services.semanticSearch = demo
 
             let controller = BrowserWindowController(services: world.services, location: .folder(documents), places: SystemPlaces(home: Self.root))
             let window = try #require(controller.window as? ExplorerWindow)
@@ -138,16 +139,17 @@ extension UITests {
             controller.content.select([photos.appendingPathComponent("Harbour.png")])
             try await take("4-gallery")
 
-            // Search by meaning (from list view, which has no preview pane: the passages have the room).
+            // Search by meaning: a question typed in the search field, its matches in the list, best first.
             controller.setViewStyle(.list)
-            controller.open(.semanticSearch)
-            let page = try #require(controller.content as? SemanticSearchViewController)
-            _ = await HiddenWindows.waitUntil { page.building == nil && page.status.revision == 1 }
-            page.take(query: "where are we staying in Lisbon")
-            await page.searching?.value
-            page.table.selectRowIndexes([0], byExtendingSelection: false)
+            controller.open(.folder(documents))
+            await loaded()
+            controller.searchWith(.semantic)
+            controller.search("where are we staying in Lisbon")
+            _ = await HiddenWindows.waitUntil(15) { controller.content.summary.state == .loaded && controller.content.summary.itemCount == 4 }
+            _ = await HiddenWindows.waitUntil { controller.scopeBar.note == "23 documents" }
+            controller.content.select([documents.appendingPathComponent("Trip to Lisbon.pdf")])
             // The keyboard in the list of matches, as after a click on the first one.
-            window.makeFirstResponder(page.table)
+            window.makeFirstResponder(try #require(controller.content as? ListViewController).outline)
             try await take("5-semantic-search")
             controller.window?.close()
         }

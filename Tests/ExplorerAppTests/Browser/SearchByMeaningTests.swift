@@ -118,7 +118,7 @@ extension UITests {
             let (world, _) = world()
             let (controller, _) = makeBrowser(world)
             controller.search("budget")
-            let rows = SearchCriterion.all([.row(SearchRow(attribute: .kind, comparison: .is, value: .kind(.pdf)))])
+            let rows = SearchCriterion.all([.kind(.pdf)])
             controller.scopeBar.criteria.show(rows)
             controller.applyCriteria()
             controller.searchIn(.network)
@@ -276,26 +276,40 @@ extension UITests {
             let item = NSMenuItem(title: "Relevance", action: #selector(BrowserWindowController.sortBy(_:)), keyEquivalent: "")
             item.representedObject = SortKey.relevance.rawValue
             #expect(controller.sortKeysOffered == SortKey.general)
-            #expect(!controller.validateMenuItem(item) && item.isHidden)
+            #expect(!controller.validateUserInterfaceItem(item) && item.isHidden)
             controller.search("choir")
-            #expect(!controller.validateMenuItem(item) && item.isHidden)
+            #expect(!controller.validateUserInterfaceItem(item) && item.isHidden)
 
             controller.searchWith(.semantic)
             #expect(controller.sortKeysOffered == [.relevance] + SortKey.general)
-            #expect(controller.validateMenuItem(item) && !item.isHidden && item.state == .on)
+            #expect(controller.validateUserInterfaceItem(item) && !item.isHidden && item.state == .on)
             let name = NSMenuItem(title: "Name", action: #selector(BrowserWindowController.sortBy(_:)), keyEquivalent: "")
             name.representedObject = SortKey.name.rawValue
             controller.sortBy(name)
             #expect(controller.state.sort.key == .name)
-            #expect(controller.validateMenuItem(item) && item.state == .off)
+            #expect(controller.validateUserInterfaceItem(item) && item.state == .off)
             controller.sortBy(item)
             #expect(controller.state.sort.key == .relevance)
+            // The background's menu lists it first there, and not in Spotlight's search.
+            func offered() -> [String] {
+                ContextMenus.menu(for: [], in: controller).item(withTitle: "Sort By")?.submenu?.items.map(\.title) ?? []
+            }
+            #expect(offered().first == "Relevance" && offered().count == 9)
+            controller.searchWith(.spotlight)
+            #expect(offered().first == "Name" && offered().count == 8)
+            controller.searchWith(.semantic)
 
-            // The main menu has the item, out of sight until it is validated in such a search.
-            let sort = try #require(MainMenu.build().items.compactMap(\.submenu).first { $0.title == "View" }?
-                .items.first { $0.title == "Sort By" }?.submenu)
+            // The main menu has the item, out of sight until the menu asks about it in such a search.
+            // (A menu asks about its items before it opens, the ones out of sight too.)
+            let sort = try #require(MainMenu.make().item(withTitle: "View")?.submenu?.item(withTitle: "Sort By")?.submenu)
             let inMenu = try #require(sort.items.first { $0.representedObject as? String == SortKey.relevance.rawValue })
             #expect(inMenu.title == "Relevance" && inMenu.isHidden)
+            inMenu.target = controller
+            sort.update()
+            #expect(!inMenu.isHidden && inMenu.isEnabled)
+            controller.endSearch()
+            sort.update()
+            #expect(inMenu.isHidden)
             controller.window?.close()
         }
 
@@ -382,24 +396,6 @@ extension UITests {
             controller.searchFieldTextChanged("altos")
             #expect(search.prepared == 1 && controller.location == start)
             #expect(await HiddenWindows.waitUntil { controller.location == .search("altos", .thisMac, nil, .semantic) })
-            controller.window?.close()
-        }
-
-        /// The bar's "Folders…" opens the folders that are read, by themselves.
-        @Test func theBarsFoldersButtonOpensTheFolders() throws {
-            defer { HiddenWindows.closeAll() }
-            let (world, _) = world()
-            world.windows.parksWindows = true
-            let (controller, _) = makeBrowser(world)
-            controller.showSemanticSearch()
-            let button = controller.scopeBar.foldersButton
-            #expect(!button.isHidden && button.title == "Folders…")
-            #expect(button.sendAction(button.action, to: button.target))
-            #expect(world.windows.problems.isEmpty)
-            let shown = try #require(world.windows.shown.first)
-            #expect(shown === SemanticFoldersWindowController.shared?.window)
-            #expect(SemanticFoldersWindowController.shared?.folders.map(\.path) == ["/fixtures/Choir"])
-            try HiddenWindows.checkNothingVisible()
             controller.window?.close()
         }
 

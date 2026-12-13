@@ -25,8 +25,6 @@ public enum Location: Sendable, Hashable {
     /// A smart folder: the search a `.savedSearch` file holds, run as the file says (its query, its
     /// scopes, its options).
     case savedSearch(URL)
-    /// Semantic Search (an experiment, 2026-11-26): a page where documents are looked for by meaning.
-    case semanticSearch
     /// Filing: a page of Explorer's own with what was proposed about where items belong, to review and file,
     /// and the record of every change to where items are (`ChangeLog`).
     case filing
@@ -42,7 +40,7 @@ public enum Location: Sendable, Hashable {
     public var isSearch: Bool {
         switch self {
         case .recents, .shared, .tag, .search, .savedSearch: return true
-        case .folder, .computer, .airDrop, .network, .semanticSearch, .filing: return false
+        case .folder, .computer, .airDrop, .network, .filing: return false
         }
     }
 
@@ -59,7 +57,7 @@ public enum Location: Sendable, Hashable {
         switch (left, right) {
         case (.folder(let a), .folder(let b)): return Self.key(a) == Self.key(b)
         case (.computer, .computer), (.recents, .recents), (.shared, .shared), (.airDrop, .airDrop), (.network, .network),
-             (.semanticSearch, .semanticSearch), (.filing, .filing): return true
+             (.filing, .filing): return true
         case (.tag(let a), .tag(let b)): return a == b
         case (.savedSearch(let a), .savedSearch(let b)): return Self.key(a) == Self.key(b)
         case (.search(let a, let scopeA, let filterA, let kindA), .search(let b, let scopeB, let filterB, let kindB)):
@@ -87,7 +85,6 @@ public enum Location: Sendable, Hashable {
             hasher.combine(kind)
         case .airDrop: hasher.combine(6)
         case .network: hasher.combine(8)
-        case .semanticSearch: hasher.combine(9)
         case .filing: hasher.combine(10)
         case .savedSearch(let url):
             hasher.combine(7)

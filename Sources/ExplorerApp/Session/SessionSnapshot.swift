@@ -123,7 +123,6 @@ public nonisolated struct SessionSnapshot: Codable, Equatable, Sendable {
             case .shared: kind = "shared"
             case .airDrop: kind = "airdrop"
             case .network: kind = "network"
-            case .semanticSearch: kind = "semanticsearch"
             case .filing: kind = "filing"
             case .savedSearch(let url):
                 kind = "savedsearch"

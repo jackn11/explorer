@@ -93,7 +93,7 @@ final class LiveSources: ItemSourceProviding {
                         tagColors: any TagColorProviding) -> SpotlightRequest? {
         let request: SpotlightRequest
         switch location {
-        case .folder, .computer, .airDrop, .network, .savedSearch, .semanticSearch, .filing:
+        case .folder, .computer, .airDrop, .network, .savedSearch, .filing:
             return nil
         case .recents:
             request = recents

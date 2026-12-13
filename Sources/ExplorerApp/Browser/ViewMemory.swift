@@ -107,7 +107,7 @@ struct ViewMemory {
         case .search(_, _, _, .semantic): return "searches by meaning"
         case .search: return "searches"
         case .computer: return "computer"
-        case .airDrop, .network, .semanticSearch, .filing: return nil
+        case .airDrop, .network, .filing: return nil
         }
     }
 

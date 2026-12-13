@@ -51,13 +51,15 @@ extension UITests {
             }
         }
 
-        /// Where Semantic Search exists, its button stands right of the search field. It goes to the page with the words the search field holds, looked for there at
-        /// once; with no words the page just opens. Without the service there is no button.
-        @Test func theButtonRightOfTheSearchFieldGoesToSemanticSearchWithTheFieldsWords() async throws {
+        /// Where files can be searched by meaning, a button right of the search field switches that on and
+        /// off, and is lit while it is on. On, with words in the field: they are looked for by meaning, in
+        /// the window's own file view. Off again: Spotlight looks for the same words. On with nothing typed:
+        /// a search by meaning with nothing in it, the keyboard in the search field; off again, the window
+        /// is back where it was. Without the service there is no button.
+        @Test func theButtonRightOfTheSearchFieldSwitchesSearchingByMeaningOnAndOff() async throws {
             defer { HiddenWindows.closeAll() }
             let world = TestWorld()
-            let search = QuietSemanticSearch()
-            world.services.semanticSearch = search
+            world.services.semanticSearch = QuietSemanticSearch()
             let (controller, _) = makeBrowser(world)
             controller.searchDelay = .seconds(30)
             let window = try #require(controller.window as? ExplorerWindow)
@@ -70,43 +72,81 @@ extension UITests {
             // (The same with the address bar in the toolbar.)
             #expect(Array(BrowserToolbarController.defaultItemsWithSemanticSearch.suffix(2))
                     == [BrowserToolbarController.search, BrowserToolbarController.semanticSearch])
-            let button = try #require(toolbar.items.last)
+            // A button that stays lit: a group of one, never folded into a menu.
+            let button = try #require(toolbar.items.last as? NSToolbarItemGroup)
+            #expect(button === controller.toolbarController.semanticItem)
             #expect(button.label == "Semantic Search")
             #expect(button.toolTip?.hasPrefix("Semantic Search") == true)
-            #expect(button.image != nil && button.isBordered)
+            #expect(button.subitems.count == 1 && button.subitems.first?.image != nil)
+            #expect(button.selectionMode == .selectAny && button.controlRepresentation == .expanded)
             #expect(button.target === controller)
-            #expect(button.action == #selector(BrowserWindowController.showSemanticSearch(_:)))
-            #expect(controller.validateUserInterfaceItem(button))
+            #expect(button.action == #selector(BrowserWindowController.toggleSemanticSearch(_:)))
+            #expect(!button.isSelected(at: 0))
+            let start = folderPlace("/fixtures/a")
 
-            // Words typed in the usual field, then the button: the page looks for them.
+            // Words typed in the usual field, then the button: they are looked for by meaning.
             let bar = controller.toolbarController
             let field = try #require(bar.searchItem?.searchField)
             field.stringValue = "choir seating plan"
             bar.controlTextDidChange(Notification(name: NSControl.textDidChangeNotification, object: field))
-            controller.showSemanticSearch(button)
-            #expect(controller.location == .semanticSearch)
-            let page = try #require(controller.content as? SemanticSearchViewController)
-            #expect(page.field.stringValue == "choir seating plan")
-            // (The page may look for them again once it has read its index: the same words, nothing else.)
-            #expect(await HiddenWindows.waitUntil { search.queries.contains("choir seating plan") })
-            // The usual field is empty again.
-            #expect(field.stringValue.isEmpty)
+            #expect(controller.location == start)
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == .search("choir seating plan", .thisMac, nil, .semantic))
+            #expect(controller.showsFiles)
+            #expect(button.isSelected(at: 0))
+            #expect(field.stringValue == "choir seating plan")
+            // Off: Spotlight looks for the same words, in the same place, with no step in the history.
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == .search("choir seating plan", .thisMac))
+            #expect(!button.isSelected(at: 0))
+            #expect(field.stringValue == "choir seating plan")
+            #expect(controller.history.backList.map(\.location) == [start])
+            // On again, in the search: by meaning again.
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == .search("choir seating plan", .thisMac, nil, .semantic))
+            #expect(button.isSelected(at: 0))
 
-            // From a folder with nothing typed: the page opens and nothing is looked for.
-            controller.open(folderPlace("/fixtures/a"))
-            controller.showSemanticSearch(button)
-            #expect(controller.location == .semanticSearch)
-            let again = try #require(controller.content as? SemanticSearchViewController)
-            #expect(again.field.stringValue.isEmpty)
+            // It stays on when the search is over: what is typed next is looked for by meaning.
+            controller.endSearch()
+            #expect(controller.location == start && button.isSelected(at: 0))
+            controller.search("tea rota")
+            #expect(controller.location == .search("tea rota", .thisMac, nil, .semantic))
+            controller.endSearch()
+            // Off while a folder is shown: nothing moves, and what is typed next is Spotlight's.
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == start && !button.isSelected(at: 0))
+
+            // On with nothing typed: a search by meaning with nothing in it, and the keyboard in the field.
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == .search("", .thisMac, nil, .semantic))
+            #expect(button.isSelected(at: 0))
+            #expect(window.tab.title == "Semantic Search")
+            #expect(field.currentEditor() != nil)
+            // Off with nothing typed: back where the window was.
+            controller.toggleSemanticSearch(button)
+            #expect(controller.location == start && !button.isSelected(at: 0))
+
+            // What is chosen in one window is what every window's button shows.
+            let (second, _) = makeBrowser(world, at: "/fixtures/b")
+            let other = try #require(second.window as? ExplorerWindow)
+            try HiddenWindows.show(other, .offDisplay, size: NSSize(width: 1400, height: 600))
             await HiddenWindows.settle(0.2)
-            #expect(Set(search.queries) == ["choir seating plan"])
+            let otherButton = try #require(second.toolbarController.semanticItem)
+            #expect(!otherButton.isSelected(at: 0))
+            controller.searchWith(.semantic)
+            #expect(button.isSelected(at: 0) && otherButton.isSelected(at: 0))
+            controller.searchWith(.spotlight)
+            #expect(!button.isSelected(at: 0) && !otherButton.isSelected(at: 0))
+            second.window?.close()
 
             // Without the service: no button (the first test of this suite), and the command does nothing.
             let plain = TestWorld()
-            let (other, _) = makeBrowser(plain)
-            other.showSemanticSearch(nil)
-            #expect(other.location == folderPlace("/fixtures/a"))
-            other.window?.close()
+            let (none, _) = makeBrowser(plain)
+            none.toggleSemanticSearch(nil)
+            #expect(none.location == start)
+            #expect(none.toolbarController.semanticItem == nil)
+            none.window?.close()
+            try HiddenWindows.checkNothingVisible()
             controller.window?.close()
         }
 
@@ -158,6 +198,17 @@ extension UITests {
             await HiddenWindows.settle(0.4)
             try HiddenWindows.checkNothingVisible()
             try HiddenWindows.saveSnapshot(window, named: "toolbar-semantic-search-button")
+            // Lit, with the bar of a search by meaning under the toolbar.
+            controller.searchWith(.semantic)
+            controller.search("where the altos sit")
+            await HiddenWindows.settle(0.6)
+            try HiddenWindows.checkNothingVisible()
+            try HiddenWindows.saveSnapshot(window, named: "toolbar-semantic-search-button-lit")
+            // And in the narrowest window there is.
+            window.setContentSize(NSSize(width: BrowserWindowController.minimumWidth, height: 420))
+            await HiddenWindows.settle(0.6)
+            try HiddenWindows.checkNothingVisible()
+            try HiddenWindows.saveSnapshot(window, named: "toolbar-semantic-search-button-lit-narrow")
             controller.window?.close()
         }
 

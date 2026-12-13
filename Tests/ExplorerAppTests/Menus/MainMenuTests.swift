@@ -157,10 +157,14 @@ extension UITests {
         @Test func sortByListsFindersEightKeys() {
             let sort = MainMenu.make().item(withTitle: "View")?.submenu?.item(withTitle: "Sort By")?.submenu
             // Finder's None and Snap to Grid come first (icons put by hand, in icon view), then the keys.
-            #expect(sort?.items.map(\.title) == ["None", "Snap to Grid", "", "Name", "Kind", "Date Last Opened", "Date Added", "Date Modified",
-                                                  "Date Created", "Size", "Tags"])
-            #expect(sort?.items.compactMap { $0.representedObject as? String } == ["free", "grid", "name", "kind", "dateLastOpened", "dateAdded",
-                                                                                   "dateModified", "dateCreated", "size", "tags"])
+            let inMenu = sort?.items.filter { !$0.isHidden }
+            #expect(inMenu?.map(\.title) == ["None", "Snap to Grid", "", "Name", "Kind", "Date Last Opened", "Date Added", "Date Modified",
+                                             "Date Created", "Size", "Tags"])
+            #expect(inMenu?.compactMap { $0.representedObject as? String } == ["free", "grid", "name", "kind", "dateLastOpened", "dateAdded",
+                                                                              "dateModified", "dateCreated", "size", "tags"])
+            // (Before the keys, out of the menu until the matches of a search by meaning are shown: Relevance.)
+            #expect(sort?.items.filter(\.isHidden).map(\.title) == ["Relevance"])
+            #expect(sort?.items.firstIndex { $0.isHidden } == 3)
             #expect(sort?.item(withTitle: "None")?.action == #selector(BrowserWindowController.arrangeIcons(_:)))
             // Clean Up and Clean Up By follow Sort By.
             let view = MainMenu.make().item(withTitle: "View")?.submenu

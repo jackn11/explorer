@@ -965,7 +965,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     public func searchIn(_ area: SearchArea) {
         guard case .search(let words, let shown, _, let kind) = state.location, shown != area else { return }
         pendingCriteria?.cancel()
-        state.go(to: .search(words, area, currentFilter(), kind), as: .relocated)
+        // (Rows and tokens narrow Spotlight's searches only.)
+        state.go(to: .search(words, area, kind == .semantic ? nil : currentFilter(), kind), as: .relocated)
     }
 
     /// "Other…" in the scope bar: the user chooses the places to search (one or several folders), and the
@@ -1004,7 +1005,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     func applyCriteria() {
         pendingCriteria?.cancel()
         pendingCriteria = nil
-        guard case .search(let words, let area, let shown, let kind) = state.location else { return }
+        guard case .search(let words, let area, let shown, let kind) = state.location, kind == .spotlight else { return }
         let rows = currentFilter()
         guard rows != shown else { return }
         state.go(to: .search(words, area, rows, kind), as: .relocated)

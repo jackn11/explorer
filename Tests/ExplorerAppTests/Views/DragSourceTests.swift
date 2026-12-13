@@ -88,18 +88,6 @@ extension UITests {
             #expect(operations(in: try allowed(by: strip.collection)) == Self.asFinder)
         }
 
-        /// The matches of a Semantic Search are files like any others. (A table lets nothing leave the app
-        /// until it is told to: this one had never been told, so a match could be dragged out of the window
-        /// and no other app took it.)
-        @Test func matchesOfASemanticSearchCanBeDraggedToOtherApps() throws {
-            let world = TestWorld()
-            let page = SemanticSearchViewController(services: world.services)
-            _ = page.view
-            #expect(operations(in: try allowed(by: page.table)) == Self.asFinder)
-            // And a match still hands over its file.
-            #expect(try allowed(by: page.table, outsideTheApp: false) != [])
-        }
-
         /// The folder a window shows, as the icon in the address bar and as the steps of the path bar: what
         /// files allow, but for "delete", so that a drag that strays onto the Trash in the Dock does nothing.
         @Test func thePlaceShownCanBeDraggedToOtherAppsButNotToTheTrash() throws {
@@ -170,15 +158,6 @@ extension UITests {
             _ = gallery.view
             gallery.strip.dragOutEnded(.delete, carrying: board)
             #expect(spy.trashed == [files])
-
-            let page = SemanticSearchViewController(services: world.services)
-            let heard = ContentSpy()
-            page.delegate = heard
-            _ = page.view
-            page.dragOutEnded(.link, carrying: board)
-            #expect(heard.trashed.isEmpty)
-            page.dragOutEnded(.delete, carrying: board)
-            #expect(heard.trashed == [files])
         }
     }
 }
