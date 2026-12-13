@@ -152,6 +152,15 @@ public enum SearchArea: Sendable, Hashable {
     }
 }
 
+/// How a typed search finds things.
+public enum SearchKind: String, Sendable, Hashable, CaseIterable {
+    /// By Spotlight: names and contents, as Finder's search.
+    case spotlight
+    /// By meaning: the files whose passages or pictures come closest to what was asked, best first, from
+    /// the folders the semantic index reads.
+    case semantic
+}
+
 /// The four ways a window can show a location, with Finder's own four-character codes
 /// (`FXPreferredViewStyle` in com.apple.finder).
 public enum ViewStyle: String, Sendable, CaseIterable {
