@@ -569,6 +569,13 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         group.toolTip = "Semantic Search: find files by what they say or show"
         // Always the one button: a group folded by the toolbar would be a menu of one line.
         group.controlRepresentation = .expanded
+        // In the » menu of a narrow window the button is a line with its name, ticked while it is lit
+        // (made without a label, the line would be blank).
+        if let subitem = group.subitems.first {
+            let line = NSMenuItem(title: "Semantic Search", action: #selector(BrowserWindowController.toggleSemanticSearch(_:)), keyEquivalent: "")
+            line.target = owner
+            subitem.menuFormRepresentation = line
+        }
         if inserted {
             semanticItem = group
             update()

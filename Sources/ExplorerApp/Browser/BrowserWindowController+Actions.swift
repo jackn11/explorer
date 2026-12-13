@@ -819,6 +819,10 @@ extension BrowserWindowController {
             return content.iconPlacement?.isByHand == true
         case #selector(cleanUpBy(_:)):
             return content.iconPlacement?.isByHand == true
+        case #selector(toggleSemanticSearch(_:)):
+            // (Its line in the » menu of a narrow window is ticked while the button is lit.)
+            menuItem?.state = searchKindInForce == .semantic ? .on : .off
+            return services.semanticSearch != nil
         case #selector(sortBy(_:)):
             let key = sortKey(of: item)
             // Relevance is an order only where matches are ranked: elsewhere it is out of the menu.

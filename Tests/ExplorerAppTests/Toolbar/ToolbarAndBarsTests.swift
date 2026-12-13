@@ -82,6 +82,11 @@ extension UITests {
             #expect(button.target === controller)
             #expect(button.action == #selector(BrowserWindowController.toggleSemanticSearch(_:)))
             #expect(!button.isSelected(at: 0))
+            // Behind » in a narrow window it is a line with its name, ticked while the button is lit.
+            let line = try #require(button.subitems.first?.menuFormRepresentation)
+            #expect(line.title == "Semantic Search" && line.target === controller)
+            #expect(line.action == #selector(BrowserWindowController.toggleSemanticSearch(_:)))
+            #expect(controller.validateUserInterfaceItem(line) && line.state == .off)
             let start = folderPlace("/fixtures/a")
 
             // Words typed in the usual field, then the button: they are looked for by meaning.
@@ -94,6 +99,7 @@ extension UITests {
             #expect(controller.location == .search("choir seating plan", .thisMac, nil, .semantic))
             #expect(controller.showsFiles)
             #expect(button.isSelected(at: 0))
+            #expect(controller.validateUserInterfaceItem(line) && line.state == .on)
             #expect(field.stringValue == "choir seating plan")
             // Off: Spotlight looks for the same words, in the same place, with no step in the history.
             controller.toggleSemanticSearch(button)
