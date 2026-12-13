@@ -57,7 +57,8 @@ extension BrowserWindowController {
     /// the Library folder), under a name the user gives. Finder opens such files too. A file of that name
     /// is never replaced: the user is asked for another name.
     func saveSearch() {
-        guard case .search(let words, let area, let filter) = state.location,
+        // (A search by meaning has no Spotlight query for a smart folder to hold.)
+        guard case .search(let words, let area, let filter, .spotlight) = state.location,
               let request = LiveSources.searchRequest(text: words, area: area, filter: filter),
               let folder = services.savedSearchesFolder else {
             services.feedback.errorSound()

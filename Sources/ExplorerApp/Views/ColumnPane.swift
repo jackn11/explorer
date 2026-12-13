@@ -284,7 +284,7 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
         case .filing: return "Filing"
         case .savedSearch(let url): return url.deletingPathExtension().lastPathComponent
         case .tag(let name): return name
-        case .search(let text, _, _): return text.isEmpty ? "Search" : text
+        case .search(let text, _, _, _): return text.isEmpty ? "Search" : text
         }
     }
 

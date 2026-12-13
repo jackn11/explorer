@@ -854,10 +854,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// Shows what Spotlight finds for `text`. A search that starts in a folder looks in that folder when
     /// Finder's setting says so, else on the whole Mac; other words for a search that is already shown
-    /// keep its scope and add nothing to the history. Empty text ends the search.
+    /// keep its scope and its kind and add nothing to the history. Empty text ends the search.
     public func search(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        if case .search(let shown, let area, let filter) = state.location {
+        if case .search(let shown, let area, let filter, let kind) = state.location {
             // With criteria rows or tokens the search goes on without words; without, it ends.
             let rows = currentFilter()
             guard !words.isEmpty || scopeBar.criteria.hasRows || !searchTokens.isEmpty else {
@@ -866,7 +866,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             }
             guard shown != words || rows != filter else { return }
             pendingCriteria?.cancel()
-            state.go(to: .search(words, area, rows), as: .relocated)
+            state.go(to: .search(words, area, rows, kind), as: .relocated)
         } else {
             guard !words.isEmpty || !searchTokens.isEmpty else { return }
             searchOrigin = state.location.folderURL
@@ -901,9 +901,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// Runs the search being shown somewhere else: on the whole Mac, or in the folder it started in.
     public func searchIn(_ area: SearchArea) {
-        guard case .search(let words, let shown, _) = state.location, shown != area else { return }
+        guard case .search(let words, let shown, _, let kind) = state.location, shown != area else { return }
         pendingCriteria?.cancel()
-        state.go(to: .search(words, area, currentFilter()), as: .relocated)
+        state.go(to: .search(words, area, currentFilter(), kind), as: .relocated)
     }
 
     /// "Other…" in the scope bar: the user chooses the places to search (one or several folders), and the
@@ -942,10 +942,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     func applyCriteria() {
         pendingCriteria?.cancel()
         pendingCriteria = nil
-        guard case .search(let words, let area, let shown) = state.location else { return }
+        guard case .search(let words, let area, let shown, let kind) = state.location else { return }
         let rows = currentFilter()
         guard rows != shown else { return }
-        state.go(to: .search(words, area, rows), as: .relocated)
+        state.go(to: .search(words, area, rows, kind), as: .relocated)
     }
 
     /// Leaves a search for the place it started from, with what was selected there.
@@ -955,7 +955,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         pendingCriteria?.cancel()
         pendingCriteria = nil
         searchTokens = []
-        guard case .search(_, let area, _) = state.location else { return }
+        guard case .search(_, let area, _, _) = state.location else { return }
         // A search is always entered from the place before it in the history.
         if state.goBack() { return }
         if case .folder(let url) = area {
@@ -1024,7 +1024,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// The scope bar is in the window while a search is shown, with the place being searched selected.
     private func showScopeBarIfSearching() {
-        guard case .search(let words, let area, let filter) = state.location else {
+        guard case .search(let words, let area, let filter, _) = state.location else {
             if scopeBarIsInstalled {
                 removeTopAccessory(scopeBar)
                 scopeBarIsInstalled = false
