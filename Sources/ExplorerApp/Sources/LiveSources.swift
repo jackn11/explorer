@@ -4,7 +4,8 @@ import ExplorerSystem
 import Foundation
 
 /// The live items of every kind of place: a folder is listed and watched; the computer is the list of
-/// volumes; Recents, Shared, a tag and a typed search are Spotlight searches, the same ones Finder runs.
+/// volumes; Recents, Shared, a tag and a typed search are Spotlight searches, the same ones Finder runs; a
+/// typed search by meaning asks the index of the search by meaning (`SemanticSource`).
 final class LiveSources: ItemSourceProviding {
     private let volumes: any VolumeProviding
     private let tagColors: any TagColorProviding
@@ -21,11 +22,16 @@ final class LiveSources: ItemSourceProviding {
     /// The settings, for Finder's "Calculate all sizes"; nil where folders are never sized.
     private let settings: SettingsStore?
 
+    /// The search by meaning a search of that kind asks, or nil where there is none (it then finds
+    /// nothing). Asked each time such a search is shown: the app makes the service after its sources.
+    var semanticSearch: () -> (any SemanticSearching)?
+
     init(volumes: any VolumeProviding, tagColors: any TagColorProviding, canned: CannedSearches = CannedSearches(),
-         settings: SettingsStore? = nil) {
+         settings: SettingsStore? = nil, semanticSearch: @escaping () -> (any SemanticSearching)? = { nil }) {
         self.volumes = volumes
         self.tagColors = tagColors
         self.settings = settings
+        self.semanticSearch = semanticSearch
         Task { [weak self] in
             let recents = await canned.request(for: .recents)
             let shared = await canned.request(for: .shared)
@@ -81,6 +87,7 @@ final class LiveSources: ItemSourceProviding {
                 return folder(url)
             case .computer: return VolumesSource(volumes: volumes)
             case .savedSearch(let file): return SavedSearchSource(file: file)
+            case .search(_, _, _, .semantic): return SemanticSource(location, service: semanticSearch())
             default: return EmptySource()
             }
         }
