@@ -914,12 +914,14 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// a search by meaning with none ends.
     public func searchWith(_ kind: SearchKind) {
         guard kind == .spotlight || services.semanticSearch != nil else { return }
-        services.settings.update { $0.searchKind = kind }
         guard case .search(let words, var area, _, let shown) = state.location, shown != kind else {
+            services.settings.update { $0.searchKind = kind }
             toolbarController.update()
             return
         }
-        // What the field holds now is what is looked for, words typed a moment ago included.
+        // What the field holds now is what is looked for, words typed a moment ago included. (The search
+        // changes before the setting does: a change of the settings brings the toolbar's field in line
+        // with the place shown.)
         let typed = (isTypingSearch ? toolbarController.searchWords : words).trimmingCharacters(in: .whitespacesAndNewlines)
         pendingSearch?.cancel()
         pendingSearch = nil
@@ -927,12 +929,13 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         pendingCriteria = nil
         if kind == .spotlight, typed.isEmpty {
             endSearch()
-            return
+        } else {
+            // (The connected servers are not read by meaning.)
+            if kind == .semantic, area == .network { area = .thisMac }
+            searchTokens = []
+            state.go(to: .search(typed, area, nil, kind), as: .relocated)
         }
-        // (The connected servers are not read by meaning.)
-        if kind == .semantic, area == .network { area = .thisMac }
-        searchTokens = []
-        state.go(to: .search(typed, area, nil, kind), as: .relocated)
+        services.settings.update { $0.searchKind = kind }
     }
 
     /// Edit > Search by Name… (Control-Shift-Command-F): a search here with a row "Name matches" ready to be
@@ -1042,7 +1045,6 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         if case .search = state.location {
             searchWith(.semantic)
         } else {
-            services.settings.update { $0.searchKind = .semantic }
             let words = toolbarController.searchWords.trimmingCharacters(in: .whitespacesAndNewlines)
             // The words go to this search: the one they would have started a moment later does not.
             pendingSearch?.cancel()
@@ -1050,6 +1052,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             searchTokens = []
             searchOrigin = state.location.folderURL
             state.go(to: .search(words, areaForNewSearch(), nil, .semantic), as: .explicit)
+            // (The search first, the setting after it: a change of the settings brings the toolbar's
+            // field in line with the place shown, which now holds the words.)
+            services.settings.update { $0.searchKind = .semantic }
         }
         if case .search(let words, _, _, .semantic) = state.location, words.isEmpty { focusSearchField(nil) }
     }
@@ -1357,7 +1362,6 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     /// words stay and the keyboard goes to the field.
     func showSemanticSearch() {
         guard services.semanticSearch != nil else { return }
-        services.settings.update { $0.searchKind = .semantic }
         if state.location.searchKind != .semantic {
             pendingSearch?.cancel()
             pendingSearch = nil
@@ -1365,6 +1369,7 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             searchOrigin = state.location.folderURL
             state.go(to: .semanticSearchStart, as: .explicit)
         }
+        services.settings.update { $0.searchKind = .semantic }
         toolbarController.update()
         focusSearchField(nil)
     }

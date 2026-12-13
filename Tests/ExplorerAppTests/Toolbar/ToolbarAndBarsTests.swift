@@ -204,6 +204,13 @@ extension UITests {
             await HiddenWindows.settle(0.6)
             try HiddenWindows.checkNothingVisible()
             try HiddenWindows.saveSnapshot(window, named: "toolbar-semantic-search-button-lit")
+            // In windows between: what the bar under the toolbar lets go of first.
+            for width in [820, 680] as [CGFloat] {
+                window.setContentSize(NSSize(width: width, height: 420))
+                await HiddenWindows.settle(0.6)
+                try HiddenWindows.checkNothingVisible()
+                try HiddenWindows.saveSnapshot(window, named: "toolbar-semantic-search-button-lit-\(Int(width))")
+            }
             // And in the narrowest window there is.
             window.setContentSize(NSSize(width: BrowserWindowController.minimumWidth, height: 420))
             await HiddenWindows.settle(0.6)
