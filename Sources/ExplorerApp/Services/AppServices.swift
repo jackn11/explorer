@@ -89,9 +89,10 @@ public struct AppServices {
     /// Explorer follow Finder's again). The app reads Finder's preferences; tests have none unless one
     /// gives its own.
     public var finderPreferences: () -> FinderPreferences? = { nil }
-    /// Search by meaning (an experiment, 2026-11-26): the sidebar's Semantic Search row and its page are
-    /// there only where this is set. The app indexes a few of the user's folders with Apple's own model
-    /// (`LiveSemanticSearch`); tests have none unless one gives a stand-in, so nothing of the user's is read.
+    /// Search by meaning: the sidebar's Semantic Search row, the toolbar's button and the choice between
+    /// Spotlight and Semantic in a search's bar are there only where this is set. The app indexes the
+    /// folders chosen for it (`LiveSemanticSearch`); tests have none unless one gives a stand-in, so
+    /// nothing of the user's is read.
     public var semanticSearch: (any SemanticSearching)?
     /// The record of every change to where items are, and the proposals of where items belong (the Filing
     /// page); nil where there is none (most tests).

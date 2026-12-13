@@ -97,9 +97,9 @@ public final class NetworkViewController: NSViewController, BrowserContentView, 
             scrollView.leadingAnchor.constraint(equalTo: root.leadingAnchor),
             scrollView.trailingAnchor.constraint(equalTo: root.trailingAnchor),
             scrollView.topAnchor.constraint(equalTo: root.topAnchor),
-            // Above the bars along the window's foot, as the Semantic Search page: a page of Explorer's own
-            // that takes the place of a folder's view gets none of the system's fade under the path strip,
-            // and the names would show through it (found in review, 2026-11-27).
+            // Above the bars along the window's foot: a page of Explorer's own that takes the place of a
+            // folder's view gets none of the system's fade under the path strip, and the names would show
+            // through it (found in review, 2026-11-27).
             scrollView.bottomAnchor.constraint(equalTo: safe.bottomAnchor),
             messageLabel.centerXAnchor.constraint(equalTo: safe.centerXAnchor),
             messageLabel.centerYAnchor.constraint(equalTo: safe.centerYAnchor, constant: -14),

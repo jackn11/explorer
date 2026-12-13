@@ -32,7 +32,7 @@ final class SemanticSource: ItemSource {
     /// anything is listed, the model's scores tell what is close (`SemanticIndexStatus.closeScore`), and
     /// the first file listed scores under that without having been asked for by its name.
     nonisolated static let farKey = "far"
-    /// The most files listed, as many as the Semantic Search page listed.
+    /// The most files listed: the best matches, not every file with a score.
     nonisolated static let limit = 40
 
     /// The search listed.

@@ -1,8 +1,9 @@
 import AppKit
 import ExplorerCore
 
-/// The window behind the Semantic Search page's "Folders…" button: the folders Semantic Search reads, with
-/// buttons to add one and to take the selected ones away (`SemanticSearchFolders`), and nothing else.
+/// The window behind the "Folders…" button in the bar of a search by meaning: the folders Semantic Search
+/// reads, with buttons to add one and to take the selected ones away (`SemanticSearchFolders`), and
+/// nothing else.
 /// Explorer's own settings are in its Settings window (`SettingsWindowController`), not here.
 final class SemanticFoldersWindowController: NSObject, NSTableViewDataSource, NSTableViewDelegate {
     /// The one such window of the app.
