@@ -112,6 +112,46 @@ extension UITests {
             controller.window?.close()
         }
 
+        /// The kind of the search made last is the kind of the next ones, in every window: a search by
+        /// meaning that is already shown (one that came back with the session, say) and gets other words
+        /// makes what is typed after it a search by meaning too, and the same for Spotlight's.
+        @Test func theKindOfTheSearchMadeLastIsKept() throws {
+            defer { HiddenWindows.closeAll() }
+            let (world, _) = world()
+            let (controller, _) = makeBrowser(world)
+            let (other, _) = makeBrowser(world)
+            let settings = world.services.settings
+            let start = controller.location
+            #expect(settings.current.searchKind == .spotlight)
+
+            // A search by meaning shown without having been chosen here: the setting is Spotlight's still.
+            controller.open(.search("", .thisMac, nil, .semantic))
+            #expect(settings.current.searchKind == .spotlight)
+            #expect(controller.searchKindInForce == .semantic && other.searchKindInForce == .spotlight)
+            // Words typed there are looked for by meaning, and so is what is typed after that search is over.
+            controller.search("tea rota")
+            #expect(controller.location == .search("tea rota", .thisMac, nil, .semantic))
+            #expect(settings.current.searchKind == .semantic)
+            #expect(other.searchKindInForce == .semantic)
+            controller.endSearch()
+            #expect(controller.location == start)
+            controller.search("choir seating plan")
+            #expect(controller.location.searchKind == .semantic)
+
+            // The same the other way: a Spotlight search being shown, with other words, makes the next
+            // searches Spotlight's.
+            other.open(.search("minutes", .thisMac))
+            #expect(settings.current.searchKind == .semantic && other.searchKindInForce == .spotlight)
+            other.search("minutes of march")
+            #expect(other.location == .search("minutes of march", .thisMac))
+            #expect(settings.current.searchKind == .spotlight)
+            controller.endSearch()
+            #expect(controller.searchKindInForce == .spotlight)
+            try HiddenWindows.checkNothingVisible()
+            controller.window?.close()
+            other.window?.close()
+        }
+
         /// Criteria rows and tokens narrow Spotlight's searches only: a search by meaning leaves them
         /// behind, and never looks on the connected servers, which are not read by meaning.
         @Test func aSearchByMeaningHasNoRowsNoTokensAndNoServers() throws {

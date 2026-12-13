@@ -870,7 +870,10 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
 
     /// Shows what Spotlight finds for `text`. A search that starts in a folder looks in that folder when
     /// Finder's setting says so, else on the whole Mac; other words for a search that is already shown
-    /// keep its scope and its kind and add nothing to the history. Empty text ends the search.
+    /// keep its scope and its kind and add nothing to the history. Empty text ends the search. The kind
+    /// of the search made last is the kind of the searches that follow, in every window: other words for
+    /// a search by meaning that is being shown (one that came back with the session, say) make the next
+    /// searches searches by meaning too.
     public func search(_ text: String) {
         let words = text.trimmingCharacters(in: .whitespacesAndNewlines)
         if case .search(let shown, let area, let filter, let kind) = state.location {
@@ -884,6 +887,11 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
             guard shown != words || rows != filter else { return }
             pendingCriteria?.cancel()
             state.go(to: .search(words, area, rows, kind), as: .relocated)
+            // (After the search has changed: a change of the settings brings every window's search
+            // field in line with the place it shows.)
+            if services.semanticSearch != nil, services.settings.current.searchKind != kind {
+                services.settings.update { $0.searchKind = kind }
+            }
         } else {
             let kind = searchKindInForce
             guard !words.isEmpty || (kind == .spotlight && !searchTokens.isEmpty) else { return }
