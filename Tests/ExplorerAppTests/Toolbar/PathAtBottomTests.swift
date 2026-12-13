@@ -381,7 +381,7 @@ extension UITests {
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus {
                 SemanticIndexStatus()
             }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] { [] }
         }
 
         /// The toolbar without the address bar at the widths a window goes through, wide to narrow and back,

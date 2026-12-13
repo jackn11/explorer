@@ -24,7 +24,7 @@ extension UITests {
             }
             func status() async -> SemanticIndexStatus { SemanticIndexStatus() }
             func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus { SemanticIndexStatus() }
-            func search(_ query: String, limit: Int) async -> [SemanticMatch] { [] }
+            func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] { [] }
         }
 
         private func folder(_ path: String) -> URL { URL(fileURLWithPath: path, isDirectory: true) }

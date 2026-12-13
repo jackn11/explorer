@@ -2300,7 +2300,12 @@ public final class SemanticIndex: @unchecked Sendable {
     /// A file that holds the rare words asked for (`RareWords`: numbers, codes, words the model has no piece
     /// of its own for) scores `wordsWeight` higher when it holds them all, and by the square of the share it
     /// holds otherwise; 0 leaves the words out of it.
-    public func search(_ query: String, limit: Int = 30, holdingBackAlike alike: Float? = SemanticIndex.alike,
+    ///
+    /// Given `folders`, only the files inside one of them, at any depth, are looked at: the limit and the
+    /// files named by what was typed are then counted among those alone, so a folder's best files are its
+    /// own however many closer ones lie elsewhere. A folder the index does not read gives nothing. Nil looks
+    /// at everything.
+    public func search(_ query: String, limit: Int = 30, within folders: [URL]? = nil, holdingBackAlike alike: Float? = SemanticIndex.alike,
                        namesFirst: Bool = true, wordsWeight: Float = SemanticIndex.wordsWeight) -> [SemanticMatch] {
         let asked = query.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !asked.isEmpty, let raw = embedding.vector(for: asked, isQuery: true) else { return [] }
@@ -2308,12 +2313,13 @@ public final class SemanticIndex: @unchecked Sendable {
         let dimension = embedding.dimension
         // What the index holds at this moment: its files, and the four files of rows as far as they go now.
         // (Rows added while the search runs are not looked at, and none that is there is ever changed.)
-        let files = Array(held)
+        let everything = Array(held)
         let vectors = vectorFile.view, starts = startFile.view, shown = shownFile.view, marks = wordFile.view
         let centre = centreNow
         let shownCount = self.shownCount
         let pictures = self.pictures
         lock.unlock()
+        let files = folders.map { Self.files(everything, inside: $0) } ?? everything
         let count = dimension > 0 ? vectors.count / (dimension * 2) : 0
         guard !files.isEmpty, count > 0, raw.count == dimension else { return [] }
         let wanted = Self.unitVector(raw, centre: centre ?? [])
@@ -2442,6 +2448,31 @@ public final class SemanticIndex: @unchecked Sendable {
         return first + listed.map { entry in
             SemanticMatch(url: URL(fileURLWithPath: files[entry.file].key), score: entry.found.score, snippet: start(of: entry.found.passage, in: entry.file))
         }
+    }
+
+    /// The files of these that lie inside one of the folders, at any depth.
+    ///
+    /// The index knows a file by its real path: from the real path of the folder it read, with links
+    /// resolved and each name spelled as the disk keeps it (a folder in the temporary folder is under
+    /// /private/var, not /var). So a folder is looked for under its real path too, and under its path as it
+    /// was given, should that differ (a folder that is gone has no real path). Each ends in a slash: a folder
+    /// takes in what is inside it, never a folder beside it whose name begins with its name. Compared as
+    /// Swift strings, so composed and decomposed accents count as the same name.
+    static func files<Entry>(_ files: [(key: String, value: Entry)], inside folders: [URL]) -> [(key: String, value: Entry)] {
+        var insides = Set<String>()
+        for folder in folders where folder.isFileURL {
+            var paths = [folder.standardizedFileURL.path]
+            if let real = realpath(folder.path, nil) {
+                paths.append(String(cString: real))
+                free(real)
+            }
+            for var path in paths where !path.isEmpty {
+                if !path.hasSuffix("/") { path += "/" }
+                insides.insert(path)
+            }
+        }
+        guard !insides.isEmpty else { return [] }
+        return files.filter { file in insides.contains { file.key.hasPrefix($0) } }
     }
 
     /// How one of a file's passages starts: the starts lie one after another in the file of starts, each
@@ -2878,7 +2909,10 @@ public protocol SemanticSearching: AnyObject, Sendable {
     /// Brings the index up to date with the folders: only what is new or has changed is read, unless
     /// `fresh` asks for everything to be read anew (the first time everything is read in any case).
     func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus
-    func search(_ query: String, limit: Int) async -> [SemanticMatch]
+    /// The files whose passages lie closest to what is asked, best first, at most `limit` of them (as
+    /// `SemanticIndex.search` finds them). Given `folders`, only files inside one of them, at any depth, and
+    /// the limit counted among those; nil searches everything the index holds.
+    func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch]
     /// What the index holds each time it changes or is being changed, also by itself (a background
     /// update, a transcript made): a page that shows results listens, to show them anew.
     func changes() -> AsyncStream<SemanticIndexStatus>
@@ -2905,6 +2939,8 @@ extension SemanticIndexStatus {
 }
 
 public extension SemanticSearching {
+    /// Searches everything the index holds.
+    func search(_ query: String, limit: Int) async -> [SemanticMatch] { await search(query, limit: limit, within: nil) }
     /// A stand-in that never changes by itself.
     func changes() -> AsyncStream<SemanticIndexStatus> { AsyncStream { $0.finish() } }
     func startWatching() {}
@@ -3598,11 +3634,11 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
 
     /// Searches what the index holds now. It does not wait for a build that is running: until the build
     /// is done the index it replaces answers.
-    public func search(_ query: String, limit: Int) async -> [SemanticMatch] {
+    public func search(_ query: String, limit: Int, within folders: [URL]?) async -> [SemanticMatch] {
         let known = lock.withLock { index }
-        guard let known else { return await onQueue { [self] in ready()?.search(query, limit: limit) ?? [] } }
+        guard let known else { return await onQueue { [self] in ready()?.search(query, limit: limit, within: folders) ?? [] } }
         return await withCheckedContinuation { continuation in
-            asking.async { continuation.resume(returning: known.search(query, limit: limit)) }
+            asking.async { continuation.resume(returning: known.search(query, limit: limit, within: folders)) }
         }
     }
 
