@@ -1621,7 +1621,7 @@ public final class SemanticIndex: @unchecked Sendable {
     /// times a second, from whichever thread is reading.
     ///
     /// Reading everything in a few large folders takes a minute or two; with nothing changed this takes
-    /// a fraction of a second, which is what lets the page bring the index up to date each time it is shown.
+    /// a fraction of a second, which is what lets the index be brought up to date as often as it is.
     @discardableResult
     /// Reads the documents of `roots` into the index: those opened or changed most recently first, and what
     /// is read is searched within `searchableAfter` seconds, before the build is done (then at longer and
@@ -1801,7 +1801,7 @@ public final class SemanticIndex: @unchecked Sendable {
                 if pace == .wait { return }
                 if worker >= (pace == .full ? every : pace == .quiet ? quiet : 1) {
                     // (This worker is one too many for the pace. It looks again in a moment, for as long as
-                    // there is something left to read: someone may open the page, or the Mac be plugged in
+                    // there is something left to read: someone may ask for a build, or the Mac be plugged in
                     // again, before the build ends.)
                     let over = progress.withLock { next >= documents.count }
                     if over || now() - started >= budget { return }
@@ -3035,9 +3035,10 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     private let timing = DispatchQueue(label: "com.jacknaimer.explorer.semantic.timing", qos: .utility)
     /// Guards what is below, which is read from any thread.
     private let lock = NSLock()
-    /// How many builds that were asked for are on their way (the page asks for one each time it is shown,
-    /// and shows how far it is): while there is one, the documents are read at the full pace; when the
-    /// index brings itself up to date behind everything else, at the quiet one. Guarded by `lock`.
+    /// How many builds that were asked for are on their way (a search that finds nothing read yet asks for
+    /// one, and its window shows how far it is): while there is one, the documents are read at the full
+    /// pace; when the index brings itself up to date behind everything else, at the quiet one. Guarded by
+    /// `lock`.
     private var askedFor = 0
     /// Made on the queue, the first time anything is asked.
     private var index: SemanticIndex?
@@ -3554,7 +3555,7 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
 
     public func status() async -> SemanticIndexStatus {
         let known = lock.withLock { index }
-        // Whoever asks what the index holds is about to search it (the page asks when it is shown).
+        // Whoever asks what the index holds is about to search it (a search asks before it looks).
         if let known { asking.async { known.prepareToSearch() } }
         if let known { return told(known.status) }
         return await onQueue { [self] in
@@ -3564,8 +3565,8 @@ public final class LiveSemanticSearch: SemanticSearching, @unchecked Sendable {
     }
 
     /// Makes the index anew, or joins the build that is running: whoever asks while one runs hears how far
-    /// it is and gets its result, and no second build follows it. (Two copies of the page each started one,
-    /// one after the other.) Reading everything anew (`fresh`) also tries again the films and
+    /// it is and gets its result, and no second build follows it. (Two windows asking at once would each
+    /// start one, one after the other.) Reading everything anew (`fresh`) also tries again the films and
     /// recordings whose transcript could not be made. (The app reads anew only when the kept index does not
     /// fit; there is no button for it.)
     public func build(fresh: Bool, onProgress: @escaping @Sendable (SemanticIndexStatus) -> Void) async -> SemanticIndexStatus {

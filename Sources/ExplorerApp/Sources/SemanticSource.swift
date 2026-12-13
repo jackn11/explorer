@@ -210,7 +210,7 @@ final class SemanticSource: ItemSource {
         if !new.isEmpty { handler(.added(new)) }
         if !changed.isEmpty { handler(.updated(changed)) }
         finishLoading()
-        // The best match listed, and whether it is only the nearest there is (as the page greyed it).
+        // The best match listed, and whether it is only the nearest there is.
         let best = items.first.flatMap { item in item.rank.flatMap { matches.indices.contains($0) ? matches[$0] : nil } }
         let far = best.map { match in status.closeScore.map { !match.byName && match.score < $0 } ?? false } ?? false
         announce(count: items.count, far: far)

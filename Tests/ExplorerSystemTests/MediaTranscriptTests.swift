@@ -6,7 +6,7 @@ import Testing
 @testable import ExplorerSystem
 
 /// What is said in films and recordings, and an index that keeps itself up to date: brought up to date in
-/// the background, not only when the Semantic Search page is opened, with what is said in films
+/// the background, not only when someone searches, with what is said in films
 /// transcribed in the background so that it can be searched too.
 /// Everything happens in scratch folders; nothing of the user's is read, and nothing plays a sound (`say`
 /// writes its speech to a file).

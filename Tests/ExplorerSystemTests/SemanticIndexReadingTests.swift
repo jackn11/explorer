@@ -228,8 +228,8 @@ import Testing
         func set(_ value: Int) { lock.withLock { number = value } }
     }
 
-    /// The search service reads with every worker while someone waits for a build they asked for (the page
-    /// shows how far it is), and with one when it brings itself up to date behind everything else.
+    /// The search service reads with every worker while someone waits for a build they asked for (their
+    /// window shows how far it is), and with one when it brings itself up to date behind everything else.
     @Test func byItselfTheServiceReadsQuietly() async throws {
         let folder = try scratch()
         defer { try? FileManager.default.removeItem(at: folder) }
