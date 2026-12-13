@@ -150,6 +150,11 @@ private nonisolated struct Notes {
     }
 }
 
+/// How long a test waits for what it is waiting for. Long, since a wait ends as soon as that has happened:
+/// a source does its work in steps on the main thread, which the window tests running beside these in the
+/// same process can hold for seconds at a time.
+private let patience: TimeInterval = 60
+
 /// A search by meaning as the items of a place: the files the index finds, best first, read from the disk
 /// with their places among them, found again whenever the index holds something new, with a notice each
 /// time they are listed.
@@ -160,7 +165,7 @@ private nonisolated struct Notes {
     private func started(_ place: Location, _ service: MeaningStandIn?, _ heard: Heard) async -> SemanticSource {
         let source = SemanticSource(place, service: service, center: heard.center)
         source.start { heard.take($0) }
-        _ = await HiddenWindows.waitUntil(5) { heard.events.contains("finished") && !heard.notices.isEmpty }
+        _ = await HiddenWindows.waitUntil(patience) { heard.events.contains("finished") && !heard.notices.isEmpty }
         return source
     }
 
@@ -230,7 +235,7 @@ private nonisolated struct Notes {
         #expect(heard.events.count == 3)
 
         stub.find([notes.match("c.txt", 0.95), notes.match("a.txt", 0.9), notes.match("d.txt", 0.6)])
-        #expect(await HiddenWindows.waitUntil(5) { heard.notices.count == 2 })
+        #expect(await HiddenWindows.waitUntil(patience) { heard.notices.count == 2 })
         #expect(heard.events.dropFirst(3) == ["removed b.txt", "added d.txt", "updated c.txt,a.txt"])
         #expect(heard.added.map(\.rank) == [2])
         #expect(heard.updated.map(\.rank) == [0, 1])
@@ -239,7 +244,7 @@ private nonisolated struct Notes {
 
         // The same again: looked for, nothing to send.
         stub.find([notes.match("c.txt", 0.95), notes.match("a.txt", 0.9), notes.match("d.txt", 0.6)])
-        #expect(await HiddenWindows.waitUntil(5) { heard.notices.count == 3 })
+        #expect(await HiddenWindows.waitUntil(patience) { heard.notices.count == 3 })
         #expect(heard.events.count == 6)
     }
 
@@ -333,12 +338,12 @@ private nonisolated struct Notes {
         let source = SemanticSource(place, service: stub, center: heard.center)
         source.start { heard.take($0) }
         defer { source.stop() }
-        #expect(await HiddenWindows.waitUntil(5) { stub.builds == 1 && heard.events == ["reset", "finished"] })
+        #expect(await HiddenWindows.waitUntil(patience) { stub.builds == 1 && heard.events == ["reset", "finished"] })
         await HiddenWindows.settle(0.2)
         #expect(heard.notices.isEmpty)
         #expect(stub.searches.isEmpty)
         stub.letBuildsGo()
-        #expect(await HiddenWindows.waitUntil(5) { heard.notices.count == 1 })
+        #expect(await HiddenWindows.waitUntil(patience) { heard.notices.count == 1 })
         #expect(heard.events == ["reset", "finished", "added a.txt"])
         await HiddenWindows.settle(0.2)
         #expect(stub.builds == 1 && stub.searches.count == 1 && heard.notices.count == 1)
@@ -354,11 +359,11 @@ private nonisolated struct Notes {
         let source = SemanticSource(place, service: stub, center: heard.center)
         source.start { heard.take($0) }
         defer { source.stop() }
-        #expect(await HiddenWindows.waitUntil(5) { heard.events == ["reset", "finished"] })
+        #expect(await HiddenWindows.waitUntil(patience) { heard.events == ["reset", "finished"] })
         await HiddenWindows.settle(0.2)
         #expect(stub.searches.isEmpty && heard.notices.isEmpty)
         stub.change { $0.passages = 5 }
-        #expect(await HiddenWindows.waitUntil(5) { heard.notices.count == 1 })
+        #expect(await HiddenWindows.waitUntil(patience) { heard.notices.count == 1 })
         #expect(heard.events == ["reset", "finished", "added a.txt"])
         #expect(stub.builds == 0)
 
@@ -411,7 +416,7 @@ extension UITests {
             controller.state.setSort(SortRule(key: .relevance))
             let window = try #require(controller.window as? ExplorerWindow)
             try HiddenWindows.show(window, .offDisplay)
-            #expect(await HiddenWindows.waitUntil(5) { controller.content.summary.state == .loaded && controller.content.summary.itemCount == 3 })
+            #expect(await HiddenWindows.waitUntil(patience) { controller.content.summary.state == .loaded && controller.content.summary.itemCount == 3 })
             let list = try #require(controller.content as? ListViewController)
             let shown = (0..<list.outline.numberOfRows).compactMap { (list.outline.item(atRow: $0) as? ListNode)?.item.name }
             #expect(shown == ["Cherry list.txt", "Apple notes.txt", "Budget.txt"])
