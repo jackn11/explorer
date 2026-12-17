@@ -2,7 +2,8 @@ import AppKit
 import ExplorerCore
 
 // What every table of files has in common, whether it is a column pane's table or the list view's outline:
-// the keys that are looked at before AppKit, Finder's right-click rule, dragging rows out, and the look.
+// the keys that are looked at before AppKit, Finder's right-click rule, dragging rows out (or selecting
+// by dragging), and the look.
 
 /// The hooks a file table offers its owner. `FileTableView` and `FileOutlineView` both have them; the
 /// owner sets them once.
@@ -124,12 +125,30 @@ public enum FileTables {
         let row = table.row(at: point)
         guard row >= 0, table.selectedRowIndexes.contains(row),
               let cell = table.view(atColumn: nameColumn, row: row, makeIfNecessary: false) as? FileNameCellView else { return false }
+        return writtenName(of: cell, in: table).contains(point)
+    }
+
+    /// Where a row's name is written, in the table's coordinates: the name's text, not the empty rest of
+    /// its column.
+    static func writtenName(of cell: FileNameCellView, in table: NSTableView) -> NSRect {
         let field = cell.nameField
         var frame = field.convert(field.bounds, to: table)
-        // Only where the name is written, not the empty rest of the row.
         let textWidth = field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: field.bounds.height)).width ?? frame.width
         frame.size.width = min(frame.width, textWidth)
-        return frame.contains(point)
+        return frame
+    }
+
+    /// Whether a press at `point` picks rows up to be dragged, as in Finder's list and columns: only a
+    /// press on an item's icon or on the text of its name does. A press anywhere else in a row (beside the
+    /// name, in another column) selects instead: moved with the button held, it selects every row from the
+    /// one pressed to the one under the pointer (AppKit's drag selection, which the table does whenever it
+    /// cannot drag, as it does from under the last row).
+    public static func pressPicksUpRows(in table: NSTableView, at point: NSPoint, nameColumn: Int) -> Bool {
+        let row = table.row(at: point)
+        guard row >= 0, nameColumn >= 0,
+              let cell = table.view(atColumn: nameColumn, row: row, makeIfNecessary: false) as? FileNameCellView else { return false }
+        let icon = cell.iconView
+        return icon.convert(icon.bounds, to: table).contains(point) || writtenName(of: cell, in: table).contains(point)
     }
 
     /// What a force click means in a file table, as in Finder: on the text of an item's name the name is
@@ -147,12 +166,7 @@ public enum FileTables {
         guard nameColumn >= 0, let cell = table.view(atColumn: nameColumn, row: row, makeIfNecessary: false) as? FileNameCellView else {
             return (row, .preview)
         }
-        let field = cell.nameField
-        var frame = field.convert(field.bounds, to: table)
-        // Only where the name is written, not the empty rest of the row.
-        let textWidth = field.cell?.cellSize(forBounds: NSRect(x: 0, y: 0, width: 10_000, height: field.bounds.height)).width ?? frame.width
-        frame.size.width = min(frame.width, textWidth)
-        return (row, frame.contains(point) ? .rename : .preview)
+        return (row, writtenName(of: cell, in: table).contains(point) ? .rename : .preview)
     }
 
     /// Carries a force click out in a file table: the row is selected alone when it was not selected, then
@@ -310,6 +324,12 @@ public final class FileTableView: NSTableView, FileTable {
         }
     }
 
+    /// Rows are picked up by their icon or their name; a press anywhere else selects by dragging, as in
+    /// Finder (`FileTables.pressPicksUpRows`).
+    public override func canDragRows(with rowIndexes: IndexSet, at mouseDownPoint: NSPoint) -> Bool {
+        FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: 0) && super.canDragRows(with: rowIndexes, at: mouseDownPoint)
+    }
+
     public override func menu(for event: NSEvent) -> NSMenu? {
         ContextMenus.shown(contextMenu?(FileTables.prepareForMenu(self, event: event)))
     }
@@ -405,6 +425,14 @@ public final class FileOutlineView: DropFollowingOutlineView, FileTable {
         if !FileTables.performForceClick(in: self, at: convert(event.locationInWindow, from: nil), nameColumn: nameColumn) {
             super.quickLook(with: event)
         }
+    }
+
+    /// Rows are picked up by their icon or their name; a press anywhere else selects by dragging, as in
+    /// Finder (`FileTables.pressPicksUpRows`).
+    public override func canDragRows(with rowIndexes: IndexSet, at mouseDownPoint: NSPoint) -> Bool {
+        let nameColumn = outlineTableColumn.map { column(withIdentifier: $0.identifier) } ?? 0
+        return FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: nameColumn)
+            && super.canDragRows(with: rowIndexes, at: mouseDownPoint)
     }
 
     /// AppKit calls this with `expandChildren` true for an Option-click on a triangle (seen on macOS
