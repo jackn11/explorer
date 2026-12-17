@@ -4,9 +4,10 @@ import Testing
 @testable import ExplorerApp
 
 /// Selecting by dragging over files, as in Finder. In the list and in a column, a press on an item's icon or
-/// on the text of its name picks the items up; a press anywhere else in a row or in another column selects
-/// instead: moved with the button held, it selects every row from the one pressed to the one under the
-/// pointer, and the list scrolls on when the pointer leaves it.
+/// on the text of its name picks the items up, and so does a press anywhere on a selected row; a press
+/// anywhere else in a row or in another column selects instead: moved with the button held, it selects
+/// every row from the one pressed to the one under the pointer, and the list scrolls on when the pointer
+/// leaves it.
 ///
 /// Before, a press anywhere in a row picked the row up, so rows could not be selected by dragging over
 /// them, in a folder or in the matches of a search.
@@ -167,6 +168,95 @@ extension UITests {
             try #require(!table.canDragRows(with: rows, at: start.beside))
             Self.drag(in: table, from: start.beside, to: end.beside)
             #expect(table.selectedRowIndexes == IndexSet(2...6), "\(Array(table.selectedRowIndexes))")
+        }
+
+        /// A selection is picked up by any part of one of its rows, as in Finder, whose list and columns
+        /// leave a press on a selected row to the system's table (which drags from anywhere in a row): rows
+        /// selected by dragging beside their names are then dragged out from beside a name, where the
+        /// selecting began. Only on a row that is not selected does such a press start a new selection.
+        @Test func aSelectionIsPickedUpByAnyPartOfItsRows() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try ViewRigs.list(world(12))
+            await show(rig)
+            let outline = rig.content.outline
+            let name = nameColumn(of: outline)
+            let other = outline.rect(ofColumn: try otherColumn(of: outline))
+            let start = try points(inRow: 2, of: outline, nameColumn: name)
+            Self.drag(in: outline, from: start.beside, to: try points(inRow: 6, of: outline, nameColumn: name).beside)
+            try #require(outline.selectedRowIndexes == IndexSet(2...6))
+            let selection = outline.selectedRowIndexes
+            let inside = try points(inRow: 4, of: outline, nameColumn: name)
+            #expect(outline.canDragRows(with: selection, at: inside.beside))
+            #expect(outline.canDragRows(with: selection, at: NSPoint(x: other.midX, y: outline.rect(ofRow: 4).midY)))
+            #expect(outline.canDragRows(with: selection, at: inside.name))
+            let outside = try points(inRow: 8, of: outline, nameColumn: name)
+            #expect(!outline.canDragRows(with: IndexSet(integer: 8), at: outside.beside))
+            #expect(outline.canDragRows(with: IndexSet(integer: 8), at: outside.icon))
+
+            let columns = try ViewRigs.columns(world(12))
+            await show(columns)
+            let table = columns.content.panes[0].table
+            let first = try points(inRow: 2, of: table, nameColumn: 0)
+            Self.drag(in: table, from: first.beside, to: try points(inRow: 6, of: table, nameColumn: 0).beside)
+            try #require(table.selectedRowIndexes == IndexSet(2...6))
+            #expect(table.canDragRows(with: table.selectedRowIndexes, at: try points(inRow: 4, of: table, nameColumn: 0).beside))
+            #expect(!table.canDragRows(with: IndexSet(integer: 8), at: try points(inRow: 8, of: table, nameColumn: 0).beside))
+        }
+
+        /// Rows of files that give nothing to be dragged: a press that picks rows up asks for them, finds none
+        /// and drags nothing out of the window. The rows it was asked for are noted.
+        private final class NothingToDrag: NSObject, NSTableViewDataSource, NSTableViewDelegate {
+            let items = Fixtures.many(12, in: DragSelectTests.folder)
+            let metrics = FileRowMetrics(textSize: 13, kind: .column)
+            var asked: [Int] = []
+
+            func numberOfRows(in tableView: NSTableView) -> Int { items.count }
+
+            func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
+                let cell = FileNameCellView(frame: .zero)
+                cell.show(items[row], metrics: metrics, showsFolderArrow: true, icons: FakeIcons(), tagColors: FakeTagColors())
+                return cell
+            }
+
+            func tableView(_ tableView: NSTableView, pasteboardWriterForRow row: Int) -> (any NSPasteboardWriting)? {
+                asked.append(row)
+                return nil
+            }
+        }
+
+        /// A press beside the name of a selected row goes by the keys held when it is made, which AppKit's
+        /// own tracking of the press asks the table about: alone it picks the selected rows up; with Command it
+        /// adds rows and takes them away by dragging, as on any other row.
+        @Test func aPressBesideASelectedNameGoesByTheKeysHeld() async throws {
+            defer { HiddenWindows.closeAll() }
+            let source = NothingToDrag()
+            let size = NSSize(width: 500, height: 400)
+            let window = KeyLookingWindow(contentRect: NSRect(origin: .zero, size: size), styleMask: [.titled],
+                                          backing: .buffered, defer: true)
+            window.isReleasedWhenClosed = false
+            let table = FileTableView()
+            let column = NSTableColumn(identifier: NSUserInterfaceItemIdentifier("name"))
+            column.width = size.width - 40
+            table.addTableColumn(column)
+            table.headerView = nil
+            FileTables.configure(table, metrics: source.metrics)
+            table.dataSource = source
+            table.delegate = source
+            let scroll = NSScrollView(frame: NSRect(origin: .zero, size: size))
+            scroll.documentView = table
+            window.contentView = scroll
+            try HiddenWindows.show(window, .offDisplay)
+            table.reloadData()
+            scroll.layoutSubtreeIfNeeded()
+            window.displayIfNeeded()
+            let beside = try points(inRow: 5, of: table, nameColumn: 0).beside
+            let below = NSPoint(x: beside.x, y: table.rect(ofRow: 9).midY)
+            for (keys, picksUp) in [(NSEvent.ModifierFlags(), true), (NSEvent.ModifierFlags.command, false)] {
+                table.selectRowIndexes(IndexSet([2, 5]), byExtendingSelection: false)
+                source.asked = []
+                Self.drag(in: table, from: beside, to: below, modifiers: keys)
+                #expect(!source.asked.isEmpty == picksUp, "keys \(keys.rawValue): asked for rows \(source.asked)")
+            }
         }
     }
 }

@@ -138,14 +138,21 @@ public enum FileTables {
         return frame
     }
 
-    /// Whether a press at `point` picks rows up to be dragged, as in Finder's list and columns: only a
-    /// press on an item's icon or on the text of its name does. A press anywhere else in a row (beside the
-    /// name, in another column) selects instead: moved with the button held, it selects every row from the
-    /// one pressed to the one under the pointer (AppKit's drag selection, which the table does whenever it
-    /// cannot drag, as it does from under the last row).
-    public static func pressPicksUpRows(in table: NSTableView, at point: NSPoint, nameColumn: Int) -> Bool {
+    /// Whether a press at `point` picks rows up to be dragged, as in Finder's list and columns. On a row
+    /// that is selected every press does, wherever it lands in the row, so that a selection is dragged out
+    /// by any part of its rows (Finder's tables leave such a press to the system's table); with Command
+    /// alone held, though, such a press adds rows and takes them away, as on any other row. On a row that is
+    /// not selected only a press on the item's icon or on the text of its name does. A press anywhere else
+    /// in such a row (beside the name, in another column) selects instead: moved with the button held, it
+    /// selects every row from the one pressed to the one under the pointer (AppKit's drag selection, which
+    /// the table does whenever it cannot drag, as it does from under the last row). `modifiers`: the keys
+    /// held when the press was made.
+    public static func pressPicksUpRows(in table: NSTableView, at point: NSPoint, nameColumn: Int,
+                                        modifiers: NSEvent.ModifierFlags = []) -> Bool {
         let row = table.row(at: point)
-        guard row >= 0, nameColumn >= 0,
+        guard row >= 0 else { return false }
+        if table.isRowSelected(row), modifiers.intersection([.command, .option, .control, .shift]) != [.command] { return true }
+        guard nameColumn >= 0,
               let cell = table.view(atColumn: nameColumn, row: row, makeIfNecessary: false) as? FileNameCellView else { return false }
         let icon = cell.iconView
         return icon.convert(icon.bounds, to: table).contains(point) || writtenName(of: cell, in: table).contains(point)
@@ -324,10 +331,12 @@ public final class FileTableView: NSTableView, FileTable {
         }
     }
 
-    /// Rows are picked up by their icon or their name; a press anywhere else selects by dragging, as in
-    /// Finder (`FileTables.pressPicksUpRows`).
+    /// Rows are picked up by their icon or their name, and selected rows by any part of them; a press
+    /// anywhere else selects by dragging, as in Finder (`FileTables.pressPicksUpRows`, with the keys held
+    /// when the press was made).
     public override func canDragRows(with rowIndexes: IndexSet, at mouseDownPoint: NSPoint) -> Bool {
-        FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: 0) && super.canDragRows(with: rowIndexes, at: mouseDownPoint)
+        FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: 0, modifiers: mouseDownEvent?.modifierFlags ?? [])
+            && super.canDragRows(with: rowIndexes, at: mouseDownPoint)
     }
 
     public override func menu(for event: NSEvent) -> NSMenu? {
@@ -427,11 +436,12 @@ public final class FileOutlineView: DropFollowingOutlineView, FileTable {
         }
     }
 
-    /// Rows are picked up by their icon or their name; a press anywhere else selects by dragging, as in
-    /// Finder (`FileTables.pressPicksUpRows`).
+    /// Rows are picked up by their icon or their name, and selected rows by any part of them; a press
+    /// anywhere else selects by dragging, as in Finder (`FileTables.pressPicksUpRows`, with the keys held
+    /// when the press was made).
     public override func canDragRows(with rowIndexes: IndexSet, at mouseDownPoint: NSPoint) -> Bool {
         let nameColumn = outlineTableColumn.map { column(withIdentifier: $0.identifier) } ?? 0
-        return FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: nameColumn)
+        return FileTables.pressPicksUpRows(in: self, at: mouseDownPoint, nameColumn: nameColumn, modifiers: mouseDownEvent?.modifierFlags ?? [])
             && super.canDragRows(with: rowIndexes, at: mouseDownPoint)
     }
 
