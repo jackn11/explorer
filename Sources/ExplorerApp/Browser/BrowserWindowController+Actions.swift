@@ -778,7 +778,7 @@ extension BrowserWindowController {
         #selector(openSelectionAndCloseWindow(_:)), #selector(sendSelectionToOpenDialog(_:)),
         #selector(goToEnclosingFolderInNewWindow(_:)), #selector(goToEnclosingFolderClosingWindow(_:)),
         #selector(openSelectionWith(_:)), #selector(alwaysOpenSelectionWith(_:)), #selector(openSelectionWithOther(_:)),
-        #selector(alwaysOpenSelectionWithOther(_:)), #selector(goToAirDrop(_:)),
+        #selector(alwaysOpenSelectionWithOther(_:)), #selector(goToAirDrop(_:)), #selector(newSmartFolder(_:)),
         #selector(focusSearchField(_:)), #selector(searchByName(_:)), #selector(showSearchCriteria(_:)),
         #selector(toggleSemanticSearch(_:)),
         #selector(togglePathBar(_:)), #selector(toggleStatusBar(_:)), #selector(togglePreviewPane(_:)),

@@ -17,14 +17,18 @@ final class FakeDraggingInfo: NSObject, NSDraggingInfo {
 
     isolated deinit { draggingPasteboard.releaseGlobally() }
 
-    var draggingDestinationWindow: NSWindow? { nil }
+    /// The window the drag is held over (none, unless a test says so).
+    var destinationWindow: NSWindow?
+    var draggingDestinationWindow: NSWindow? { destinationWindow }
     /// Where the pointer is, in the window's coordinates.
     var draggingLocation: NSPoint = .zero
     /// How often the wait for a folder to spring open was started over.
     private(set) var springLoadingResets = 0
     var draggedImageLocation: NSPoint { .zero }
     var draggedImage: NSImage? { nil }
-    var draggingSource: Any? { nil }
+    /// What the drag began in, when it began in this app (none: it comes from another app).
+    var source: Any?
+    var draggingSource: Any? { source }
     func slideDraggedImage(to screenPoint: NSPoint) {}
     // (NSObject has a method of this name already, from the old way of dragging: this replaces it.)
     nonisolated override func namesOfPromisedFilesDropped(atDestination dropDestination: URL) -> [String]? { nil }

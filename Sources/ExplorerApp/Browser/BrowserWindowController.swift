@@ -115,6 +115,9 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
     weak var manager: WindowManager?
     /// The change to files this window asked for last (a rename, a new folder); tests wait for it.
     var fileChange: Task<Void, Never>?
+    /// The change to names this window asked for last (a rename, a new folder). The folder dialog waits for
+    /// it before it answers, and for no other change to files: a copy can take minutes.
+    var nameChange: Task<Void, Never>?
     /// Typing in this window's text fields is undone by this list, never by the list of file changes.
     private let textUndoManager = UndoManager()
     /// Called once when the window has closed.
@@ -258,7 +261,8 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         split.addSplitViewItem(sidebarItem)
         split.addSplitViewItem(contentItem)
         split.addSplitViewItem(previewItem)
-        split.view.frame = NSRect(x: 0, y: 0, width: 980, height: 620)
+        // (A window takes the size of the view of the controller it is given: the dialog keeps its own.)
+        split.view.frame = NSRect(origin: .zero, size: dialogBars == nil ? NSSize(width: 980, height: 620) : FolderDialog.defaultSize)
         window.contentViewController = split
 
         // Finder's arrangement: the path bar above the status bar, both under the file view only. The
@@ -1342,8 +1346,11 @@ public final class BrowserWindowController: NSWindowController, NSWindowDelegate
         state.noteSelection(content.selectedItems.map(\.url))
         selectionShown()
         quickLook.selectionDidChange()
-        // The inspector follows the selection of the window in front.
-        if services.info.isInspecting, manager == nil || manager?.frontController === self { services.info.inspect(infoTargets, services: services) }
+        // The inspector follows the selection of the window in front. (Never the folder dialog's: it is none of
+        // the app's windows, and the window that asked for it would not be shown again when it is gone.)
+        if services.info.isInspecting, !isFolderDialog, manager == nil || manager?.frontController === self {
+            services.info.inspect(infoTargets, services: services)
+        }
     }
 
     public func contentSummaryDidChange(_ content: any BrowserContentView) {

@@ -438,13 +438,22 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
         table.scrollRowToVisible(row)
     }
 
-    /// Selects the first row, as the user moving into the pane with the Right key.
+    /// The first row that can be selected; nil where none can be.
+    private var firstSelectableRow: Int? {
+        guard let first = firstItemRow else { return nil }
+        return (first..<table.numberOfRows).first { canSelect(row: $0) }
+    }
+
+    /// Whether the user moving into the pane with the Right key has a row to land on.
+    var hasRowToSelect: Bool { firstSelectableRow != nil }
+
+    /// Selects the first row that can be selected, as the user moving into the pane with the Right key.
     func selectFirstRowAsUser() {
-        guard let row = firstItemRow else { return }
+        guard let row = firstSelectableRow else { return }
         table.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
-        // (With a heading over the first item, the heading comes into view with it.)
         table.scrollRowToVisible(row)
-        if row > 0 { table.scrollRowToVisible(0) }
+        // (With a heading over the first item, the heading comes into view with it.)
+        if row == firstItemRow, row > 0 { table.scrollRowToVisible(0) }
     }
 
     /// Deselects everything, as the user leaving the pane with the Left key.
@@ -681,6 +690,13 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
 
     func tableView(_ tableView: NSTableView, validateDrop info: any NSDraggingInfo, proposedRow row: Int,
                    proposedDropOperation operation: NSTableView.DropOperation) -> NSDragOperation {
+        // The folder dialog, and a drag from elsewhere: nothing is moved, and the dialog goes to what is
+        // dropped (the whole pane is highlighted, and the pointer gets no badge).
+        if FileDrops.folderDialog(takingFromElsewhere: info) != nil {
+            guard !FileDrops.urls(in: info).isEmpty else { return [] }
+            tableView.setDropRow(-1, dropOperation: .on)
+            return .generic
+        }
         // On an application: the files are opened with it (no badge on the pointer, as in Finder).
         if let app = applicationTarget(row: row, operation: operation), drops.canOpen(info, with: app) {
             tableView.setDropRow(row, dropOperation: .on)
@@ -696,6 +712,9 @@ final class ColumnPane: NSObject, NSTableViewDataSource, NSTableViewDelegate, Fi
 
     func tableView(_ tableView: NSTableView, acceptDrop info: any NSDraggingInfo, row: Int,
                    dropOperation operation: NSTableView.DropOperation) -> Bool {
+        if let dialog = FileDrops.folderDialog(takingFromElsewhere: info) {
+            return dialog.showDropped(FileDrops.urls(in: info))
+        }
         if let app = applicationTarget(row: row, operation: operation), drops.canOpen(info, with: app) {
             owner?.pane(self, open: FileDrops.urls(in: info), withApplication: app)
             return true

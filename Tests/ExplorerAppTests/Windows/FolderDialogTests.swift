@@ -18,12 +18,14 @@ extension UITests {
             let places: SystemPlaces
         }
 
-        private func makeRig() throws -> Rig {
+        /// - Parameter rows: the sidebar's rows, made for the scratch folder; without it the sidebar of the
+        ///   README's pictures.
+        private func makeRig(sidebar rows: ((BrowserScratch) -> SidebarSnapshot)? = nil) throws -> Rig {
             let scratch = try BrowserScratch()
             let world = TestWorld()
             // Column view starts at the scratch folder, as it starts at the home folder.
             world.places.roots = [scratch.url]
-            let sidebar = FixtureSidebarContent(ReadmePictures.sidebar(), allTags: ReadmePictures.tags)
+            let sidebar = FixtureSidebarContent(rows?(scratch) ?? ReadmePictures.sidebar(), allTags: ReadmePictures.tags)
             let volumes = VolumeMonitor()
             volumes.start()
             world.services.sources = LiveSources(volumes: volumes, tagColors: world.tagColors)
@@ -200,8 +202,8 @@ extension UITests {
             try HiddenWindows.checkNothingVisible()
         }
 
-        /// Cancel answers no folder: the button, Escape and Command-Period. Return and Enter choose, as the
-        /// default button does.
+        /// Cancel answers no folder: the button, Escape, Command-Period and Command-W. Return and Enter choose,
+        /// as the default button does.
         @Test func cancelEscapeAndReturn() async throws {
             defer { HiddenWindows.closeAll() }
             let rig = try makeRig()
@@ -210,6 +212,7 @@ extension UITests {
                 ("Cancel", { $0.cancelButton.performClick(nil) }),
                 ("Escape", { try self.key("\u{1b}", 53, in: $0) }),
                 ("Command-Period", { try self.key(".", 47, [.command], in: $0) }),
+                ("Command-W", { try self.key("w", 13, [.command], in: $0) }),
             ]
             for (name, act) in cancels {
                 let dialog = try await open(rig, on: papers)
@@ -372,6 +375,609 @@ extension UITests {
             try HiddenWindows.checkNothingVisible()
         }
 
+        // MARK: Renames, and a path being typed
+
+        /// A key press that is also the app's current event while the window gets it, as a key really pressed
+        /// is. (AppKit reads the key from there when it offers the Return that ended the typing of a name to
+        /// the window's default button.) Afterwards the current event is one that is no key, as it is once a
+        /// key has been let go.
+        private func pressedKey(_ characters: String, _ code: UInt16, in dialog: FolderDialog) throws {
+            let app = NSApplication.shared
+            let window = try #require(dialog.window)
+            let event = try #require(NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                                      timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                                                      context: nil, characters: characters, charactersIgnoringModifiers: characters,
+                                                      isARepeat: false, keyCode: code))
+            app.postEvent(event, atStart: true)
+            _ = app.nextEvent(matching: .keyDown, until: nil, inMode: .default, dequeue: true)
+            #expect(app.currentEvent?.type == .keyDown && app.currentEvent?.keyCode == code)
+            window.sendEvent(event)
+            let after = try #require(NSEvent.otherEvent(with: .applicationDefined, location: .zero, modifierFlags: [],
+                                                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: 0, context: nil,
+                                                        subtype: 0, data1: 0, data2: 0))
+            app.postEvent(after, atStart: true)
+            _ = app.nextEvent(matching: .applicationDefined, until: nil, inMode: .default, dequeue: true)
+            #expect(app.currentEvent?.type == .applicationDefined)
+        }
+
+        /// Types a name over the one being edited and keeps it with Return, then waits for the rename.
+        /// `pressed`: the Return is the app's current event too, as a key really pressed is.
+        private func name(_ name: String, in dialog: FolderDialog, pressed: Bool = false) async throws {
+            #expect(await HiddenWindows.waitUntil(5) { dialog.window?.firstResponder is NSText })
+            try #require(dialog.window?.firstResponder as? NSTextView).string = name
+            if pressed { try pressedKey("\r", 36, in: dialog) } else { try key("\r", 36, in: dialog) }
+            await dialog.browser.fileChange?.value
+        }
+
+        /// Return in a name keeps the name and nothing else: the dialog has not answered and stays up, for a
+        /// new folder's name and for a folder renamed. Return pressed again, with no name being typed, chooses.
+        @Test func returnInANameDoesNotChoose() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let receipts = papers.appendingPathComponent("Receipts", isDirectory: true)
+            let invoices = papers.appendingPathComponent("Invoices", isDirectory: true)
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            var answered: [URL]?
+            dialog.onAnswer = { answered = $0 }
+            /// Lets a Choose that the Return set off run to its end.
+            func settle() async {
+                await dialog.browser.fileChange?.value
+                await dialog.choosing?.value
+                await HiddenWindows.settle(0.3)
+                await dialog.choosing?.value
+            }
+
+            // A new folder, named.
+            dialog.newFolderButton.performClick(nil)
+            await dialog.browser.fileChange?.value
+            try await name("Receipts", in: dialog, pressed: true)
+            #expect(await HiddenWindows.waitUntil(5) { FileManager.default.fileExists(atPath: receipts.path) })
+            await settle()
+            #expect(!dialog.isFinished)
+            #expect(answered == nil)
+            #expect(await HiddenWindows.waitUntil(5) { pane.selectedItems.map(\.name) == ["Receipts"] })
+
+            // That folder, renamed.
+            dialog.window?.makeFirstResponder(pane.table)
+            dialog.browser.renameSelection(nil)
+            try await name("Invoices", in: dialog, pressed: true)
+            #expect(await HiddenWindows.waitUntil(5) { FileManager.default.fileExists(atPath: invoices.path) })
+            await settle()
+            #expect(!dialog.isFinished)
+            #expect(answered == nil)
+            #expect(await HiddenWindows.waitUntil(5) { pane.selectedItems.map(\.name) == ["Invoices"] })
+
+            // No name being typed: Return chooses.
+            #expect(!(dialog.window?.firstResponder is NSText))
+            try pressedKey("\r", 36, in: dialog)
+            await settle()
+            #expect(dialog.isFinished)
+            #expect(answered.map { $0.map(path) } == [path(invoices)])
+            dialog.close()
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A folder renamed in the dialog is answered under its new name only while that is still where it is.
+        /// A second new folder, left under the name the first one was made with, is a folder of its own:
+        /// Choose answers it, not the first one.
+        @Test func aSecondNewFolderIsAnsweredAsItself() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            // The first new folder, named Receipts.
+            dialog.newFolderButton.performClick(nil)
+            await dialog.browser.fileChange?.value
+            try await name("Receipts", in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { pane.selectedItems.map(\.name) == ["Receipts"] })
+            // The second, in the same folder, left as it was made: Escape gives its name up, not the dialog.
+            dialog.newFolderButton.performClick(nil)
+            await dialog.browser.fileChange?.value
+            let untitled = papers.appendingPathComponent("untitled folder", isDirectory: true)
+            #expect(await HiddenWindows.waitUntil(5) { FileManager.default.fileExists(atPath: untitled.path) })
+            #expect(await HiddenWindows.waitUntil(5) { dialog.window?.firstResponder is NSText })
+            try key("\u{1b}", 53, in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { !(dialog.window?.firstResponder is NSText) })
+            #expect(!dialog.isFinished)
+            #expect(pane.selectedItems.map(\.name) == ["untitled folder"])
+            #expect(try await answer(of: dialog) { dialog.chooseButton.performClick(nil) } == [path(untitled)])
+            dialog.close()
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A renamed folder is found again by its path as it is written, whether or not anything is at that path.
+        /// (Under "/private", where the system keeps what tests make, a path that is asked of the disk comes
+        /// back written differently once the folder is gone, and the other tests here cannot tell.)
+        @Test func aRenameIsFoundByItsPathAsWritten() throws {
+            let scratch = try BrowserScratch()
+            let made = try scratch.makeFolder("Here")
+            // The folder under its real path, as the system reports it.
+            let real = try #require(realpath(made.path, nil))
+            defer { free(real) }
+            let folder = URL(fileURLWithPath: String(cString: real), isDirectory: true)
+            let there = FolderDialog.renameKey(folder)
+            try FileManager.default.removeItem(at: folder)
+            #expect(FolderDialog.renameKey(folder) == there)
+        }
+
+        /// A rename that was undone is forgotten: the folder is answered under the name it has again.
+        @Test func anUndoneRenameIsForgotten() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let bills = try rig.scratch.makeFolder("Papers/Bills")
+            let invoices = papers.appendingPathComponent("Invoices", isDirectory: true)
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            try click(pane, "Bills")
+            dialog.window?.makeFirstResponder(pane.table)
+            dialog.browser.renameSelection(nil)
+            try await name("Invoices", in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { FileManager.default.fileExists(atPath: invoices.path) })
+            #expect(await HiddenWindows.waitUntil(5) { pane.selectedItems.map(\.name) == ["Invoices"] })
+            #expect(dialog.chosenFolders.map(path) == [path(invoices)])
+            // Undone: it is Bills again, on disk and in the column.
+            rig.world.operations.undoManager.undo()
+            #expect(await HiddenWindows.waitUntil(5) {
+                FileManager.default.fileExists(atPath: bills.path) && !FileManager.default.fileExists(atPath: invoices.path)
+            })
+            #expect(await HiddenWindows.waitUntil(5) { names(pane) == ["Bills"] })
+            try click(pane, "Bills")
+            #expect(pane.selectedItems.map(\.name) == ["Bills"])
+            #expect(try await answer(of: dialog) { dialog.chooseButton.performClick(nil) } == [path(bills)])
+            dialog.close()
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// Choose and New Folder pressed while a path is being typed go to that path first, as Return in the
+        /// path does, and do nothing else: the dialog answers, and the folder is made, where it then is.
+        /// A path that was only clicked into, with nothing typed, holds nothing up.
+        @Test func aPathBeingTypedIsGoneToFirst() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let taxes = try rig.scratch.makeFolder("Taxes")
+            let trips = try rig.scratch.makeFolder("Trips")
+            let dialog = try await open(rig, on: papers)
+            /// Types a path into the dialog's path, without Return.
+            func type(_ folder: URL) async throws {
+                dialog.browser.addressBar.beginEditing()
+                #expect(await HiddenWindows.waitUntil(5) { dialog.window?.firstResponder is NSText })
+                try #require(dialog.window?.firstResponder as? NSTextView).string = folder.path
+            }
+            func shown() -> String? { dialog.browser.location.folderURL.map(path) }
+
+            // Choose: there first, and no answer; again: that folder.
+            try await type(taxes)
+            #expect(try await answer(of: dialog) { dialog.chooseButton.performClick(nil) } == nil)
+            #expect(!dialog.isFinished)
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(taxes) })
+            #expect(!(dialog.window?.firstResponder is NSText))
+
+            // New Folder: there first, and no folder yet; again: a folder there.
+            try await type(trips)
+            dialog.newFolderButton.performClick(nil)
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(trips) })
+            await dialog.browser.fileChange?.value
+            for folder in [papers, taxes, trips] {
+                #expect(!FileManager.default.fileExists(atPath: folder.appendingPathComponent("untitled folder").path))
+            }
+            dialog.newFolderButton.performClick(nil)
+            await dialog.browser.fileChange?.value
+            #expect(await HiddenWindows.waitUntil(5) {
+                FileManager.default.fileExists(atPath: trips.appendingPathComponent("untitled folder").path)
+            })
+            #expect(await HiddenWindows.waitUntil(5) { dialog.window?.firstResponder is NSText })
+            try key("\u{1b}", 53, in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { !(dialog.window?.firstResponder is NSText) })
+            dialog.cancel()
+            dialog.close()
+
+            // The path clicked into and nothing typed: Choose answers at once.
+            let plain = try await open(rig, on: papers)
+            plain.browser.addressBar.beginEditing()
+            #expect(await HiddenWindows.waitUntil(5) { plain.window?.firstResponder is NSText })
+            #expect(try await answer(of: plain) { plain.chooseButton.performClick(nil) } == [path(papers)])
+            plain.close()
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A disk that is slow to say whether the folder shown last is still there does not hold the dialog up:
+        /// after a moment it starts on the home folder.
+        @Test func aSlowDiskDoesNotHoldTheDialogUp() async throws {
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            rig.world.store.set(papers.path, forKey: FolderDialog.lastFolderKey)
+            // The disk says at once: the folder shown last.
+            let last = await FolderDialog.start(for: nil, store: rig.world.store, places: rig.places)
+            #expect(path(last) == path(papers))
+            // It takes ten seconds to say: the home folder, long before that.
+            var slow = rig.places
+            slow.nearestExistingFolder = { url in
+                try? await Task.sleep(for: .seconds(10))
+                return url
+            }
+            let asked = ContinuousClock.now
+            let start = await FolderDialog.start(for: nil, store: rig.world.store, places: slow)
+            let waited = ContinuousClock.now - asked
+            #expect(start == slow.home)
+            #expect(waited < .seconds(5))
+        }
+
+        // MARK: No file is selected, and no page is shown
+
+        /// The Right key moves into a folder's column and lands on its first folder, past the files before it;
+        /// into a column that holds only files it does not move.
+        @Test func theRightKeyLandsOnAFolder() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            // Folders and files in one order by name (not folders first).
+            rig.world.settings.update { $0.keepsFoldersOnTop = false }
+            let papers = try rig.scratch.makeFolder("Papers")
+            try rig.scratch.makeFolder("Papers/Bills")
+            rig.scratch.makeFile("Papers/Bills/april.txt")
+            let paid = try rig.scratch.makeFolder("Papers/Bills/Paid")
+            try rig.scratch.makeFolder("Papers/Notes")
+            rig.scratch.makeFile("Papers/Notes/list.txt")
+            let dialog = try await open(rig, on: papers)
+            let strip = try columns(dialog)
+            let first = try #require(strip.panes.last)
+            func lastColumn() -> [String] { strip.panes.last.map { self.names($0) } ?? [] }
+            func pressRight() throws {
+                try key(String(try #require(UnicodeScalar(NSRightArrowFunctionKey))), 124, [.function, .numericPad], in: dialog)
+            }
+
+            // Bills holds a file, then a folder: the folder is what the key lands on.
+            try click(first, "Bills")
+            dialog.window?.makeFirstResponder(first.table)
+            #expect(await HiddenWindows.waitUntil(5) { lastColumn() == ["april.txt", "Paid"] })
+            let bills = try #require(strip.panes.last)
+            try pressRight()
+            #expect(bills.selectedItems.map(\.name) == ["Paid"])
+            #expect(dialog.window?.firstResponder === bills.table)
+            #expect(dialog.chosenFolders.map(path) == [path(paid)])
+
+            // Notes holds only a file: the keyboard stays where it is, and nothing is selected there.
+            try click(first, "Notes")
+            dialog.window?.makeFirstResponder(first.table)
+            #expect(await HiddenWindows.waitUntil(5) { lastColumn() == ["list.txt"] })
+            let notes = try #require(strip.panes.last)
+            try pressRight()
+            #expect(notes.selectedItems.isEmpty)
+            #expect(dialog.window?.firstResponder === first.table)
+            #expect(first.selectedItems.map(\.name) == ["Notes"])
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A force click on a file does nothing, as a click on it: the file is not selected and its name is not
+        /// edited. On a folder's name it edits the name, as in a window.
+        @Test func aForceClickSelectsNoFile() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            try rig.scratch.makeFolder("Papers/Bills")
+            rig.scratch.makeFile("Papers/note.txt")
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            /// A force click on the name in a row, as AppKit hands it to the table.
+            func forceClickName(_ name: String) throws {
+                let cell = try #require(pane.table.view(atColumn: 0, row: try row(pane, name), makeIfNecessary: true) as? FileNameCellView)
+                cell.layoutSubtreeIfNeeded()
+                let spot = NSPoint(x: 6, y: cell.nameField.bounds.midY)
+                try #require(FileTables.forceClick(in: pane.table, at: pane.table.convert(spot, from: cell.nameField), nameColumn: 0)?.action == .rename)
+                pane.table.quickLook(with: try #require(ViewEvents.mouse(.leftMouseDown, in: cell.nameField, at: spot)))
+            }
+
+            try forceClickName("note.txt")
+            #expect(pane.selectedItems.isEmpty)
+            #expect(!(dialog.window?.firstResponder is NSText))
+
+            try forceClickName("Bills")
+            #expect(pane.selectedItems.map(\.name) == ["Bills"])
+            #expect((dialog.window?.firstResponder as? NSTextView)?.string == "Bills")
+            try key("\u{1b}", 53, in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { !(dialog.window?.firstResponder is NSText) })
+            #expect(!dialog.isFinished)
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// In icon view no file is selected either: a right-click on one shows the folder's own menu, as on
+        /// empty space, a force click on one does nothing, and the arrow keys go past files to the next folder
+        /// in the same row or column.
+        @Test func iconViewSelectsNoFileEither() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            // Folders and files in one order by name (not folders first).
+            rig.world.settings.update { $0.keepsFoldersOnTop = false }
+            let papers = try rig.scratch.makeFolder("Papers")
+            let alpha = try rig.scratch.makeFolder("Papers/Alpha")
+            rig.scratch.makeFile("Papers/Beta.txt")
+            try rig.scratch.makeFolder("Papers/Gamma")
+            let dialog = try await open(rig, on: papers)
+            dialog.browser.state.setViewStyle(.icon)
+            #expect(await HiddenWindows.waitUntil(5) { dialog.browser.content is IconViewController })
+            let icons = try #require(dialog.browser.content as? IconViewController)
+            let collection = icons.collection
+            /// Waits until the icon view shows `count` items, laid out.
+            func shows(_ count: Int) async -> Bool {
+                let listed = await HiddenWindows.waitUntil(10) {
+                    icons.summary.state == .loaded && collection.numberOfItems(inSection: 0) == count
+                }
+                dialog.window?.contentView?.layoutSubtreeIfNeeded()
+                dialog.window?.displayIfNeeded()
+                return listed
+            }
+            func selected() -> [String] { icons.selectedItems.map(\.name) }
+            func frame(_ index: Int) throws -> NSRect {
+                try #require(collection.layoutAttributesForItem(at: IndexPath(item: index, section: 0))).frame
+            }
+            /// The middle of the name under an icon, in the collection view.
+            func nameSpot(_ index: Int, _ name: String) throws -> NSPoint {
+                let icon = try #require(collection.item(at: IndexPath(item: index, section: 0)) as? IconItem)
+                try #require(icon.nameField.stringValue == name)
+                return collection.convert(NSPoint(x: icon.nameField.bounds.midX, y: icon.nameField.bounds.midY), from: icon.nameField)
+            }
+            func press(_ key: Int, _ code: UInt16) throws {
+                try self.key(String(try #require(UnicodeScalar(key))), code, [.function, .numericPad], in: dialog)
+            }
+            #expect(await shows(3))
+
+            // A right-click on the file: nothing is selected, and the menu is the one of empty space.
+            let onFile = try nameSpot(1, "Beta.txt")
+            #expect(titles(ViewEvents.rightClickMenu(in: collection, at: onFile)).first == "New Folder")
+            #expect(selected().isEmpty)
+            // On a folder: the folder is selected, and the menu is its own.
+            #expect(titles(ViewEvents.rightClickMenu(in: collection, at: try nameSpot(0, "Alpha"))).first == "Open")
+            #expect(selected() == ["Alpha"])
+            icons.select([])
+            #expect(selected().isEmpty)
+
+            // A force click on the file's name: nothing is selected, and no name is edited.
+            collection.quickLook(with: try #require(ViewEvents.mouse(.leftMouseDown, in: collection, at: onFile)))
+            #expect(selected().isEmpty)
+            #expect(!(dialog.window?.firstResponder is NSText))
+
+            // Right and Left: the three stand in one row, the file between the folders.
+            let row = (try frame(0).midY, try frame(2).midY)
+            try #require(abs(row.0 - row.1) < 1)
+            icons.select([alpha])
+            dialog.window?.makeFirstResponder(collection)
+            #expect(selected() == ["Alpha"])
+            try press(NSRightArrowFunctionKey, 124)
+            #expect(selected() == ["Gamma"])
+            try press(NSRightArrowFunctionKey, 124)
+            #expect(selected() == ["Gamma"])
+            try press(NSLeftArrowFunctionKey, 123)
+            #expect(selected() == ["Alpha"])
+            try press(NSLeftArrowFunctionKey, 123)
+            #expect(selected() == ["Alpha"])
+
+            // Up and Down: a row of folders, a row of files under it and a row of folders under that. (How
+            // many icons a row holds is read from a folder of forty.)
+            let probe = try rig.scratch.makeFolder("Probe")
+            for index in 0..<40 { try rig.scratch.makeFolder(String(format: "Probe/p%02d", index)) }
+            dialog.browser.open(.folder(probe))
+            #expect(await shows(40))
+            let top = try frame(0).midY
+            let perRow = try (0..<40).map { try frame($0).midY }.filter { abs($0 - top) < 1 }.count
+            try #require(perRow >= 2 && perRow < 40)
+            let grid = try rig.scratch.makeFolder("Grid")
+            for index in 0..<perRow {
+                try rig.scratch.makeFolder(String(format: "Grid/a%02d", index))
+                rig.scratch.makeFile(String(format: "Grid/b%02d.txt", index))
+                try rig.scratch.makeFolder(String(format: "Grid/c%02d", index))
+            }
+            dialog.browser.open(.folder(grid))
+            #expect(await shows(3 * perRow))
+            icons.select([grid.appendingPathComponent("a01", isDirectory: true)])
+            dialog.window?.makeFirstResponder(collection)
+            #expect(selected() == ["a01"])
+            try press(NSDownArrowFunctionKey, 125)
+            #expect(selected() == ["c01"])
+            try press(NSDownArrowFunctionKey, 125)
+            #expect(selected() == ["c01"])
+            try press(NSUpArrowFunctionKey, 126)
+            #expect(selected() == ["a01"])
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// The dialog never becomes a page no folder can be chosen from: New Smart Folder, which would make it a
+        /// search, is off in it, and "AirDrop" typed as its path is a name that means nothing there.
+        @Test func theDialogShowsNoSearchAndNoAirDrop() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let dialog = try await open(rig, on: papers)
+            let smartFolder = NSMenuItem(title: "", action: #selector(BrowserWindowController.newSmartFolder(_:)), keyEquivalent: "")
+            #expect(!dialog.browser.validateUserInterfaceItem(smartFolder))
+
+            dialog.browser.addressBar.beginEditing()
+            #expect(await HiddenWindows.waitUntil(5) { dialog.window?.firstResponder is NSText })
+            try #require(dialog.window?.firstResponder as? NSTextView).string = "AirDrop"
+            let sounds = rig.world.feedback.errorSounds
+            try key("\r", 36, in: dialog)
+            // Refused as a path to nothing is: the field stays, with its error sound.
+            #expect(await HiddenWindows.waitUntil(5) { rig.world.feedback.errorSounds == sounds + 1 })
+            #expect(dialog.browser.location == .folder(papers))
+            #expect(dialog.window?.firstResponder is NSText)
+            #expect(!dialog.isFinished)
+            try key("\u{1b}", 53, in: dialog)
+            #expect(await HiddenWindows.waitUntil(5) { !(dialog.window?.firstResponder is NSText) })
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        // MARK: Links to folders, a copy under way, drags, the sidebar, the Inspector
+
+        /// A symbolic link that leads to a folder is no file: it is not dimmed, it can be selected, and Choose
+        /// answers it under its own path. A link to a file is a file.
+        @Test func aLinkToAFolderCanBeChosen() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let bills = try rig.scratch.makeFolder("Papers/Bills")
+            let note = rig.scratch.makeFile("Papers/note.txt")
+            let toBills = try rig.scratch.makeSymbolicLink("Papers/Shortcut", to: bills)
+            try rig.scratch.makeSymbolicLink("Papers/Pointer", to: note)
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            // (Where a link leads is read after the listing.)
+            #expect(await HiddenWindows.waitUntil(5) {
+                (0..<pane.table.numberOfRows).compactMap { pane.item(atRow: $0) }.first { $0.name == "Shortcut" }?.linksToFolder == true
+            })
+            func dimmed(_ name: String) throws -> Bool? {
+                (pane.tableView(pane.table, viewFor: nil, row: try row(pane, name)) as? FileNameCellView)?.isDimmed
+            }
+            #expect(try dimmed("Shortcut") == false)
+            #expect(try dimmed("Pointer") == true)
+            try click(pane, "Pointer")
+            #expect(pane.selectedItems.isEmpty)
+            try click(pane, "Shortcut")
+            #expect(pane.selectedItems.map(\.name) == ["Shortcut"])
+            #expect(dialog.chosenFolders.map(path) == [path(toBills)])
+            #expect(try await answer(of: dialog) { dialog.chooseButton.performClick(nil) } == [path(toBills)])
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// Choose answers at once while another change to files that was started in the dialog is still under
+        /// way (a copy can take minutes): only a name is waited for.
+        @Test func chooseDoesNotWaitForACopy() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let dialog = try await open(rig, on: papers)
+            // A change to files that takes long, as the window keeps it.
+            let copy = Task { _ = try? await Task.sleep(for: .seconds(20)) }
+            defer { copy.cancel() }
+            dialog.browser.fileChange = copy
+            let began = Date()
+            #expect(try await answer(of: dialog) { dialog.choose() } == [path(papers)])
+            #expect(Date().timeIntervalSince(began) < 5)
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// A folder dragged to the dialog from another window or another app is not moved into the folder
+        /// shown: the dialog goes to it, as the system's panel does (for a file, to its folder), and the pointer
+        /// gets no badge. The sidebar's rows take nothing from elsewhere. What is dragged within the dialog is
+        /// moved as in a window, and nothing is opened by being dropped on an application.
+        @Test func whatIsDraggedToItIsShownNotMoved() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            let bills = try rig.scratch.makeFolder("Papers/Bills")
+            let old = try rig.scratch.makeFolder("Papers/Old")
+            let water = rig.scratch.makeFile("Papers/Bills/water.pdf")
+            let trips = try rig.scratch.makeFolder("Trips")
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            pane.drops.modifiers = { [] }
+            let onBills = try row(pane, "Bills")
+            func shown() -> String? { dialog.browser.location.folderURL.map(path) }
+
+            // Within the dialog (the drag began in its own list): a move, as in a window.
+            let own = FakeDraggingInfo(files: [old], sequence: 1)
+            own.destinationWindow = dialog.window
+            own.source = pane.table
+            #expect(pane.tableView(pane.table, validateDrop: own, proposedRow: onBills, proposedDropOperation: .on) == .move)
+            // No file is opened by being dropped on an application here, wherever it comes from.
+            let viewer = rig.scratch.url.appendingPathComponent("Viewer.app", isDirectory: true)
+            #expect(!pane.drops.canOpen(own, with: viewer))
+            #expect(pane.drops.canOpen(FakeDraggingInfo(files: [old], sequence: 2), with: viewer))
+
+            // From elsewhere (another app: the drag has no source here), over a folder's row: no badge, and
+            // the dialog goes to the folder. Nothing is moved.
+            let folder = FakeDraggingInfo(files: [trips], sequence: 3)
+            folder.destinationWindow = dialog.window
+            #expect(pane.tableView(pane.table, validateDrop: folder, proposedRow: onBills, proposedDropOperation: .on) == .generic)
+            #expect(pane.tableView(pane.table, acceptDrop: folder, row: onBills, dropOperation: .on))
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(trips) })
+            #expect(FileManager.default.fileExists(atPath: trips.path))
+            #expect(!FileManager.default.fileExists(atPath: bills.appendingPathComponent("Trips").path))
+
+            // A file from elsewhere: its folder is shown.
+            #expect(await read(dialog))
+            let last = try #require(columns(dialog).panes.last)
+            let file = FakeDraggingInfo(files: [water], sequence: 4)
+            file.destinationWindow = dialog.window
+            #expect(last.tableView(last.table, validateDrop: file, proposedRow: -1, proposedDropOperation: .on) == .generic)
+            #expect(last.tableView(last.table, acceptDrop: file, row: -1, dropOperation: .on))
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(bills) })
+            #expect(FileManager.default.fileExists(atPath: water.path))
+            #expect(!FileManager.default.fileExists(atPath: trips.appendingPathComponent("water.pdf").path))
+
+            // The sidebar's rows take nothing from elsewhere either (a tag's row would tag the files); what is
+            // dragged within the dialog they take as in a window.
+            let sidebar = try #require(dialog.browser.sidebar as? SidebarViewController)
+            let outline = sidebar.outlineView
+            let red = try #require((0..<outline.numberOfRows).compactMap { outline.item(atRow: $0) as? SidebarNode }.first { $0.item?.title == "Red" })
+            #expect(sidebar.outlineView(outline, validateDrop: file, proposedItem: red, proposedChildIndex: NSOutlineViewDropOnItemIndex) == [])
+            // (The drag begins in the list the dialog shows now: the one before has left the window.)
+            #expect(await read(dialog))
+            let within = FakeDraggingInfo(files: [water], sequence: 5)
+            within.destinationWindow = dialog.window
+            within.source = try #require(columns(dialog).panes.last).table
+            #expect(sidebar.outlineView(outline, validateDrop: within, proposedItem: red, proposedChildIndex: NSOutlineViewDropOnItemIndex) == .generic)
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// The dialog opens no file and has no tabs: in its sidebar a favourite that is a file is shown in its
+        /// folder, and a place's menu says Open, which opens the place in the dialog.
+        @Test func theSidebarOpensNoFileAndNoTab() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig { scratch in
+                let note = scratch.url.appendingPathComponent("Papers/note.txt", isDirectory: false)
+                let trips = scratch.url.appendingPathComponent("Trips", isDirectory: true)
+                return SidebarSnapshot(sections: [SidebarSection(kind: .favorites, title: "Favorites", items: [
+                    SidebarItem(id: "favorite:1", title: "note.txt", kind: .file(note), url: note),
+                    SidebarItem(id: "favorite:2", title: "Trips", kind: .folder(trips), url: trips),
+                ])])
+            }
+            let papers = try rig.scratch.makeFolder("Papers")
+            rig.scratch.makeFile("Papers/note.txt")
+            let trips = try rig.scratch.makeFolder("Trips")
+            let dialog = try await open(rig, on: trips)
+            let sidebar = try #require(dialog.browser.sidebar as? SidebarViewController)
+            let outline = sidebar.outlineView
+            func sidebarRow(_ title: String) throws -> Int {
+                try #require((0..<outline.numberOfRows).first { (outline.item(atRow: $0) as? SidebarNode)?.item?.title == title })
+            }
+            func shown() -> String? { dialog.browser.location.folderURL.map(path) }
+
+            // A click on the file: its folder is shown, and nothing is handed to another app.
+            let rect = outline.rect(ofRow: try sidebarRow("note.txt"))
+            HiddenWindows.click(outline, at: NSPoint(x: rect.midX, y: rect.midY))
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(papers) })
+            #expect(rig.world.workspace.opened.isEmpty)
+
+            // A place's menu: Open, in the dialog itself.
+            let menu = try #require(sidebar.menu(forRow: try sidebarRow("Trips")))
+            #expect(titles(menu).first == "Open")
+            let item = try #require(menu.items.first)
+            #expect(NSApp.sendAction(try #require(item.action), to: item.target, from: item))
+            #expect(await HiddenWindows.waitUntil(5) { shown() == path(trips) })
+            #expect(!dialog.isFinished)
+            try HiddenWindows.checkNothingVisible()
+        }
+
+        /// The Inspector stays with the windows: what is selected in the dialog is not shown in it.
+        @Test func theInspectorStaysWithTheWindows() async throws {
+            defer { HiddenWindows.closeAll() }
+            let rig = try makeRig()
+            let papers = try rig.scratch.makeFolder("Papers")
+            try rig.scratch.makeFolder("Papers/Bills")
+            rig.world.info.toggleInspector(for: [], services: rig.world.services)
+            #expect(rig.world.info.isInspecting)
+            let before = rig.world.info.inspected.count
+            let dialog = try await open(rig, on: papers)
+            let pane = try #require(columns(dialog).panes.last)
+            try click(pane, "Bills")
+            #expect(pane.selectedItems.map(\.name) == ["Bills"])
+            #expect(rig.world.info.inspected.count == before)
+            try HiddenWindows.checkNothingVisible()
+        }
+
         // MARK: Menus
 
         /// A right-click in the dialog shows a window's menu, for the same place and items: on empty space the
@@ -432,6 +1038,23 @@ extension UITests {
             try HiddenWindows.checkNothingVisible()
         }
 
+        /// What is said or listed once for the whole app is kept by the app, also when it is said in the dialog:
+        /// the yes to changing Finder's sidebar, and the servers of Connect to Server.
+        @Test func whatIsTheAppsIsKeptByTheApp() throws {
+            let world = TestWorld()
+            let own = FolderDialog.services(from: world.services)
+            own.store.set(true, forKey: SidebarFavorites.consentKey)
+            own.store.set(["smb://files.example"], forKey: ConnectToServerForm.recentsKey)
+            own.store.set(220, forKey: "ADialogsOwnWidth")
+            #expect(world.store.object(forKey: SidebarFavorites.consentKey) as? Bool == true)
+            #expect(world.store.object(forKey: ConnectToServerForm.recentsKey) as? [String] == ["smb://files.example"])
+            #expect(world.store.object(forKey: "ADialogsOwnWidth") == nil)
+            #expect(own.store.object(forKey: "ADialogsOwnWidth") as? Int == 220)
+            own.store.removeObject(forKey: SidebarFavorites.consentKey)
+            #expect(world.store.object(forKey: SidebarFavorites.consentKey) == nil)
+            #expect(own.store.object(forKey: SidebarFavorites.consentKey) == nil)
+        }
+
         /// The dialog is no window of the app's, though a window asked for it: the session file does not record
         /// it, it never joins a window's tabs, the Window menu does not list it, and the folders gone to in it
         /// are not Recent Folders.
@@ -447,6 +1070,8 @@ extension UITests {
             let unshown = FolderDialog(message: "Choose where these go", startingIn: papers, services: rig.world.services, places: rig.places)
             let ordinary = BrowserWindowController(services: rig.world.services, state: BrowserState(location: .folder(papers), viewStyle: .column),
                                                    places: rig.places)
+            // (And its size, which a test's window is given by the harness: the dialog's own.)
+            #expect(unshown.window?.frame.size == FolderDialog.defaultSize)
             #expect(unshown.window?.isExcludedFromWindowsMenu == true)
             #expect(ordinary.window?.isExcludedFromWindowsMenu == false)
             #expect(unshown.window?.tabbingMode == .disallowed)
@@ -507,6 +1132,13 @@ extension UITests {
             let newTab = NSMenuItem(title: "", action: #selector(BrowserWindowController.newTab(_:)), keyEquivalent: "")
             #expect(!dialog.browser.validateUserInterfaceItem(newTab))
 
+            // Go > Recent Folders, chosen while the dialog has the keyboard, goes there in the dialog: the
+            // window behind it stays where it is.
+            manager.goToRecentFolder(bills, keyWindow: dialogWindow)
+            #expect(dialog.browser.location == .folder(bills))
+            #expect(controller.location == .folder(papers))
+            #expect(await read(dialog))
+
             dialog.cancel()
             #expect(await asking.value == [])
             // The windows and the session are as they were: one window, and no word of the dialog to the session.
@@ -519,6 +1151,9 @@ extension UITests {
             // Recent Folders has only the folder the window opened on.
             #expect(recent.folders.map(path) == [path(papers)])
             #expect(rig.world.windows.problems.isEmpty)
+            // With no dialog up, Recent Folders goes there in the window used last.
+            manager.goToRecentFolder(taxes, keyWindow: window)
+            #expect(controller.location == .folder(taxes))
             controller.close()
             try HiddenWindows.checkNothingVisible()
         }
