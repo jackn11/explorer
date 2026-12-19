@@ -760,9 +760,9 @@ enum PreviewAction: Equatable {
         switch self {
         case .rotateLeft: return "rotate.left"
         case .markup: return "pencil.tip.crop.circle"
-        case .createPDF: return "doc.richtext"
+        case .createPDF: return "doc"
         case .convertImage: return "photo.on.rectangle.angled"
-        case .removeBackground: return "person.and.background.dotted"
+        case .removeBackground: return "circle.rectangle.filled.pattern.diagonalline"
         case .trim: return "timeline.selection"
         case .addPassword: return "lock.doc"
         }
