@@ -72,12 +72,12 @@ final class RecentFoldersMenu: NSObject, NSMenuDelegate, NSMenuItemValidation {
             item.target = self
             item.representedObject = url
             let asItem = FileItem(url: url, name: url.lastPathComponent, displayName: item.title, isDirectory: true)
-            item.image = Self.sized(icons.cachedIcon(for: asItem, pointSize: 16, scale: 2) ?? icons.typeIcon(for: asItem))
+            item.showPicture(Self.sized(icons.cachedIcon(for: asItem, pointSize: 16, scale: 2) ?? icons.typeIcon(for: asItem)))
             // The folder's own icon (a custom one, a volume's) is read off the main thread.
             let icons = self.icons
             Task { [weak item] in
                 if let image = await icons.icon(for: asItem, pointSize: 16, scale: 2) {
-                    item?.image = Self.sized(image)
+                    item?.showPicture(Self.sized(image))
                 }
             }
             menu.addItem(item)

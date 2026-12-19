@@ -62,6 +62,8 @@ extension UITests {
             submenu.delegate?.menuNeedsUpdate?(submenu)
             #expect(submenu.items.map { $0.isSeparatorItem ? "-" : $0.title } == ["Pictures", "Reports", "-", "Clear Menu"])
             #expect(submenu.items[0].image != nil)
+            // Without this macOS 27 leaves the folders' icons out of the menu.
+            if #available(macOS 27.0, *) { #expect(submenu.items[0].preferredImageVisibility == .visible) }
             let first = submenu.items[0]
             #expect(NSApp.sendAction(try #require(first.action), to: first.target, from: first))
             #expect(opened == [folder("/Volumes/Test/Pictures")])

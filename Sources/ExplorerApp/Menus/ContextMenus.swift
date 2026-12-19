@@ -1,5 +1,6 @@
 import AppKit
 import ExplorerCore
+import UniformTypeIdentifiers
 
 /// The menus for a right-click in a file view and for the toolbar's Action button: Finder's items, in
 /// Finder's order, for the commands that exist. Every item's target is the window, which also decides
@@ -187,8 +188,9 @@ enum ContextMenus {
     }
 }
 
-/// The Open With submenu: the apps that can open the selected files, the default one first, filled each
-/// time the menu is about to open.
+/// The Open With submenu, item for item as Finder's: the app that opens the selected files by default, a
+/// line, the other apps that can open all of them, a line, then App Store… (for one file) and Other….
+/// Filled each time the menu is about to open.
 final class OpenWithMenu: NSObject, NSMenuDelegate {
     /// The window whose selection is opened. Nil for the menu bar's copy, which asks the window in front.
     private weak var window: BrowserWindowController?
@@ -212,58 +214,136 @@ final class OpenWithMenu: NSObject, NSMenuDelegate {
     private nonisolated(unsafe) static var fillerKey: UInt8 = 0
 
     func menuNeedsUpdate(_ menu: NSMenu) {
-        menu.removeAllItems()
         let controller = window ?? (NSApp.mainWindow?.windowController as? BrowserWindowController)
-        let urls = controller?.content.selectedItems.filter { !$0.isFolder }.map(\.url) ?? []
-        guard let controller, let first = urls.first else {
-            menu.addItem(NSMenuItem(title: "No Applications", action: nil, keyEquivalent: ""))
-            return
-        }
-        let apps = Self.applications(for: first)
-        if apps.isEmpty { menu.addItem(NSMenuItem(title: "No Applications", action: nil, keyEquivalent: "")) }
-        for (index, app) in apps.enumerated() {
-            let item = NSMenuItem(title: app.name + (app.isDefault ? " (default)" : ""),
-                                  action: always ? #selector(BrowserWindowController.alwaysOpenSelectionWith(_:))
-                                                 : #selector(BrowserWindowController.openSelectionWith(_:)), keyEquivalent: "")
-            item.representedObject = app.url
-            item.target = controller
-            menu.addItem(item)
-            // The app's icon is read off the main thread and put on the item when it has come.
-            let asItem = FileItem(url: app.url, name: app.url.lastPathComponent, displayName: app.name, isDirectory: true,
-                                  isPackage: true, isApplication: true)
-            let icons = controller.services.icons
-            let scale = NSScreen.main?.backingScaleFactor ?? 2
-            Task { [weak item] in
-                let image = await icons.icon(for: asItem, pointSize: 16, scale: scale)
-                item?.image = image
-            }
-            if index == 0, app.isDefault, apps.count > 1 { menu.addItem(.separator()) }
-        }
-        // Finder's last item (FI23): any app, chosen in an Open panel.
-        menu.addItem(.separator())
-        let other = NSMenuItem(title: "Other…", action: always ? #selector(BrowserWindowController.alwaysOpenSelectionWithOther(_:))
-                                                                : #selector(BrowserWindowController.openSelectionWithOther(_:)), keyEquivalent: "")
-        other.target = controller
-        menu.addItem(other)
+        let files = controller?.content.selectedItems.filter { !$0.isFolder }.map(\.url) ?? []
+        let store = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.apple.AppStore")
+        menu.items = Self.items(for: Self.applications(for: files), fileCount: files.count, appStore: store, always: always, target: controller)
     }
 
-    struct App {
+    /// The submenu's items for `apps`, the apps that open `fileCount` files.
+    static func items(for apps: [App], fileCount: Int, appStore: URL?, always: Bool, target: BrowserWindowController?) -> [NSMenuItem] {
+        func item(_ title: String, _ action: Selector, _ app: URL?) -> NSMenuItem {
+            let item = NSMenuItem(title: title, action: action, keyEquivalent: "")
+            item.target = target
+            item.representedObject = app
+            return item
+        }
+        let openWith = #selector(BrowserWindowController.openSelectionWith(_:))
+        var items: [NSMenuItem] = []
+        if apps.isEmpty { items.append(NSMenuItem(title: "<None>", action: nil, keyEquivalent: "")) }
+        for (index, app) in apps.enumerated() {
+            let entry = item(app.name, always ? #selector(BrowserWindowController.alwaysOpenSelectionWith(_:)) : openWith, app.url)
+            entry.attributedTitle = title(of: app)
+            // (The system's own picture of the app, not a drawn copy: it has the menu's every size and look.)
+            let icon = NSWorkspace.shared.icon(forFile: app.url.path)
+            icon.size = NSSize(width: 16, height: 16)
+            entry.showPicture(icon)
+            items.append(entry)
+            if index == 0, app.isDefault, apps.count > 1 { items.append(.separator()) }
+        }
+        guard fileCount > 0 else { return items }
+        items.append(.separator())
+        // The App Store, given the file, looks for apps that open its kind. It never becomes a file's own app.
+        if fileCount == 1, let appStore { items.append(item("App Store…", openWith, appStore)) }
+        // Any app, chosen in an Open panel.
+        items.append(item("Other…", always ? #selector(BrowserWindowController.alwaysOpenSelectionWithOther(_:))
+                                           : #selector(BrowserWindowController.openSelectionWithOther(_:)), nil))
+        return items
+    }
+
+    /// An app as the submenu writes it: its name, then in grey "(default)" for the app that opens the files
+    /// by default, and its version when another app of the same name is listed.
+    static func title(of app: App) -> NSAttributedString {
+        let style = NSMutableParagraphStyle()
+        style.baseWritingDirection = NSApplication.shared.userInterfaceLayoutDirection == .rightToLeft ? .rightToLeft : .leftToRight
+        let title = NSMutableAttributedString(string: app.name, attributes: [.foregroundColor: NSColor.labelColor, .paragraphStyle: style])
+        let ending = (app.isDefault ? " (default)" : "") + (app.version.map { " (\($0))" } ?? "")
+        if !ending.isEmpty {
+            title.append(NSAttributedString(string: ending, attributes: [.foregroundColor: NSColor.secondaryLabelColor, .paragraphStyle: style]))
+        }
+        return title
+    }
+
+    struct App: Equatable {
         let url: URL
         let name: String
         let isDefault: Bool
+        /// Set only when another app in the list has the same name: what tells the two apart.
+        var version: String?
     }
 
     /// The apps Launch Services lists for a file, the default one first, the rest by name.
-    static func applications(for file: URL) -> [App] {
+    static func applications(for file: URL) -> [App] { applications(for: [file]) }
+
+    /// The apps that can open every one of `files`, the default one first, the rest by name. For several
+    /// files the default is the first app in the system's order for the first file that opens them all.
+    static func applications(for files: [URL]) -> [App] {
+        guard let first = files.first else { return [] }
         let workspace = NSWorkspace.shared
-        let preferred = workspace.urlForApplication(toOpen: file)
-        var seen = Set<String>()
-        var apps: [App] = []
-        for url in ([preferred].compactMap { $0 } + workspace.urlsForApplications(toOpen: file)) where seen.insert(url.path).inserted {
-            let name = url.deletingPathExtension().lastPathComponent
-            apps.append(App(url: url, name: name, isDefault: url == preferred))
+        // A file of a kind nobody has declared is listed with the apps that open any file.
+        func openers(of file: URL) -> [URL] {
+            let own = workspace.urlsForApplications(toOpen: file)
+            return own.isEmpty ? workspace.urlsForApplications(toOpen: .data) : own
         }
-        let rest = apps.dropFirst(preferred == nil ? 0 : 1).sorted { $0.name.localizedStandardCompare($1.name) == .orderedAscending }
-        return Array(apps.prefix(preferred == nil ? 0 : 1)) + rest
+        var urls = openers(of: first)
+        for file in files.dropFirst() where !urls.isEmpty {
+            let these = Set(openers(of: file))
+            urls.removeAll { !these.contains($0) }
+        }
+        var preferred = urls.first
+        if files.count == 1, let own = workspace.urlForApplication(toOpen: first) {
+            preferred = own
+            if !urls.contains(own) { urls.insert(own, at: 0) }
+        }
+        let names = urls.map(name(of:))
+        // An app's version is read only when another app has its name.
+        return listed(zip(urls, names).map { url, name in
+            Found(url: url, name: name, version: names.count(where: { $0 == name }) > 1 ? version(of: url) : nil)
+        }, preferred: preferred)
+    }
+
+    /// An app found for a file, before it is put in its place in the list. Its version is known when another
+    /// app found has the same name.
+    struct Found {
+        let url: URL
+        let name: String
+        let version: String?
+    }
+
+    /// The apps in the submenu's order: `preferred`, then the rest by name, and of two with one name the
+    /// newer first. Copies of one app with the same name and version are one entry.
+    static func listed(_ found: [Found], preferred: URL?) -> [App] {
+        func order(_ a: Found, _ b: Found) -> ComparisonResult {
+            let byName = a.name.compare(b.name, options: [.caseInsensitive, .numeric], range: nil, locale: .current)
+            if byName != .orderedSame || a.version == b.version { return byName }
+            return (b.version ?? "").compare(a.version ?? "", options: .numeric)
+        }
+        let lead = found.first { $0.url == preferred }
+        var kept = lead.map { [$0] } ?? []
+        for app in found where !kept.contains(where: { order($0, app) == .orderedSame }) { kept.append(app) }
+        let rest = kept.dropFirst(lead == nil ? 0 : 1).sorted { order($0, $1) == .orderedAscending }
+        let all = (lead.map { [$0] } ?? []) + rest
+        let names = Dictionary(grouping: all, by: \.name).mapValues(\.count)
+        return all.map { App(url: $0.url, name: $0.name, isDefault: $0.url == lead?.url, version: names[$0.name, default: 1] > 1 ? $0.version : nil) }
+    }
+
+    /// The name an app goes by, in the user's language, without ".app" when the Mac shows file extensions.
+    private static func name(of app: URL) -> String {
+        let shown = FileManager.default.displayName(atPath: app.path)
+        return shown.hasSuffix(".app") ? String(shown.dropLast(4)) : shown
+    }
+
+    private static func version(of app: URL) -> String? {
+        Bundle(url: app)?.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
+    }
+}
+
+extension NSMenuItem {
+    /// Puts a picture of a file, a folder or an app beside the title. Since macOS 27 the system leaves such
+    /// pictures out of every app's menus but Apple's own, unless the item says that it wants its picture
+    /// shown; Finder's menus have them.
+    func showPicture(_ picture: NSImage?) {
+        image = picture
+        if #available(macOS 27.0, *) { preferredImageVisibility = picture == nil ? .automatic : .visible }
     }
 }

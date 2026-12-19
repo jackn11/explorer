@@ -165,7 +165,7 @@ public final class AddressBarController: NSObject, NSTextFieldDelegate {
             let item = NSMenuItem(title: parts[parts.count - 1], action: #selector(enclosingFolderChosen(_:)), keyEquivalent: "")
             item.target = self
             item.representedObject = folder
-            item.image = icon
+            item.showPicture(icon)
             menu.addItem(item)
             parts.removeLast()
         }

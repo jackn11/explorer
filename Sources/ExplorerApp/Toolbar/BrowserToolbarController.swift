@@ -705,7 +705,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
                                   action: #selector(BrowserWindowController.goToHistoryItem(_:)), keyEquivalent: "")
             item.target = owner
             item.tag = direction * (index + 1)
-            if entry.location.folderURL != nil { item.image = folderIcon }
+            if entry.location.folderURL != nil { item.showPicture(folderIcon) }
             menu.addItem(item)
         }
     }

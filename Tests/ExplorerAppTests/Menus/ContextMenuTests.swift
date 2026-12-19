@@ -114,6 +114,76 @@ extension UITests {
             controller.window?.close()
         }
 
+        private func app(_ name: String, isDefault: Bool = false, version: String? = nil) -> OpenWithMenu.App {
+            OpenWithMenu.App(url: URL(fileURLWithPath: "/fixtures/Apps/\(name) \(version ?? "").app", isDirectory: true), name: name,
+                             isDefault: isDefault, version: version)
+        }
+
+        @Test func openWithListsTheAppsWithTheirIconsAsFinderDoes() {
+            let store = URL(fileURLWithPath: "/fixtures/Apps/Store.app", isDirectory: true)
+            let apps = [app("Viewer", isDefault: true), app("Editor"), app("Painter", version: "2.1")]
+            let items = OpenWithMenu.items(for: apps, fileCount: 1, appStore: store, always: false, target: nil)
+            #expect(items.map { $0.isSeparatorItem ? "-" : $0.title }
+                    == ["Viewer (default)", "-", "Editor", "Painter (2.1)", "-", "App Store…", "Other…"])
+            for item in items where (item.representedObject as? URL).map({ $0 != store }) == true {
+                #expect(item.image?.size == NSSize(width: 16, height: 16))
+                // Without this macOS 27 leaves the icons out of the menu, though the items have them.
+                if #available(macOS 27.0, *) { #expect(item.preferredImageVisibility == .visible) }
+            }
+            // The name in the menu's own colour, what follows it in grey.
+            let title = items[0].attributedTitle
+            #expect(title?.attribute(.foregroundColor, at: 0, effectiveRange: nil) as? NSColor == .labelColor)
+            #expect(title?.attribute(.foregroundColor, at: 6, effectiveRange: nil) as? NSColor == .secondaryLabelColor)
+            #expect(items[5].image == nil && items[6].image == nil)
+        }
+
+        @Test func openWithForSeveralFilesOffersNoAppStoreAndSaysWhenThereIsNoApp() {
+            let store = URL(fileURLWithPath: "/fixtures/Apps/Store.app", isDirectory: true)
+            func titles(_ apps: [OpenWithMenu.App], _ count: Int) -> [String] {
+                OpenWithMenu.items(for: apps, fileCount: count, appStore: store, always: false, target: nil).map { $0.isSeparatorItem ? "-" : $0.title }
+            }
+            #expect(titles([app("Viewer", isDefault: true)], 2) == ["Viewer (default)", "-", "Other…"])
+            #expect(titles([], 2) == ["<None>", "-", "Other…"])
+            #expect(titles([], 1) == ["<None>", "-", "App Store…", "Other…"])
+        }
+
+        @Test func theAppStoreNeverBecomesAFilesOwnApp() {
+            let store = URL(fileURLWithPath: "/fixtures/Apps/Store.app", isDirectory: true)
+            let items = OpenWithMenu.items(for: [app("Viewer", isDefault: true)], fileCount: 1, appStore: store, always: true, target: nil)
+            #expect(items.first?.action == #selector(BrowserWindowController.alwaysOpenSelectionWith(_:)))
+            #expect(items.first(where: { $0.title == "App Store…" })?.action == #selector(BrowserWindowController.openSelectionWith(_:)))
+        }
+
+        @Test func appsAreListedByNameAndTwoOfOneNameByTheirVersions() {
+            func found(_ path: String, _ name: String, _ version: String? = nil) -> OpenWithMenu.Found {
+                OpenWithMenu.Found(url: URL(fileURLWithPath: "/fixtures/\(path).app", isDirectory: true), name: name, version: version)
+            }
+            let all = [found("a/Editor", "Editor", "9.2"), found("b/Editor", "Editor", "10.0"), found("c/Editor", "Editor", "9.2"),
+                       found("viewer 10", "viewer 10"), found("Viewer 9", "Viewer 9"), found("Painter", "Painter")]
+            let listed = OpenWithMenu.listed(all, preferred: all[5].url)
+            // The default first; then by name without regard to case, numbers by their value, the newer of two
+            // copies first, and one entry for copies that are the same.
+            #expect(listed.map(\.name) == ["Painter", "Editor", "Editor", "Viewer 9", "viewer 10"])
+            #expect(listed.map(\.version) == [nil, "10.0", "9.2", nil, nil])
+            #expect(listed.map(\.isDefault) == [true, false, false, false, false])
+            #expect(OpenWithMenu.listed(all, preferred: nil).allSatisfy { !$0.isDefault })
+        }
+
+        @Test func aFileOfAnUnknownKindIsListedWithTheAppsThatOpenAnyFile() throws {
+            let folder = FileManager.default.temporaryDirectory.appendingPathComponent("explorer-tests-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: folder) }
+            let file = folder.appendingPathComponent("made.explorertestunknownkind")
+            try Data("x".utf8).write(to: file)
+            let text = folder.appendingPathComponent("made.txt")
+            try Data("x".utf8).write(to: text)
+            #expect(!OpenWithMenu.applications(for: file).isEmpty)
+            let one = OpenWithMenu.applications(for: text), both = OpenWithMenu.applications(for: [text, file])
+            #expect(one.first?.isDefault == true)
+            #expect(Set(both.map(\.url)).isSubset(of: Set(one.map(\.url))))
+            #expect(OpenWithMenu.applications(for: [URL]()).isEmpty)
+        }
+
         @Test func alwaysOpenWithMakesTheAppEachFilesOwnThenOpensThem() async {
             let world = TestWorld()
             let (controller, files) = makeWindow(world)

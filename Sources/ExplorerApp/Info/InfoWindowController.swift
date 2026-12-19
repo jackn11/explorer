@@ -480,7 +480,7 @@ final class InfoWindowController: NSWindowController, NSWindowDelegate, NSTextFi
             entry.representedObject = app.url
             let picture = NSWorkspace.shared.icon(forFile: app.url.path)
             picture.size = NSSize(width: 16, height: 16)
-            entry.image = picture
+            entry.showPicture(picture)
             appsButton.menu?.addItem(entry)
         }
         appsButton.isEnabled = !apps.isEmpty

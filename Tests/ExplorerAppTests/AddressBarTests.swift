@@ -213,6 +213,8 @@ extension UITests {
             let parts = (folder.root as NSString).pathComponents
             #expect(menu.items.map(\.title) == Array(parts.reversed()))
             #expect(menu.items.first?.representedObject as? String == folder.root)
+            // Without this macOS 27 leaves the folders' icons out of the menu.
+            if #available(macOS 27.0, *) { #expect(menu.items.allSatisfy { $0.image != nil && $0.preferredImageVisibility == .visible }) }
             // Selected for editing: the whole path, the insertion point at its end. Return: there.
             rig.bar.beginEditing()
             #expect(editorText(rig) == folder.root + "/b.txt")
