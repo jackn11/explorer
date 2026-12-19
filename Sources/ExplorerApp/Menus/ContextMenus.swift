@@ -100,9 +100,11 @@ enum ContextMenus {
         if Paths.isInTrash(window.location.folderURL?.path ?? "") {
             _ = add("Put Back", #selector(BrowserWindowController.putBack(_:)))
         } else {
-            _ = add("Move to Trash", #selector(BrowserWindowController.moveToTrash(_:)))
+            add("Move to Trash", #selector(BrowserWindowController.moveToTrash(_:))).showSymbol("trash")
             let deleteNow = add("Delete Immediately…", #selector(BrowserWindowController.deleteImmediately(_:)), modifiers: [.option])
             deleteNow.isAlternate = true
+            // (The same symbol, so that the title stays where it is when Option is pressed.)
+            deleteNow.showSymbol("trash")
         }
         // Items in iCloud: Finder's next items (N153.3, N153.4), each only where it does something.
         if items.contains(where: BrowserWindowController.canDownload) {
@@ -126,18 +128,20 @@ enum ContextMenus {
         _ = add("Duplicate", #selector(BrowserWindowController.duplicateSelection(_:)))
         _ = add("Make Alias", #selector(BrowserWindowController.makeAlias(_:)))
         _ = add("Quick Look", #selector(BrowserWindowController.quickLookSelection(_:)))
-        menu.addItem(.separator())
         _ = add("Copy", #selector(BrowserWindowController.copy(_:)))
         let pathname = add("Copy as Pathname", #selector(BrowserWindowController.copyPathname(_:)), modifiers: [.option])
         pathname.isAlternate = true
+        menu.addItem(.separator())
+        // (The system's own item, with its symbol.)
         menu.addItem(NSSharingServicePicker(items: items.map { $0.url as NSURL }).standardShareMenuItem)
         // An item shared through iCloud: Finder's N166.1 and N166.2, the system's own window for it.
         if items.count == 1, let item = items.first, item.cloud?.isShared == true {
-            _ = add(item.isDirectory ? "Manage Shared Folder…" : "Manage Shared File…", #selector(BrowserWindowController.manageSharedItem(_:)))
+            add(item.isDirectory ? "Manage Shared Folder…" : "Manage Shared File…", #selector(BrowserWindowController.manageSharedItem(_:)))
+                .showSymbol("person.2")
         }
         menu.addItem(.separator())
         if let tags = TagMenus.paletteItem(in: window) { menu.addItem(tags) }
-        _ = add("Tags…", #selector(BrowserWindowController.editTags(_:)))
+        add("Tags…", #selector(BrowserWindowController.editTags(_:))).showSymbol("tag")
         // Finder's Quick Actions (N270), with the actions the selection offers, and Customize….
         let actions = window.quickActions
         if !actions.isEmpty {
@@ -154,13 +158,13 @@ enum ContextMenus {
                 case .addPassword: selector = #selector(BrowserWindowController.quickAddPassword(_:))
                 }
                 let entry = NSMenuItem(title: action.title, action: selector, keyEquivalent: "")
-                entry.image = NSImage(systemSymbolName: action.symbol, accessibilityDescription: action.title)
+                entry.showSymbol(action.symbol)
                 entry.target = window
                 submenu.addItem(entry)
                 if action == .rotateLeft {
                     // With Option held it turns to the right, as in Finder.
                     let right = NSMenuItem(title: "Rotate Right", action: #selector(BrowserWindowController.quickRotateRight(_:)), keyEquivalent: "")
-                    right.image = NSImage(systemSymbolName: "rotate.right", accessibilityDescription: "Rotate Right")
+                    right.showSymbol("rotate.right")
                     right.target = window
                     right.keyEquivalentModifierMask = [.option]
                     right.isAlternate = true
@@ -173,6 +177,7 @@ enum ContextMenus {
             submenu.addItem(customize)
             menu.addItem(.separator())
             let holder = NSMenuItem(title: "Quick Actions", action: nil, keyEquivalent: "")
+            holder.showSymbol("gearshape")
             holder.submenu = submenu
             menu.addItem(holder)
         }
@@ -345,5 +350,11 @@ extension NSMenuItem {
     func showPicture(_ picture: NSImage?) {
         image = picture
         if #available(macOS 27.0, *) { preferredImageVisibility = picture == nil ? .automatic : .visible }
+    }
+
+    /// Puts one of the system's symbols beside the title, for the few commands Finder's right-click menus
+    /// show one for; macOS 27 leaves every other command's out.
+    func showSymbol(_ name: String) {
+        showPicture(NSImage(systemSymbolName: name, accessibilityDescription: nil))
     }
 }

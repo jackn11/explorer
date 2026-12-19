@@ -566,13 +566,14 @@ extension UITests {
             let bar = controller.toolbarController
             bar.optionIsHeld = { false }
             bar.menuNeedsUpdate(bar.sortMenu)
-            #expect(bar.sortMenu.items.map(\.title) == ["None", "", "Name", "Kind", "Application", "Date Last Opened", "Date Added",
+            // (The first item is the button's title, which the system never shows.)
+            #expect(bar.sortMenu.items.map(\.title) == ["", "None", "", "Name", "Kind", "Application", "Date Last Opened", "Date Added",
                                                          "Date Modified", "Date Created", "Size", "Tags"])
             #expect(bar.sortMenu.items.filter { $0.state == .on }.map(\.title) == ["Size"])
             #expect(bar.sortMenu.item(withTitle: "Tags")?.action == #selector(BrowserWindowController.groupBy(_:)))
             bar.optionIsHeld = { true }
             bar.menuNeedsUpdate(bar.sortMenu)
-            #expect(bar.sortMenu.items.map(\.title) == ["Name", "Kind", "Date Last Opened", "Date Added", "Date Modified", "Date Created", "Size", "Tags"])
+            #expect(bar.sortMenu.items.map(\.title) == ["", "Name", "Kind", "Date Last Opened", "Date Added", "Date Modified", "Date Created", "Size", "Tags"])
             #expect(bar.sortMenu.item(withTitle: "Size")?.action == #selector(BrowserWindowController.sortBy(_:)))
             // Another view style: the new view is grouped from the start.
             controller.viewAsList(nil)

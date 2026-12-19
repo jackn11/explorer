@@ -651,6 +651,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         } else if menu === pathMenu {
             menu.removeAllItems()
             guard let provided = owner.addressBar.enclosingFoldersMenu() else { return }
+            Self.addTitleRow(to: menu)
             for entry in provided.items {
                 provided.removeItem(entry)
                 menu.addItem(entry)
@@ -658,11 +659,20 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
         } else if menu === actionMenu {
             menu.removeAllItems()
             guard let provided = owner.actionMenuProvider?() else { return }
+            Self.addTitleRow(to: menu)
             for entry in provided.items {
                 provided.removeItem(entry)
                 menu.addItem(entry)
             }
         }
+    }
+
+    /// A toolbar button with a menu is a pull-down button: it takes the menu's first item for its own title
+    /// and never shows it. This empty one is there to be taken, in place of the menu's first command.
+    private static func addTitleRow(to menu: NSMenu) {
+        let title = NSMenuItem(title: "", action: nil, keyEquivalent: "")
+        title.isHidden = true
+        menu.addItem(title)
     }
 
     /// Whether the Option key is held, asked when the Group button's menu opens. Tests answer for it.
@@ -673,6 +683,7 @@ public final class BrowserToolbarController: NSObject, NSToolbarDelegate, NSMenu
     func fillGroupMenu(_ menu: NSMenu, sorting: Bool) {
         guard let owner else { return }
         menu.removeAllItems()
+        Self.addTitleRow(to: menu)
         func add(_ title: String, _ action: Selector, _ key: String, ticked: Bool) {
             let entry = NSMenuItem(title: title, action: action, keyEquivalent: "")
             entry.target = owner

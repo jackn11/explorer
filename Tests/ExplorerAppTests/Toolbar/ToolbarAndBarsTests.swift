@@ -344,7 +344,9 @@ extension UITests {
             let path = try #require(try make(BrowserToolbarController.path) as? NSMenuToolbarItem)
             #expect(path.menu === bar.pathMenu)
             bar.menuNeedsUpdate(bar.pathMenu)
-            #expect(bar.pathMenu.items.map(\.title) == ["a", "fixtures", "/"])
+            // (The first item is the button's title, which the system never shows.)
+            #expect(bar.pathMenu.items.first?.isHidden == true)
+            #expect(bar.pathMenu.items.dropFirst().map(\.title) == ["a", "fixtures", "/"])
             controller.window?.close()
         }
 

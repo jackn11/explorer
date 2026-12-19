@@ -35,11 +35,17 @@ extension UITests {
             let menu = ContextMenus.menu(for: [file], in: controller)
             let shown = titles(menu)
             #expect(Array(shown.prefix(16)) == ["Open", "Open With", "Always Open With", "-", "Move to Trash", "Delete Immediately…", "-", "Get Info",
-                                                "Rename", "Compress “report.pdf”", "Duplicate", "Make Alias", "Quick Look", "-", "Copy",
-                                                "Copy as Pathname"])
+                                                "Rename", "Compress “report.pdf”", "Duplicate", "Make Alias", "Quick Look", "Copy",
+                                                "Copy as Pathname", "-"])
             // Then the share item (the system's own), and the tags: Finder's row of colour dots and Tags….
             #expect(shown.count == 20)
             #expect(Array(shown.suffix(3)) == ["-", "Tags", "Tags…"])
+            // The symbols that are shown: for these commands and no other but Share, whose item is the system's. (The
+            // system gives some commands, Copy for one, a symbol by itself and leaves it out on macOS 27.)
+            if #available(macOS 27.0, *) {
+                let shownSymbols = menu.items.filter { $0.image != nil && $0.preferredImageVisibility == .visible && !$0.title.hasPrefix("Share") }
+                #expect(shownSymbols.map(\.title) == ["Move to Trash", "Delete Immediately…", "Tags…"])
+            }
             #expect(menu.item(withTitle: "Tags")?.submenu?.items.count == 7)
             #expect(menu.item(withTitle: "Open With")?.submenu != nil)
             #expect(menu.item(withTitle: "Copy as Pathname")?.isAlternate == true)
